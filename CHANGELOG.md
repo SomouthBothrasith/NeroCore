@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed the experimental macOS daemon failing requests that had not fully arrived when it accepted the connection.
+
 ## 0.1.0 — 2026-12-21
 
 First public release candidate. Linux x86_64 is tested natively. Windows and macOS adapters are experimental and have passed cross-target checks only. See [platform support](docs/platforms.md).

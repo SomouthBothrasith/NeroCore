@@ -564,8 +564,14 @@ fn dialogs_render_with_their_warnings() {
     loaded(&tx, 5);
     frame(&ctx, &mut app, [1280., 1000.], vec![]);
     let target = processes::target(&app.scan.as_ref().unwrap().rows[0].data).unwrap();
-    let mut rule =
-        RuleEditor::for_path(RuleMode::Add, Path::new("/usr/bin/app0"), &app.saved.policy);
+    // The fixture's Unix paths are not absolute on Windows, which would show
+    // the path error instead of the action warning checked below.
+    let exe = if cfg!(windows) {
+        r"C:\app\app0.exe"
+    } else {
+        "/usr/bin/app0"
+    };
+    let mut rule = RuleEditor::for_path(RuleMode::Add, Path::new(exe), &app.saved.policy);
     rule.rule.actions = vec![Action::Pause, Action::Close, Action::Enforce];
     rule.hard = Some(512);
     let cases: Vec<(Dialog, &[&str])> = vec![

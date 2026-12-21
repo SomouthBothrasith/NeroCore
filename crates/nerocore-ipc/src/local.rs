@@ -112,8 +112,12 @@ impl Endpoint {
         Ok(flags.contains(PollFlags::IN))
     }
 
+    /// Returns a blocking stream. macOS and the BSDs copy the listener's
+    /// nonblocking flag to accepted sockets, where reading a request that has
+    /// not fully arrived would fail with `WouldBlock`.
     pub fn accept(&self) -> io::Result<UnixStream> {
         let (s, _) = self.listener.accept()?;
+        s.set_nonblocking(false)?;
         verify(&s)?;
         Ok(s)
     }
@@ -171,5 +175,25 @@ mod tests {
         }
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(Endpoint::bind(&dir).is_err());
+    }
+
+    #[test]
+    fn accepted_streams_wait_for_requests() {
+        use std::io::Read;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("run");
+        let server = Endpoint::bind(&dir).unwrap();
+        // Connect without sending, as a client whose request is still in flight.
+        let _client = UnixStream::connect(dir.join("daemon.sock")).unwrap();
+        assert!(server.wait_readable(Duration::from_secs(1)).unwrap());
+        let mut stream = server.accept().unwrap();
+        let timeout = Duration::from_millis(200);
+        stream.set_read_timeout(Some(timeout)).unwrap();
+        let start = std::time::Instant::now();
+        assert!(stream.read(&mut [0; 1]).is_err());
+        assert!(
+            start.elapsed() >= timeout / 2,
+            "a nonblocking stream fails at once"
+        );
     }
 }
