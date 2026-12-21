@@ -1,0 +1,34 @@
+[package]
+name = "nerocore-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nerocore-engine.workspace = true
+nerocore-platform.workspace = true
+nerocore-ipc.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = { version = "3", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+signal-hook = "0.4"
+dbus = "0.9"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-user-notifications = "0.3"
+block2 = "0.6"
+objc2 = "0.6"
+signal-hook = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+notify-rust = { version = "4", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-foundation]
+version = "0.3"
+features = ["NSBundle", "NSString", "NSError"]

@@ -1,0 +1,57 @@
+[workspace]
+members = ["crates/nerocore-engine", "crates/nerocore-platform", "crates/nerocore-daemon", "crates/nerocore-ipc", "crates/nerocore-cli", "crates/nerocore-gui"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[workspace.dependencies]
+nerocore-engine = { path = "crates/nerocore-engine" }
+serde = { version = "1", features = ["derive"] }
+rustix = { version = "1", features = ["param", "process", "net", "event", "time"] }
+nerocore-platform = { path = "crates/nerocore-platform" }
+nerocore-ipc = { path = "crates/nerocore-ipc" }
+serde_json = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
+
+# Reduce resident desktop code without changing sampler or recovery builds.
+[profile.release.package.nerocore-gui]
+opt-level = "s"
+codegen-units = 1
+
+# The Linux tray's D-Bus stack stays resident after the dashboard exits.
+[profile.release.package.ksni]
+opt-level = "s"
+codegen-units = 1
+
+[profile.release.package.zbus]
+opt-level = "s"
+codegen-units = 1
+
+[profile.release.package.zvariant]
+opt-level = "s"
+codegen-units = 1
+
+[profile.release.package.tokio]
+opt-level = "s"
+codegen-units = 1

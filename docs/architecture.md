@@ -1,0 +1,79 @@
+# Architecture
+
+NeroCore is one Cargo workspace with six crates. A per-user daemon owns all monitoring, policy and recovery state. The CLI, dashboard and tray are clients. Closing them never affects monitoring or recovery.
+
+```text
+native samplers → daemon scheduler → core analysis → snapshot → local IPC → CLI / dashboard / tray
+                                          ↓
+                                   recovery proposal
+                                          ↓
+                           daemon checks current authorization
+                                          ↓
+                            platform action → fresh sample
+```
+
+| Crate | Responsibility |
+| --- | --- |
+| `nerocore-engine` | Platform-free metric types, configuration, pressure classification, forecasting, growth scoring, rules and the recovery planner. It contains no unsafe code and takes time and observations as inputs, so tests replay them. |
+| `nerocore-platform` | Native collectors, process identity, pressure events, capability checks, actions and per-user storage paths. Linux uses procfs, PSI, pidfds and cgroup v2. Windows and macOS adapters are experimental. |
+| `nerocore-daemon` | Scheduling, live state, warnings, history, authorization, recovery execution and the IPC server. |
+| `nerocore-ipc` | Versioned messages, bounded framing and the private local transport. |
+| `nerocore-cli` | Terminal and JSON views, diagnostics, confirmations and daemon lifecycle. |
+| `nerocore-gui` | The egui dashboard, the windowless `nerocore-agent` tray and hotkey executable, preferences and login integration. |
+
+## Daemon threads
+
+The daemon manages up to 13 threads on Linux and 12 elsewhere, including the main thread and excluding any helpers started by native libraries.
+
+| Thread | Work | Bound |
+| --- | --- | --- |
+| main | Samples system memory, classifies pressure, forecasts and publishes the snapshot | Never blocks on a lock. A busy reader causes one skipped publish. |
+| `process-scan` | Scans processes, scores growth, sums budgets | One pending scan request. Up to 4096 rows per batch. |
+| `recovery` | Plans and authorizes recovery and dispatches approved actions | Woken immediately on a rise to Critical or Emergency, otherwise once a second. |
+| `freeze-guard` | Checks severe shortages independently on Linux | Off by default. When armed, a busy guard plan makes the sampler retry at the fastest interval (100 ms) without waiting for the lock. |
+| `desktop-warning` | Delivers desktop warnings | One queued and one in-flight warning. A two-second D-Bus timeout. |
+| `history` | Writes the history and audit journals | 64-record queue. Overflow is counted and dropped. |
+| `local-ipc` | Accepts client connections | Up to 6 concurrent client threads, including up to 4 subscriptions. |
+
+Disk writes, notification delivery and client I/O never run on the sampling thread. The critical path reuses an 8 KiB read buffer for procfs. Each classification formats two short explanation strings. Collections are bounded: 256 system samples or five minutes, 4096 process rows, 80 points for each of up to 4096 growth series, and 64 planner records.
+
+## Emergency path
+
+Detection, decision and action stay inside the daemon:
+
+1. The sampler publishes a Critical or Emergency assessment and wakes the recovery worker without waiting for its next tick.
+2. The worker reads the latest sample. It requires the sample to be fresh, the pressure confident and the warning grace period complete. The warning must have been delivered after the current incident started. A sampling gap longer than twice the normal interval, as after sleep, starts a new incident.
+3. The planner selects the next approved step for an eligible process. Policy, protection, cooldowns and the action allowance are checked again just before dispatch.
+4. The result is recorded in the recovery audit. Only a later sample reports whether headroom returned.
+
+No GUI, notification service or client connection is needed after the warning was delivered. The release build reaches a decision in about 1 ms after Critical pressure is published (see [validation](validation.md#resource-use)). NeroCore uses no real-time priority. The optional [Linux freeze guard](recovery.md#freeze-guard) can lock a fixed set of code, stack and buffer pages within the user's memory-lock limit. It releases those locks when paused or disabled.
+
+## Local IPC
+
+Each connection carries one request. A subscription streams status until disconnect. The daemon refuses a fifth stream so that subscriptions alone cannot exhaust all six connections. Other simultaneous requests can still fill the remaining slots. Subscribers wait on a condition variable for a new sample sequence or shutdown. They release the state lock before writing to a client. On Unix the listener waits for socket readiness and checks shutdown at least every 250 ms while idle. The Windows named-pipe loop retries every 50 ms when no client is waiting.
+
+| Property | Value |
+| --- | --- |
+| Transport | Unix socket `daemon.sock` in a private runtime directory on Linux and macOS. Named pipes restricted to the account and logon session on Windows. No network socket. |
+| Access | Runtime directory 0700, socket 0600 and peer credential check. Only the same user may connect. |
+| Framing | 4-byte big-endian length, then UTF-8 JSON `{"version": 7, "message": …}` |
+| Limits | Requests 64 KiB, responses 8 MiB, 2-second socket timeouts, up to 65 seconds for subscription reads. |
+| Validation | Unknown versions, unknown fields, duplicate fields, malformed and truncated frames are rejected. |
+
+Requests are `status`, `processes`, `subscribe`, `history`, `stop` and `control`. Control operations are `settings`, `list`, `add`, `protect`, `pause`, `preview`, `recover`, `budget`, `audit`, `update` and `run`. Operations that loosen safety (unprotect, resume, action approvals, live recovery and loosening settings) carry `confirmed: true` only after the client has asked the user. The daemon checks every request against its own state. A client cannot bypass disable, pause, dry-run or protection. Recovery requests pin PID, creation time and executable, and the daemon rejects them if any of these changed.
+
+The protocol version changes whenever a message changes. Upgrade the CLI, daemon and desktop together. See [the protocol source](../crates/nerocore-ipc/src/lib.rs) for message fields.
+
+The dashboard and the tray agent each hold a lock file and a private socket (`dashboard.sock`, `agent.sock`) in the same runtime directory. These accept one short text command per connection from the same user, such as `focus`, `page:3` or `quit`.
+
+## Storage and privacy
+
+| Data | Linux location | Notes |
+| --- | --- | --- |
+| Settings | `$XDG_CONFIG_HOME/nerocore/config.toml` | Optional. Atomic 0600 saves. The daemon never overwrites a file it cannot parse. |
+| History | `$XDG_STATE_HOME/nerocore/history/events-<hour>.jsonl` | Optional. 0600 files in a 0700 directory, 7 days and 50 MB by default. |
+| Warning and recovery audits | `$XDG_STATE_HOME/nerocore/logs/` | Always on, capped at 256 KiB and 30 days. |
+| Runtime sockets and locks | `$XDG_RUNTIME_DIR/nerocore/` | Removed or replaced on restart. |
+| Exports | Chosen by the user | 0600, never overwrites an existing file. |
+
+Journals store numeric measurements, levels and process identities (PID plus creation time). They never store process names, paths, command lines or environment variables. Desktop warnings include up to three process names unless notifications are disabled. NeroCore sends no telemetry, opens no network connections and needs no network access.

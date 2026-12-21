@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NeroCore
+GenericName=Memory Pressure Monitor
+Comment=Monitor memory pressure and review recovery policies
+Exec=@BINDIR@/nerocore-gui
+Icon=@ICON@
+Terminal=false
+Categories=System;Monitor;
+Keywords=memory;RAM;swap;pressure;
+StartupNotify=false

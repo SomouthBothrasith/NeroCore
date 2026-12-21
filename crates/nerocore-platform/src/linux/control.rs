@@ -1,0 +1,1132 @@
+//! Process control is restricted to verified, same-user application scopes.
+//! There is deliberately no numeric-PID signal fallback.
+use super::process::{read_stat, stat};
+use nerocore_engine::{
+    metrics::Metric,
+    rules::{Action, Policy, Rule},
+    snapshot::{ProcessIdentity, ProcessMetrics, Protection},
+};
+use rustix::process::{self, Pid, PidfdFlags, Signal};
+use std::{
+    fs,
+    io::{Read, Write},
+    os::unix::{
+        fs::{FileTypeExt, MetadataExt},
+        net::UnixStream,
+    },
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub use crate::control::{Backend, GuardCandidate, GuardMemory, GuardSystem, Inspection};
+pub struct Linux {
+    pub runtime: PathBuf,
+}
+
+fn proc_dir(pid: u32) -> PathBuf {
+    PathBuf::from(format!("/proc/{pid}"))
+}
+fn pid_for(id: ProcessIdentity) -> Result<Pid, String> {
+    pid_of(id.pid)
+}
+fn pid_of(pid: u32) -> Result<Pid, String> {
+    i32::try_from(pid)
+        .ok()
+        .filter(|p| *p > 1)
+        .and_then(Pid::from_raw)
+        .ok_or("invalid target PID".into())
+}
+
+fn line<'a>(status: &'a str, prefix: &str) -> Option<&'a str> {
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix(prefix))
+        .map(str::trim)
+}
+
+/// This program's path, read once. Comparing it costs no system call.
+fn own_exe() -> Option<&'static Path> {
+    static EXE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| fs::canonicalize("/proc/self/exe").ok())
+        .as_deref()
+}
+
+/// Where systemd places this user's desktop applications.
+fn scope_parent() -> String {
+    let uid = process::geteuid().as_raw();
+    format!("user.slice/user-{uid}.slice/user@{uid}.service/app.slice/")
+}
+
+/// The cgroup path in a `/proc/PID/cgroup` file, relative to the cgroup
+/// root, if it is a scope directly under `parent`.
+fn scope_in<'a>(cgroup: &'a str, parent: &str) -> Option<&'a str> {
+    let relative = cgroup.lines().find_map(|l| l.strip_prefix("0::/"))?;
+    let leaf = relative.strip_prefix(parent)?;
+    (!leaf.contains('/') && leaf.ends_with(".scope")).then_some(relative)
+}
+
+/// A scope is never itself sufficient authorization. Exclude session managers,
+/// services, system slices and processes with elevated credentials.
+pub(super) fn app_scope(pid: u32) -> Option<PathBuf> {
+    let text = fs::read_to_string(proc_dir(pid).join("cgroup")).ok()?;
+    let relative = scope_in(&text, &scope_parent())?;
+    Some(Path::new("/sys/fs/cgroup").join(relative))
+}
+
+/// The guard tells applications from session services by their systemd
+/// scope, so at least one of the user's processes must run in one.
+fn guard_support(cgroup: &Path, proc: &Path) -> Result<(), String> {
+    if !cgroup.join("cgroup.controllers").exists() {
+        return Err("The freeze guard needs the unified cgroup v2 hierarchy, which this system does not mount.".into());
+    }
+    let scoped = fs::read_dir(proc)
+        .map_err(|_| "The process list is unreadable.")?
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .any(|pid| app_scope(pid).is_some());
+    if !scoped {
+        return Err("Your desktop does not start applications in their own systemd scopes, so the freeze guard cannot tell applications from session services. GNOME, KDE Plasma and other systemd-managed sessions do this. With another desktop, start applications through a launcher that creates a scope for each one.".into());
+    }
+    Ok(())
+}
+
+fn process_row(pid: u32) -> Result<(ProcessMetrics, String), String> {
+    let dir = proc_dir(pid);
+    let (mut row, _) = read_stat(&dir, pid).map_err(|_| "cannot read target identity")?;
+    let status =
+        fs::read_to_string(dir.join("status")).map_err(|_| "cannot read target credentials")?;
+    let owner = line(&status, "Uid:")
+        .and_then(|s| s.split_whitespace().next())
+        .ok_or("missing target UID")?;
+    row.owner_id = Metric::Value(owner.into());
+    if let Ok(path) = fs::read_link(dir.join("exe")) {
+        row.executable = Metric::Value(path);
+    }
+    if row.identity().is_err()
+        || read_stat(&dir, pid)
+            .map_err(|_| "process exited")?
+            .0
+            .identity()
+            != row.identity()
+    {
+        return Err("process identity changed".into());
+    }
+    Ok((row, status))
+}
+
+fn protected(id: ProcessIdentity, row: &ProcessMetrics, status: &str, owner: &str) -> Protection {
+    protected_in(id, row, status, owner, app_scope(id.pid).is_some())
+}
+
+/// As [`protected`], with the scope already checked.
+fn protected_in(
+    id: ProcessIdentity,
+    row: &ProcessMetrics,
+    status: &str,
+    owner: &str,
+    scoped: bool,
+) -> Protection {
+    let Metric::Value(exe) = &row.executable else {
+        return Protection::System;
+    };
+    let name = exe.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if id.pid == std::process::id()
+        || crate::monitor_executable(name)
+        || own_exe().is_some_and(|p| p == exe)
+    {
+        return Protection::NeroCore;
+    }
+    let credentials = line(status, "Uid:").is_some_and(|s| s.split_whitespace().eq([owner; 4]));
+    if owner == "0"
+        || !credentials
+        || !scoped
+        || line(status, "CapEff:") != Some("0000000000000000")
+        || matches!(
+            name,
+            "systemd"
+                | "dbus-daemon"
+                | "dbus-broker"
+                | "gnome-shell"
+                | "plasmashell"
+                | "kwin_wayland"
+                | "kwin_x11"
+                | "Xorg"
+                | "Xwayland"
+                | "sway"
+                | "Hyprland"
+                | "pipewire"
+                | "wireplumber"
+        )
+        || !line(status, "State:").is_some_and(|s| s.starts_with(['R', 'S', 'D', 'I']))
+    {
+        return Protection::System;
+    }
+    Protection::Unprotected
+}
+
+impl Linux {
+    fn socket(&self, id: ProcessIdentity) -> PathBuf {
+        self.runtime.join(format!("release-{}.sock", id.pid))
+    }
+
+    fn release(&self, id: ProcessIdentity) -> Result<(), String> {
+        use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+        let addr = SocketAddrUnix::new(self.socket(id)).map_err(|_| "invalid release endpoint")?;
+        let fd = net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
+        )
+        .map_err(|_| "socket unavailable")?;
+        net::connect(&fd, &addr).map_err(|_| "application endpoint unavailable or busy")?;
+        let mut socket = UnixStream::from(fd);
+        socket
+            .set_nonblocking(false)
+            .map_err(|_| "socket setup failed")?;
+        if process_row(id.pid)?.0.identity() != Ok(id) {
+            return Err("stale application endpoint".into());
+        }
+        let cred = rustix::net::sockopt::socket_peercred(&socket)
+            .map_err(|_| "unknown application credentials")?;
+        if cred.uid != process::geteuid() || cred.pid != pid_for(id)? {
+            return Err("application peer mismatch".into());
+        }
+        let deadline = Some(Duration::from_millis(300));
+        socket
+            .set_write_timeout(deadline)
+            .and_then(|_| socket.set_read_timeout(deadline))
+            .map_err(|_| "timeout unsupported")?;
+        let mut reply = [0; 3];
+        socket
+            .write_all(b"NeroCore/1 release\n")
+            .and_then(|_| socket.read_exact(&mut reply))
+            .map_err(|_| "release timed out or failed")?;
+        if &reply != b"ok\n" {
+            return Err("release not acknowledged".into());
+        }
+        Ok(())
+    }
+}
+
+/// The most processes the guard considers, like the process scan.
+const MAX_CANDIDATES: usize = 4096;
+/// How much of the guard thread's stack to keep in RAM.
+const STACK_LOCK: usize = 64 << 10;
+
+/// The freeze guard's view of this system. Reads only procfs and pins every
+/// target with a pidfd before signalling it.
+pub struct Guard {
+    /// Reused for every file read, so a memory check allocates nothing.
+    buffer: String,
+    status: String,
+    /// Directory entries of `/proc`, read without allocating.
+    entries: Vec<u8>,
+    /// A path relative to `/proc`.
+    path: String,
+    scope_parent: String,
+    locked: Vec<(usize, usize)>,
+    /// Kernel features, cleared when the kernel turns out to lack them.
+    cgroup_kill: bool,
+    mrelease: bool,
+}
+
+impl Default for Guard {
+    fn default() -> Self {
+        Self {
+            buffer: String::with_capacity(16 << 10),
+            status: String::with_capacity(4 << 10),
+            entries: Vec::with_capacity(32 << 10),
+            path: String::with_capacity(64),
+            scope_parent: scope_parent(),
+            locked: Vec::new(),
+            cgroup_kill: true,
+            mrelease: true,
+        }
+    }
+}
+
+/// The process exists and has not exited. A zombie has already released
+/// its memory.
+fn alive(pid: u32) -> bool {
+    fs::read_to_string(proc_dir(pid).join("stat")).is_ok_and(|text| {
+        let state = text
+            .rsplit_once(')')
+            .and_then(|(_, tail)| tail.split_ascii_whitespace().next());
+        !matches!(state, None | Some("Z" | "X" | "x"))
+    })
+}
+
+impl Guard {
+    /// The cgroup directory of an application scope of this user.
+    fn scope_dir(&self, scope: &str) -> Result<PathBuf, String> {
+        scope
+            .strip_prefix(self.scope_parent.as_str())
+            .filter(|leaf| !leaf.contains('/') && leaf.ends_with(".scope") && *leaf != ".scope")
+            .ok_or("not one of your application scopes")?;
+        Ok(Path::new("/sys/fs/cgroup").join(scope))
+    }
+
+    /// Ask the kernel to free a killed process's memory now, in this thread,
+    /// instead of when the process next runs. Linux 5.15 and later.
+    fn release(&mut self, handle: &rustix::fd::OwnedFd) {
+        use rustix::fd::AsRawFd;
+        if !self.mrelease {
+            return;
+        }
+        // SAFETY: process_mrelease takes a pidfd and a flags word. It
+        // reads no memory of this process.
+        let done = unsafe { libc::syscall(libc::SYS_process_mrelease, handle.as_raw_fd(), 0) };
+        if done != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOSYS) {
+            self.mrelease = false;
+        }
+    }
+}
+
+/// Read `/proc/PID/FILE` into `buffer` without allocating.
+fn read_proc(
+    proc: &rustix::fd::OwnedFd,
+    path: &mut String,
+    pid: u32,
+    file: &str,
+    buffer: &mut String,
+) -> bool {
+    use std::fmt::Write as _;
+    path.clear();
+    let _ = write!(path, "{pid}/{file}");
+    buffer.clear();
+    rustix::fs::openat(
+        proc,
+        path.as_str(),
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .is_ok_and(|fd| fs::File::from(fd).read_to_string(buffer).is_ok())
+}
+
+/// Address ranges the guard runs from: every mapping of this program, and
+/// the code of the C library and the dynamic loader. Notifications use
+/// other libraries and are not on the guard's path.
+fn code_ranges(maps: &str, exe: &Path) -> Vec<(usize, usize)> {
+    maps.lines()
+        .filter_map(|line| {
+            let mut fields = line.split_ascii_whitespace();
+            let range = fields.next()?;
+            let perms = fields.next()?;
+            let path = fields.skip(3).collect::<Vec<_>>().join(" ");
+            let name = Path::new(&path).file_name()?.to_str()?;
+            let library = perms.contains('x')
+                && (name.starts_with("libc.so") || name.starts_with("ld-linux"));
+            if Path::new(&path) != exe && !library {
+                return None;
+            }
+            let (start, end) = range.split_once('-')?;
+            let start = usize::from_str_radix(start, 16).ok()?;
+            let end = usize::from_str_radix(end, 16).ok()?;
+            (end > start).then_some((start, end - start))
+        })
+        .collect()
+}
+
+impl GuardSystem for Guard {
+    fn now(&self) -> Duration {
+        super::now()
+    }
+    fn sleep(&mut self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+    fn memory(&mut self) -> Result<GuardMemory, String> {
+        self.buffer.clear();
+        fs::File::open("/proc/meminfo")
+            .and_then(|mut f| f.read_to_string(&mut self.buffer))
+            .map_err(|_| "memory figures unreadable")?;
+        let k = |key| super::kib(&self.buffer, key).map_err(|_| "memory figures incomplete");
+        Ok(GuardMemory {
+            total: k("MemTotal:")?,
+            available: k("MemAvailable:")?,
+            swap_total: k("SwapTotal:")?,
+            swap_free: k("SwapFree:")?,
+        })
+    }
+    fn candidates(&mut self, out: &mut Vec<GuardCandidate>) -> Result<(), String> {
+        use rustix::fs::{Mode, OFlags, RawDir};
+        out.clear();
+        let me = std::process::id();
+        let owner = process::geteuid().as_raw().to_string();
+        let proc = rustix::fs::open(
+            "/proc",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| "process list unreadable")?;
+        let Self {
+            buffer,
+            status,
+            entries,
+            path,
+            scope_parent,
+            ..
+        } = self;
+        let mut dir = RawDir::new(&proc, entries.spare_capacity_mut());
+        while let Some(entry) = dir.next() {
+            let entry = entry.map_err(|_| "process list unreadable")?;
+            if out.len() >= MAX_CANDIDATES {
+                break;
+            }
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .ok()
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            // The scope check reads one small file without allocating and
+            // rules out most processes.
+            if pid <= 1 || pid == me || !read_proc(&proc, path, pid, "cgroup", buffer) {
+                continue;
+            }
+            let Some(scope) = scope_in(buffer, scope_parent).map(str::to_owned) else {
+                continue;
+            };
+            // One read of each file. `signal` checks identity and
+            // eligibility again on a pinned process before acting.
+            let Some(mut row) = read_proc(&proc, path, pid, "stat", buffer)
+                .then(|| stat(pid, buffer).ok().map(|r| r.0))
+                .flatten()
+            else {
+                continue;
+            };
+            let Ok(id) = row.identity() else { continue };
+            if !read_proc(&proc, path, pid, "status", status) {
+                continue;
+            }
+            path.clear();
+            let _ = std::fmt::Write::write_fmt(path, format_args!("/proc/{pid}/exe"));
+            let Ok(exe) = fs::read_link(path.as_str()) else {
+                continue;
+            };
+            row.executable = Metric::Value(exe);
+            if protected_in(id, &row, status, &owner, true) != Protection::Unprotected {
+                continue;
+            }
+            let (Metric::Value(executable), Metric::Value(resident_bytes)) =
+                (row.executable, row.resident_bytes)
+            else {
+                continue;
+            };
+            out.push(GuardCandidate {
+                identity: id,
+                parent_pid: match row.parent_pid {
+                    Metric::Value(p) => Some(p),
+                    Metric::Missing(_) => None,
+                },
+                name: match row.name {
+                    Metric::Value(n) => n,
+                    Metric::Missing(_) => String::new(),
+                },
+                executable,
+                resident_bytes,
+                oom_score: if read_proc(&proc, path, pid, "oom_score", buffer) {
+                    buffer.trim().parse().unwrap_or(0)
+                } else {
+                    0
+                },
+                scope: Some(scope),
+            });
+        }
+        Ok(())
+    }
+    fn lock(&mut self) -> Result<u64, String> {
+        self.unlock();
+        let exe = fs::read_link("/proc/self/exe").map_err(|_| "own program path unreadable")?;
+        let maps =
+            fs::read_to_string("/proc/self/maps").map_err(|_| "own memory map unreadable")?;
+        let mut ranges = code_ranges(&maps, &exe);
+        let page = rustix::param::page_size();
+        // Whole pages around a range, as the kernel locks them.
+        let pages = |start: usize, len: usize| {
+            let first = start / page * page;
+            (first, (start + len).div_ceil(page) * page - first)
+        };
+        let here = 0u8;
+        let top = (std::ptr::addr_of!(here) as usize / page + 1) * page;
+        ranges.push((top - STACK_LOCK, STACK_LOCK));
+        ranges.push(pages(self.buffer.as_ptr() as usize, self.buffer.capacity()));
+        ranges.push(pages(self.status.as_ptr() as usize, self.status.capacity()));
+        ranges.push(pages(
+            self.entries.as_ptr() as usize,
+            self.entries.capacity(),
+        ));
+        // Pages shared by two ranges count once.
+        ranges.sort_unstable();
+        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+        for (start, len) in ranges {
+            match merged.last_mut() {
+                Some(last) if start <= last.0 + last.1 => {
+                    last.1 = last.1.max(start + len - last.0);
+                }
+                _ => merged.push((start, len)),
+            }
+        }
+        let ranges = merged;
+        let needed: usize = ranges.iter().map(|r| r.1).sum();
+        let limit = process::getrlimit(process::Resource::Memlock).current;
+        if let Some(limit) = limit.filter(|l| (needed as u64) > *l) {
+            return Err(format!(
+                "The memory lock limit is {} KiB, below the {} KiB the freeze guard needs, so its code can be paged out under pressure. The guard still works. Raise LimitMEMLOCK for your user session to lock it.",
+                limit >> 10,
+                needed >> 10
+            ));
+        }
+        for (start, len) in ranges {
+            // SAFETY: Locking changes only whether pages may be paged out,
+            // never their contents or validity. The kernel rejects ranges
+            // that are not mapped.
+            let locked = unsafe { rustix::mm::mlock(std::ptr::without_provenance_mut(start), len) };
+            if let Err(e) = locked {
+                self.unlock();
+                return Err(format!(
+                    "Locking the freeze guard's code in memory failed ({e}). The guard still works, but its code can be paged out under pressure."
+                ));
+            }
+            self.locked.push((start, len));
+        }
+        Ok(needed as u64)
+    }
+    fn unlock(&mut self) {
+        for (start, len) in self.locked.drain(..) {
+            // SAFETY: As for locking, this only allows the pages to be paged out again.
+            let _ = unsafe { rustix::mm::munlock(std::ptr::without_provenance_mut(start), len) };
+        }
+    }
+    fn signal(&mut self, target: &GuardCandidate, kill: bool) -> Result<(), String> {
+        let id = target.identity;
+        let handle = process::pidfd_open(pid_for(id)?, PidfdFlags::empty())
+            .map_err(|_| "cannot pin target")?;
+        let (row, status) = process_row(id.pid)?;
+        let owner = process::geteuid().as_raw().to_string();
+        if row.identity() != Ok(id)
+            || row.executable != Metric::Value(target.executable.clone())
+            || protected(id, &row, &status, &owner) != Protection::Unprotected
+        {
+            return Err("final identity or eligibility check failed".into());
+        }
+        process::pidfd_send_signal(&handle, if kill { Signal::KILL } else { Signal::TERM })
+            .map_err(|_| "signal denied or target exited")?;
+        if kill {
+            self.release(&handle);
+        }
+        Ok(())
+    }
+    fn scope_members(&mut self, scope: &str) -> Result<Vec<u32>, String> {
+        let text = fs::read_to_string(self.scope_dir(scope)?.join("cgroup.procs"))
+            .map_err(|_| "application scope unreadable or gone")?;
+        Ok(text.lines().filter_map(|l| l.trim().parse().ok()).collect())
+    }
+    fn signal_scope(
+        &mut self,
+        scope: &str,
+        executable: &Path,
+        kill: bool,
+    ) -> Result<usize, String> {
+        let dir = self.scope_dir(scope)?;
+        let owner = process::geteuid().as_raw().to_string();
+        // Pin and check every process before signalling any. One that is
+        // not eligible, or runs another program, keeps the whole scope
+        // from being ended.
+        let mut pinned = Vec::new();
+        for pid in self.scope_members(scope)? {
+            let Ok(handle) = process::pidfd_open(pid_of(pid)?, PidfdFlags::empty()) else {
+                // Exited since the listing.
+                continue;
+            };
+            let Ok((row, status)) = process_row(pid) else {
+                if alive(pid) {
+                    return Err("a process in the application scope is unreadable".into());
+                }
+                continue;
+            };
+            let id = row.identity().map_err(|_| "process identity unreadable")?;
+            let here = fs::read_to_string(proc_dir(pid).join("cgroup"))
+                .ok()
+                .is_some_and(|c| scope_in(&c, &self.scope_parent) == Some(scope));
+            if !here
+                || row.executable != Metric::Value(executable.to_path_buf())
+                || protected_in(id, &row, &status, &owner, true) != Protection::Unprotected
+            {
+                return Err("a process in the application scope is not eligible".into());
+            }
+            pinned.push(handle);
+        }
+        if pinned.is_empty() {
+            return Err("the application scope is empty".into());
+        }
+        if !kill {
+            for handle in &pinned {
+                let _ = process::pidfd_send_signal(handle, Signal::TERM);
+            }
+            return Ok(pinned.len());
+        }
+        // cgroup.kill also ends processes started after the check. Without
+        // it (Linux before 5.14), kill each pinned process.
+        let whole = self.cgroup_kill
+            && match fs::write(dir.join("cgroup.kill"), "1") {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    self.cgroup_kill = false;
+                    false
+                }
+                Err(_) => false,
+            };
+        if !whole {
+            for handle in &pinned {
+                let _ = process::pidfd_send_signal(handle, Signal::KILL);
+            }
+        }
+        for handle in &pinned {
+            self.release(handle);
+        }
+        Ok(pinned.len())
+    }
+    fn scope_running(&mut self, scope: &str) -> bool {
+        self.scope_members(scope)
+            .is_ok_and(|pids| pids.into_iter().any(alive))
+    }
+    fn running(&mut self, id: ProcessIdentity) -> bool {
+        let Ok(text) = fs::read_to_string(proc_dir(id.pid).join("stat")) else {
+            return false;
+        };
+        let state = text
+            .rsplit_once(')')
+            .and_then(|(_, tail)| tail.split_ascii_whitespace().next());
+        !matches!(state, None | Some("Z" | "X" | "x"))
+            && read_stat(&proc_dir(id.pid), id.pid).is_ok_and(|(row, _)| row.identity() == Ok(id))
+    }
+}
+
+impl Backend for Linux {
+    fn guard_support(&self) -> Result<(), String> {
+        guard_support(Path::new("/sys/fs/cgroup"), Path::new("/proc"))
+    }
+    fn budget(&self, id: ProcessIdentity, rule: Option<&Rule>) -> nerocore_engine::budget::Report {
+        super::budget::report(id, rule)
+    }
+    fn owner(&self) -> String {
+        process::geteuid().as_raw().to_string()
+    }
+    fn inspect(&mut self, id: ProcessIdentity) -> Result<Inspection, String> {
+        let pid = pid_for(id)?;
+        let (mut row, status) = process_row(id.pid)?;
+        if row.identity() != Ok(id) {
+            return Err("stale process identity".into());
+        }
+        let owner = self.owner();
+        let protection = protected(id, &row, &status, &owner);
+        row.protection = Metric::Value(protection);
+        let mut parents = Vec::new();
+        let mut parent = row.parent_pid;
+        let mut complete = false;
+        for _ in 0..32 {
+            let Metric::Value(ppid) = parent else { break };
+            if ppid <= 1 {
+                complete = true;
+                break;
+            }
+            let Ok((p, _)) = process_row(ppid) else { break };
+            if p.owner_id != row.owner_id {
+                complete = true;
+                break;
+            }
+            parent = p.parent_pid;
+            parents.push(p);
+        }
+        let mut supported = Vec::new();
+        if protection == Protection::Unprotected
+            && process::pidfd_open(pid, PidfdFlags::empty()).is_ok()
+            && process::test_kill_process(pid).is_ok()
+        {
+            if fs::symlink_metadata(self.socket(id))
+                .is_ok_and(|m| m.file_type().is_socket() && m.uid() == process::geteuid().as_raw())
+            {
+                supported.push(Action::Release);
+            }
+            supported.push(Action::Pause);
+            // A default SIGTERM may kill immediately. Only offer close to a handler.
+            if line(&status, "SigCgt:")
+                .and_then(|v| u64::from_str_radix(v, 16).ok())
+                .is_some_and(|mask| mask & (1 << 14) != 0)
+            {
+                supported.push(Action::Close);
+            }
+            supported.push(Action::Terminate);
+        }
+        Ok(Inspection {
+            row,
+            parents,
+            complete,
+            supported,
+        })
+    }
+
+    fn execute(
+        &mut self,
+        id: ProcessIdentity,
+        exe: &Path,
+        policy: &Policy,
+        rule: &Rule,
+        action: Action,
+    ) -> Result<(), String> {
+        let handle = process::pidfd_open(pid_for(id)?, PidfdFlags::empty())
+            .map_err(|_| "cannot pin target")?;
+        let live = self.inspect(id)?;
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "clock error")?
+            .as_secs();
+        if live.row.executable != Metric::Value(exe.to_owned())
+            || policy.resolve(&live.target(id), &self.owner(), wall) != Ok(rule)
+            || (action != Action::Enforce && !live.supported.contains(&action))
+            || !rule.actions.contains(&action)
+        {
+            return Err("final identity, protection or permission check failed".into());
+        }
+        let signal = |sig| {
+            process::pidfd_send_signal(&handle, sig)
+                .map_err(|_| "native request denied or target exited".to_string())
+        };
+        match action {
+            Action::Release => self.release(id),
+            Action::Enforce => super::budget::apply(id, rule, || {
+                self.inspect(id).is_ok_and(|v| {
+                    v.row.executable == Metric::Value(exe.to_owned())
+                        && policy.resolve(&v.target(id), &self.owner(), wall) == Ok(rule)
+                })
+            }),
+            Action::Pause => {
+                if !rule.disposable {
+                    return Err("not disposable".into());
+                }
+                signal(Signal::STOP)?;
+                // Resume only the same pinned process. Never treat a pause as reclaimed RAM.
+                std::thread::sleep(Duration::from_millis(250));
+                signal(Signal::CONT)
+            }
+            Action::Close => signal(Signal::TERM),
+            Action::Terminate if rule.disposable => signal(Signal::KILL),
+            _ => Err("unsupported or unapproved action".into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Counts this thread's allocations, so parallel tests do not interfere.
+    mod heap {
+        use std::{
+            alloc::{GlobalAlloc, Layout, System},
+            cell::Cell,
+        };
+        thread_local! {
+            static COUNT: Cell<u64> = const { Cell::new(0) };
+        }
+        pub fn count() -> u64 {
+            COUNT.with(Cell::get)
+        }
+        struct Counting;
+        // SAFETY: Every call is forwarded unchanged to the system allocator.
+        unsafe impl GlobalAlloc for Counting {
+            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+                let _ = COUNT.try_with(|c| c.set(c.get() + 1));
+                // SAFETY: The caller upholds `GlobalAlloc::alloc`'s contract.
+                unsafe { System.alloc(layout) }
+            }
+            unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+                // SAFETY: `ptr` came from `alloc` above with this layout.
+                unsafe { System.dealloc(ptr, layout) }
+            }
+            unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+                let _ = COUNT.try_with(|c| c.set(c.get() + 1));
+                // SAFETY: The caller upholds `GlobalAlloc::realloc`'s contract.
+                unsafe { System.realloc(ptr, layout, size) }
+            }
+        }
+        #[global_allocator]
+        static ALLOCATOR: Counting = Counting;
+    }
+
+    fn locked_kib() -> u64 {
+        fs::read_to_string("/proc/self/status")
+            .unwrap()
+            .lines()
+            .find_map(|l| l.strip_prefix("VmLck:"))
+            .and_then(|v| v.split_whitespace().next()?.parse().ok())
+            .unwrap()
+    }
+
+    #[test]
+    fn guard_locks_within_the_limit_and_reports_a_refusal() {
+        let maps = "55d0-55e0 r--p 0 08:01 7 /opt/nerocore/bin/nerocore-daemon\n\
+                    55e0-5600 r-xp 0 08:01 7 /opt/nerocore/bin/nerocore-daemon\n\
+                    7f00-7f10 r-xp 0 08:01 9 /usr/lib/libc.so.6\n\
+                    7f10-7f20 r--p 0 08:01 9 /usr/lib/libc.so.6\n\
+                    7f20-7f30 r-xp 0 08:01 11 /usr/lib/libdbus-1.so.3\n\
+                    7f30-7f40 r-xp 0 08:01 12 /usr/lib/ld-linux-x86-64.so.2\n\
+                    7ffd-7fff rw-p 0 00:00 0 [stack]";
+        assert_eq!(
+            code_ranges(maps, Path::new("/opt/nerocore/bin/nerocore-daemon")),
+            [
+                (0x55d0, 0x10),
+                (0x55e0, 0x20),
+                (0x7f00, 0x10),
+                (0x7f30, 0x10)
+            ]
+        );
+        // The guard locks from its own thread, whose stack is 256 KiB.
+        std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(|| {
+                let mut guard = Guard::default();
+                let before = locked_kib();
+                let bytes = guard.lock().unwrap();
+                let locked = locked_kib() - before;
+                eprintln!(
+                    "lock reported {} KiB; VmLck grew by {locked} KiB",
+                    bytes >> 10
+                );
+                assert_eq!(bytes >> 10, locked);
+                assert!(locked > 64 && locked < 8 << 10, "{locked} KiB");
+                guard.unlock();
+                assert_eq!(locked_kib(), before);
+                let limit = process::getrlimit(process::Resource::Memlock);
+                let lowered = process::Rlimit {
+                    current: Some(64 << 10),
+                    maximum: limit.maximum,
+                };
+                process::setrlimit(process::Resource::Memlock, lowered).unwrap();
+                let refused = guard.lock();
+                process::setrlimit(process::Resource::Memlock, limit).unwrap();
+                let err = refused.unwrap_err();
+                assert!(
+                    err.contains("limit is 64 KiB") && err.contains("still works"),
+                    "{err}"
+                );
+                assert_eq!(locked_kib(), before);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// Python processes that hold memory and sleep, in a transient scope of
+    /// your systemd user session that the test creates for them. Dropping
+    /// it ends that scope and nothing else.
+    struct Workload {
+        main: std::process::Child,
+        scope: String,
+        pids: Vec<u32>,
+    }
+
+    const WORKLOAD: &str = r#"
+import os, subprocess, sys, time
+count, mib, mixed = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3] == "1"
+if mixed:
+    subprocess.Popen(["sleep", "120"])
+for _ in range(count - 1):
+    if os.fork() == 0:
+        break
+data = b"\x01" * (mib << 20)
+print(os.getpid(), flush=True)
+time.sleep(120)
+"#;
+
+    impl Workload {
+        fn start(name: &str, count: usize, mib: usize, mixed: bool) -> Option<Self> {
+            use std::io::BufRead;
+            let unit = format!("nerocore-test-{}-{name}", std::process::id());
+            let mut main = std::process::Command::new("systemd-run")
+                .args([
+                    "--user",
+                    "--scope",
+                    "--slice=app.slice",
+                    "--collect",
+                    "--quiet",
+                ])
+                .arg(format!("--unit={unit}"))
+                .args(["python3", "-c", WORKLOAD])
+                .args([count.to_string(), mib.to_string()])
+                .arg(if mixed { "1" } else { "0" })
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .ok()?;
+            let mut lines = std::io::BufReader::new(main.stdout.take()?).lines();
+            let mut pids = Vec::new();
+            for _ in 0..count {
+                let Some(Ok(line)) = lines.next() else {
+                    let _ = main.kill();
+                    let _ = main.wait();
+                    return None;
+                };
+                pids.push(line.trim().parse().ok()?);
+            }
+            let cgroup = fs::read_to_string(proc_dir(main.id()).join("cgroup")).ok()?;
+            let scope = scope_in(&cgroup, &scope_parent())?.to_owned();
+            assert!(scope.ends_with(&format!("/{unit}.scope")), "{scope}");
+            Some(Self { main, scope, pids })
+        }
+        fn memory(&self) -> Option<u64> {
+            fs::read_to_string(
+                Path::new("/sys/fs/cgroup")
+                    .join(&self.scope)
+                    .join("memory.current"),
+            )
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+        }
+    }
+
+    impl Drop for Workload {
+        fn drop(&mut self) {
+            let dir = Path::new("/sys/fs/cgroup").join(&self.scope);
+            if self.scope.contains("/nerocore-test-") {
+                let _ = fs::write(dir.join("cgroup.kill"), "1");
+            }
+            let _ = self.main.kill();
+            let _ = self.main.wait();
+        }
+    }
+
+    fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> Duration {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed() < limit, "timed out after {limit:?}");
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        start.elapsed()
+    }
+
+    #[test]
+    #[ignore = "creates transient scopes in your systemd user session and briefly uses 1 GiB; run with --ignored"]
+    fn guard_ends_a_transient_scope_as_one_unit() {
+        const COUNT: usize = 4;
+        const MIB: usize = 256;
+        let available = field_kib("MemAvailable:");
+        if available < (4 << 20) + (COUNT * MIB) as u64 * 1024 {
+            eprintln!("skipped: less than 5 GiB available");
+            return;
+        }
+        let Some(first) = Workload::start("list", COUNT, MIB, false) else {
+            eprintln!("skipped: systemd-run --user or python3 unavailable");
+            return;
+        };
+        let exe = fs::read_link(proc_dir(first.pids[0]).join("exe")).unwrap();
+        let mut guard = Guard::default();
+
+        // The test's processes are listed with their scope.
+        let mut list = Vec::new();
+        guard.candidates(&mut list).unwrap();
+        let mut ours: Vec<u32> = list
+            .iter()
+            .filter(|c| c.scope.as_deref() == Some(first.scope.as_str()))
+            .inspect(|c| {
+                assert_eq!(c.executable, exe);
+                assert!(c.resident_bytes >= (MIB as u64) << 20);
+            })
+            .map(|c| c.identity.pid)
+            .collect();
+        let mut expected = first.pids.clone();
+        ours.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(ours, expected);
+        let mut members = guard.scope_members(&first.scope).unwrap();
+        members.sort_unstable();
+        assert_eq!(members, expected);
+
+        // SIGTERM reaches every process in the scope.
+        assert_eq!(guard.signal_scope(&first.scope, &exe, false), Ok(COUNT));
+        let closed = wait_until(Duration::from_secs(5), || {
+            !guard.scope_running(&first.scope)
+        });
+        eprintln!("SIGTERM to {COUNT} processes: scope empty after {closed:?}");
+        drop(first);
+
+        // Another program in the scope keeps it from being ended, and
+        // nothing in it is signalled.
+        let mixed = Workload::start("mixed", 2, 16, true).unwrap();
+        let before = guard.scope_members(&mixed.scope).unwrap();
+        assert_eq!(before.len(), 3);
+        assert!(guard.signal_scope(&mixed.scope, &exe, true).is_err());
+        assert!(guard.signal_scope(&mixed.scope, &exe, false).is_err());
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(before.iter().all(|pid| alive(*pid)));
+        drop(mixed);
+
+        // SIGKILL ends the scope as one unit. Time how soon its memory
+        // returns, with and without process_mrelease, and with the fallback
+        // for kernels that have neither feature.
+        for (label, cgroup_kill, mrelease) in [
+            ("cgroup.kill and process_mrelease", true, true),
+            ("cgroup.kill alone", true, false),
+            ("SIGKILL to each process alone", false, false),
+        ] {
+            let mut calls = Vec::new();
+            let mut released = Vec::new();
+            let mut emptied = Vec::new();
+            for round in 0..5 {
+                let w = Workload::start(&format!("kill{round}"), COUNT, MIB, false).unwrap();
+                guard.cgroup_kill = cgroup_kill;
+                guard.mrelease = mrelease;
+                let charged = w.memory().unwrap();
+                assert!(charged >= ((COUNT * MIB) as u64) << 20, "{charged}");
+                let start = std::time::Instant::now();
+                assert_eq!(guard.signal_scope(&w.scope, &exe, true), Ok(COUNT));
+                calls.push(start.elapsed());
+                wait_until(Duration::from_secs(5), || {
+                    w.memory().is_none_or(|m| m < charged / 10)
+                });
+                released.push(start.elapsed());
+                wait_until(Duration::from_secs(5), || !guard.scope_running(&w.scope));
+                emptied.push(start.elapsed());
+                // The kernel has both features, so neither was turned off.
+                assert_eq!((guard.cgroup_kill, guard.mrelease), (cgroup_kill, mrelease));
+                drop(w);
+            }
+            let median = |v: &mut Vec<Duration>| {
+                v.sort_unstable();
+                v[v.len() / 2]
+            };
+            eprintln!(
+                "{label}: {COUNT} x {MIB} MiB, median of 5: signal call {:?}, 90% of memory returned after {:?}, scope empty after {:?} (all: {released:?})",
+                median(&mut calls),
+                median(&mut released),
+                median(&mut emptied),
+            );
+        }
+    }
+
+    fn field_kib(key: &str) -> u64 {
+        fs::read_to_string("/proc/meminfo")
+            .unwrap()
+            .lines()
+            .find_map(|l| l.strip_prefix(key))
+            .and_then(|v| v.split_whitespace().next()?.parse().ok())
+            .unwrap()
+    }
+
+    #[test]
+    fn guard_checks_allocate_nothing_and_listing_is_bounded() {
+        let mut guard = Guard::default();
+        guard.memory().unwrap();
+        let before = heap::count();
+        for _ in 0..1000 {
+            guard.memory().unwrap();
+        }
+        assert_eq!(heap::count() - before, 0, "memory checks allocate");
+        let mut list = Vec::with_capacity(MAX_CANDIDATES);
+        let pids: Vec<u32> = fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+            .collect();
+        let scoped = pids.iter().filter(|p| app_scope(**p).is_some()).count() as u64;
+        let before = heap::count();
+        guard.candidates(&mut list).unwrap();
+        let used = heap::count() - before;
+        eprintln!(
+            "listing {} candidates among {} processes, {scoped} in application scopes, took {used} allocations",
+            list.len(),
+            pids.len()
+        );
+        // Nothing per process outside application scopes, a few per scoped one.
+        assert!(used <= 8 + 8 * scoped, "{used} allocations");
+    }
+
+    #[test]
+    fn guard_lists_only_eligible_processes_and_signals_by_identity() {
+        let mut guard = Guard::default();
+        let m = guard.memory().unwrap();
+        assert!(m.total > 0 && m.available <= m.total && m.swap_free <= m.swap_total);
+        // The decision path reads memory and lists candidates. Report its cost.
+        let start = std::time::Instant::now();
+        let runs = 5;
+        let mut listed = 0;
+        let mut list = Vec::new();
+        for _ in 0..runs {
+            guard.memory().unwrap();
+            guard.candidates(&mut list).unwrap();
+            listed = list.len();
+        }
+        eprintln!(
+            "memory read and {listed} candidates listed in {:?} on average",
+            start.elapsed() / runs
+        );
+        // Never lists itself, root or session processes, whatever the desktop.
+        for c in list {
+            assert_ne!(c.identity.pid, std::process::id());
+            assert!(c.identity.pid > 1);
+            assert!(!c.executable.to_string_lossy().contains("nerocore"));
+            assert!(
+                !["systemd", "dbus-daemon", "dbus-broker", "pipewire"].contains(&c.name.as_str())
+            );
+        }
+        // Signal only a child this test started, and only by its identity.
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let (row, _) = process_row(pid).unwrap();
+        let target = GuardCandidate {
+            identity: row.identity().unwrap(),
+            parent_pid: None,
+            name: "sleep".into(),
+            executable: match row.executable {
+                Metric::Value(p) => p,
+                Metric::Missing(_) => panic!("unknown executable"),
+            },
+            resident_bytes: 0,
+            oom_score: 0,
+            scope: None,
+        };
+        assert!(guard.running(target.identity));
+        let stale = GuardCandidate {
+            identity: ProcessIdentity {
+                start_ticks: target.identity.start_ticks + 1,
+                ..target.identity
+            },
+            ..target.clone()
+        };
+        assert!(!guard.running(stale.identity));
+        // In a desktop scope the stale identity is refused. Outside one, so is the real one.
+        assert!(guard.signal(&stale, true).is_err());
+        let scoped = app_scope(pid).is_some();
+        assert_eq!(guard.signal(&target, false).is_ok(), scoped);
+        if !scoped {
+            child.kill().unwrap();
+        }
+        child.wait().unwrap();
+        assert!(!guard.running(target.identity));
+    }
+
+    #[test]
+    fn guard_support_explains_what_is_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let (cgroup, proc) = (root.path().join("cgroup"), root.path().join("proc"));
+        fs::create_dir_all(&cgroup).unwrap();
+        // Names above the kernel's PID limit never belong to a process.
+        for pid in ["4194305", "4194306", "self", "sys"] {
+            fs::create_dir_all(proc.join(pid)).unwrap();
+        }
+        let err = guard_support(&cgroup, &proc).unwrap_err();
+        assert!(err.contains("cgroup v2"), "{err}");
+        fs::write(cgroup.join("cgroup.controllers"), "memory pids").unwrap();
+        let err = guard_support(&cgroup, &proc).unwrap_err();
+        assert!(err.contains("systemd scopes"), "{err}");
+        let err = guard_support(&cgroup, &root.path().join("missing")).unwrap_err();
+        assert!(err.contains("unreadable"), "{err}");
+    }
+}

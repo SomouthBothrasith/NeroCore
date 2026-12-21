@@ -1,0 +1,63 @@
+name: Rust
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  workspace:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux build and headless test dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev dbus-daemon pkg-config xvfb libgl1-mesa-dri libxkbcommon-x11-0
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: rustc -vV
+      - name: Record Windows version
+        if: runner.os == 'Windows'
+        run: Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber, OSArchitecture
+      - name: Record macOS version
+        if: runner.os == 'macOS'
+        run: sw_vers
+      - run: cargo fmt --all -- --check
+      - run: cargo check --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --workspace --release --locked
+
+      # These hosted runners are disposable. Use one job step to keep the
+      # daemon alive across the CLI calls, with automation disabled by default.
+      - name: Exercise the release clients and reconnect after a restart
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          ./target/release/nerocore-gui --help
+          ./target/release/nerocore daemon start
+          trap './target/release/nerocore daemon stop --yes' EXIT
+          ./target/release/nerocore doctor
+          ./target/release/nerocore --json status
+          ./target/release/nerocore daemon restart --yes
+          ./target/release/nerocore doctor
+          ./target/release/nerocore daemon stop --yes
+          trap - EXIT
+
+      - name: Verify the Linux release archive offline
+        if: runner.os == 'Linux'
+        timeout-minutes: 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p nerocore-cli --example linux_package
+          packaging/linux/build.sh target/package-a
+          CARGO_TARGET_DIR="$PWD/target/package-rebuild" packaging/linux/build.sh target/package-b
+          cmp target/package-{a,b}/*.tar.gz
+          # Only namespace creation needs root. Drop it before executing project code.
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups -- \
+            timeout 90 "$PWD/target/release/examples/linux_package" "$PWD"/target/package-a/*.tar.gz

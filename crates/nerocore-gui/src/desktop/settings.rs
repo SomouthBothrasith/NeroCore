@@ -1,0 +1,540 @@
+//! Preferences live in the daemon's configuration so every client agrees.
+//! Desktop side effects (login entry, agent) follow a successful save.
+use super::*;
+use automation::{explained, number, section};
+use dialogs::Dialog;
+
+pub struct View {
+    pub protect: String,
+    pub import: String,
+    pub export: String,
+    agent: Option<(Instant, String)>,
+}
+impl View {
+    pub fn new() -> Self {
+        let home = directories::BaseDirs::new()
+            .map(|d| d.home_dir().to_owned())
+            .unwrap_or_default();
+        Self {
+            protect: String::new(),
+            import: String::new(),
+            export: home.join("nerocore-config.toml").display().to_string(),
+            agent: None,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+const ENTRY: &str = "org.nerocore.NeroCore.desktop";
+
+#[cfg(target_os = "linux")]
+fn autostart_path() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|d| d.config_dir().join("autostart").join(ENTRY))
+}
+
+/// Quote an executable path for a desktop entry's Exec key.
+#[cfg(target_os = "linux")]
+fn exec_quote(path: &Path) -> String {
+    let mut s = String::from("\"");
+    for c in path.to_string_lossy().chars() {
+        if matches!(c, '"' | '`' | '$' | '\\') {
+            s.push('\\');
+        }
+        s.push(c);
+    }
+    s.push('"');
+    s.replace('%', "%%")
+}
+
+#[cfg(target_os = "linux")]
+pub fn autostart_entry(exe: &Path) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=NeroCore\nComment=Memory pressure monitor\nExec={} --login\nIcon=org.nerocore.NeroCore\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+        exec_quote(exe)
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn autostart_path() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|d| {
+        d.home_dir()
+            .join("Library/LaunchAgents/org.nerocore.NeroCore.plist")
+    })
+}
+#[cfg(target_os = "macos")]
+fn autostart_entry(exe: &Path) -> String {
+    let path = exe
+        .to_string_lossy()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>org.nerocore.NeroCore</string>
+<key>ProgramArguments</key><array><string>{path}</string><string>--login</string></array>
+<key>RunAtLoad</key><true/>
+</dict></plist>
+"#
+    )
+}
+#[cfg(unix)]
+pub fn sync_autostart(path: &Path, enabled: bool, exe: &Path) -> std::io::Result<()> {
+    if !enabled {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    let text = autostart_entry(exe);
+    if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
+        return Ok(());
+    }
+    use std::io::Write;
+    nerocore_platform::storage::atomic_write(path, |file| file.write_all(text.as_bytes()))
+}
+
+#[cfg(unix)]
+fn update_login(enabled: bool) -> std::io::Result<()> {
+    let path =
+        autostart_path().ok_or_else(|| std::io::Error::other("No user startup directory"))?;
+    sync_autostart(&path, enabled, &std::env::current_exe()?)
+}
+#[cfg(windows)]
+fn update_login(enabled: bool) -> std::io::Result<()> {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
+    if enabled {
+        let mut value = std::ffi::OsString::from("\"");
+        value.push(std::env::current_exe()?);
+        value.push("\" --login");
+        key.set_value("NeroCore", &value)
+    } else {
+        match key.delete_value("NeroCore") {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
+    }
+}
+
+/// Apply desktop-side effects of saved settings. Returns a note for the user.
+pub fn apply_desktop(old: &Config, new: &Config, runtime: &Path) -> Option<String> {
+    let mut notes = Vec::new();
+    if old.ui.launch_at_login != new.ui.launch_at_login
+        && let Err(e) = update_login(new.ui.launch_at_login)
+    {
+        notes.push(format!("Login entry not updated: {e}."));
+    }
+    if (old.ui.tray, &old.ui.hotkey, old.ui.low_resource)
+        != (new.ui.tray, &new.ui.hotkey, new.ui.low_resource)
+    {
+        if wants_agent(new) {
+            match instance::send(runtime, instance::AGENT, "reload") {
+                Ok(reply) if reply == "ok" => {}
+                // The agent's bounded command queue was full.
+                Ok(_) => notes.push("The tray was busy. Restart it to apply tray changes.".into()),
+                Err(_) => ensure_agent(runtime),
+            }
+        } else {
+            let _ = instance::send(runtime, instance::AGENT, "quit");
+        }
+    }
+    if old.monitor != new.monitor
+        || old.pressure != new.pressure
+        || old.history != new.history
+        || old.notifications != new.notifications
+        || old.growth != new.growth
+    {
+        notes.push(
+            "Monitoring, pressure, warning and history changes apply after the daemon restarts."
+                .into(),
+        );
+    }
+    (!notes.is_empty()).then(|| notes.join(" "))
+}
+
+impl App {
+    fn agent_status(&mut self) -> String {
+        let fresh = self
+            .prefs
+            .agent
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(5));
+        if !fresh {
+            let s = instance::send(&self.runtime, instance::AGENT, "status")
+                .unwrap_or_else(|_| "not running".into());
+            self.prefs.agent = Some((Instant::now(), s));
+        }
+        self.prefs
+            .agent
+            .as_ref()
+            .map(|a| a.1.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn settings(&mut self, ui: &mut Ui) {
+        let p = self.p;
+        let agent = self.agent_status();
+        let u = &mut self.draft.ui;
+        section(ui, p, "Desktop", "", |ui| {
+            explained(
+                ui,
+                p,
+                &mut u.launch_at_login,
+                "Launch at login",
+                "Starts monitoring and the configured tray and hotkey when you log in.",
+            );
+            explained(
+                ui,
+                p,
+                &mut u.start_minimized,
+                "Start minimized",
+                "At login, only the tray starts. Without a tray, the window opens minimized.",
+            );
+            explained(
+                ui,
+                p,
+                &mut u.tray,
+                "System tray icon",
+                "A small separate process shows pressure and quick controls without keeping this window or its GPU context alive.",
+            );
+            explained(
+                ui,
+                p,
+                &mut u.close_to_tray,
+                "Keep the tray running when this window closes",
+                "Closing the window always releases its renderer. Monitoring continues in the daemon either way.",
+            );
+            ui.colored_label(p.dim, format!("Desktop agent: {agent}"));
+        });
+        section(ui, p, "Appearance", "", |ui| {
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut u.theme, Theme::Dark, "Dark");
+                ui.radio_value(&mut u.theme, Theme::Light, "Light");
+            });
+        });
+        section(
+            ui,
+            p,
+            "Emergency hotkey",
+            "Runs the configured recovery policy through the daemon with every automatic check. It never bypasses dry run, pause, protection or pressure requirements.",
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut u.hotkey)
+                            .hint_text("Ctrl+Alt+M (empty to disable)")
+                            .desired_width(220.),
+                    );
+                    if !u.hotkey.is_empty()
+                        && let Err(e) = nerocore_engine::config::hotkey(&u.hotkey)
+                    {
+                        ui.colored_label(p.red, e);
+                    }
+                });
+                #[cfg(target_os = "linux")]
+                if let Err(why) = hotkey::available() {
+                    ui.colored_label(p.yellow, why);
+                }
+            },
+        );
+        section(ui, p, "Resource usage", "", |ui| {
+            explained(
+                ui,
+                p,
+                &mut u.low_resource,
+                "Low-resource mode",
+                "Polls the daemon every 5 seconds instead of 2 while the window or tray is open.",
+            );
+            #[cfg(target_os = "linux")]
+            {
+                let mut display = u.gpu_drivers == nerocore_engine::config::GpuDrivers::Display;
+                explained(
+                    ui,
+                    p,
+                    &mut display,
+                    "Load only the display GPU's driver",
+                    "On computers with an Intel or AMD GPU and an NVIDIA GPU, this window loads only Mesa's graphics driver when Mesa drives every display. This saves about 40 MiB. Applies the next time the window opens.",
+                );
+                u.gpu_drivers = if display {
+                    nerocore_engine::config::GpuDrivers::Display
+                } else {
+                    nerocore_engine::config::GpuDrivers::All
+                };
+            }
+        });
+        let n = &mut self.draft.notifications;
+        section(
+            ui,
+            p,
+            "Notifications",
+            "Delivered by the daemon. Applies after the daemon restarts.",
+            |ui| {
+                ui.checkbox(&mut n.enabled, "Desktop warnings");
+                egui::Grid::new("notify")
+                    .num_columns(2)
+                    .spacing([16., 6.])
+                    .show(ui, |ui| {
+                        number(
+                            ui,
+                            "Minimum time between warnings",
+                            &mut n.cooldown_seconds,
+                            10..=86400,
+                            " s",
+                            "",
+                        );
+                    });
+            },
+        );
+        let m = &mut self.draft.monitor;
+        section(
+            ui,
+            p,
+            "Monitoring intervals",
+            "Faster sampling at higher pressure. Intervals must not increase with pressure. Applies after the daemon restarts.",
+            |ui| {
+                egui::Grid::new("intervals")
+                    .num_columns(2)
+                    .spacing([16., 6.])
+                    .show(ui, |ui| {
+                        number(
+                            ui,
+                            "Normal",
+                            &mut m.normal_interval_ms,
+                            100..=60000,
+                            " ms",
+                            "",
+                        );
+                        number(
+                            ui,
+                            "Elevated",
+                            &mut m.elevated_interval_ms,
+                            100..=60000,
+                            " ms",
+                            "",
+                        );
+                        number(ui, "High", &mut m.high_interval_ms, 100..=60000, " ms", "");
+                        number(
+                            ui,
+                            "Critical",
+                            &mut m.critical_interval_ms,
+                            100..=60000,
+                            " ms",
+                            "",
+                        );
+                        number(
+                            ui,
+                            "Emergency",
+                            &mut m.emergency_interval_ms,
+                            100..=60000,
+                            " ms",
+                            "",
+                        );
+                        number(
+                            ui,
+                            "Process scan",
+                            &mut m.process_interval_ms,
+                            1000..=300000,
+                            " ms",
+                            "Full process scans cost more than system samples",
+                        );
+                    });
+            },
+        );
+        let h = &mut self.draft.history;
+        section(
+            ui,
+            p,
+            "History",
+            "Stored locally with timestamps, levels and process IDs only. Applies after the daemon restarts.",
+            |ui| {
+                ui.checkbox(&mut h.enabled, "Keep persistent history");
+                egui::Grid::new("history")
+                    .num_columns(2)
+                    .spacing([16., 6.])
+                    .show(ui, |ui| {
+                        number(
+                            ui,
+                            "Retention",
+                            &mut h.retention_days,
+                            1..=3650,
+                            " days",
+                            "",
+                        );
+                        number(
+                            ui,
+                            "Storage limit",
+                            &mut h.max_storage_mb,
+                            1..=10240,
+                            " MB",
+                            "",
+                        );
+                    });
+            },
+        );
+        self.footer(ui);
+        self.transfer(ui);
+        self.about(ui);
+    }
+
+    fn transfer(&mut self, ui: &mut Ui) {
+        let p = self.p;
+        section(
+            ui,
+            p,
+            "Configuration",
+            "Imports load into the editor for review. Nothing changes until you save, and safety-loosening imports ask for confirmation.",
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.prefs.import)
+                            .hint_text("/path/to/config.toml")
+                            .desired_width(320.),
+                    );
+                    if ui.button("Import").clicked() {
+                        let path = PathBuf::from(self.prefs.import.trim());
+                        match nerocore_platform::storage::import(&path) {
+                            Ok(c) => {
+                                self.draft = c;
+                                self.notify(
+                                    "Imported into the editor. Review and save to apply.",
+                                    false,
+                                );
+                            }
+                            Err(e) => self.notify(format!("Import rejected: {e}"), true),
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.prefs.export).desired_width(320.));
+                    if ui.button("Export saved settings").clicked() {
+                        let path = PathBuf::from(self.prefs.export.trim());
+                        let result = self
+                            .saved
+                            .encode()
+                            .map_err(|e| e.to_string())
+                            .and_then(|t| history::write_new(&path, &t).map_err(|e| e.to_string()));
+                        match result {
+                            Ok(()) => self.notify(format!("Exported to {}", path.display()), false),
+                            Err(e) => self.notify(
+                                format!(
+                                    "Export failed: {e}. Existing files are never overwritten."
+                                ),
+                                true,
+                            ),
+                        }
+                    }
+                });
+                if ui.button("Reset to defaults…").clicked() {
+                    self.dialog = Some(Dialog::Reset);
+                }
+            },
+        );
+    }
+
+    fn about(&mut self, ui: &mut Ui) {
+        let p = self.p;
+        let online = self.online();
+        let s = self.status.as_deref();
+        let m = s.and_then(|s| s.latest).map(|x| x.data).unwrap_or_default();
+        let session =
+            std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| std::env::consts::OS.into());
+        section(ui, p, "About", "", |ui| {
+            egui::Grid::new("about")
+                .num_columns(2)
+                .spacing([16., 5.])
+                .show(ui, |ui| {
+                    let mut kv = |k: &str, v: String| {
+                        ui.colored_label(p.dim, k);
+                        ui.add(egui::Label::new(v).wrap());
+                        ui.end_row();
+                    };
+                    kv("Version", env!("CARGO_PKG_VERSION").into());
+                    kv("IPC protocol", nerocore_ipc::VERSION.to_string());
+                    kv(
+                        "Daemon",
+                        match s {
+                            Some(s) if online => {
+                                format!("PID {} · up {} min", s.pid, s.uptime.as_secs() / 60)
+                            }
+                            _ => "Not connected".into(),
+                        },
+                    );
+                    kv("Runtime directory", self.runtime.display().to_string());
+                    kv("Session", session.clone());
+                });
+            ui.add_space(4.);
+            ui.label(Text::new("Capabilities and limitations").strong());
+            let mut lim = Vec::new();
+            if let Some(s) = s {
+                lim.push(if s.native_pressure_events {
+                    "Native memory pressure events are active.".to_string()
+                } else {
+                    "Native memory pressure events are unavailable. Pressure is derived from polling only.".into()
+                });
+                if s.truncated {
+                    lim.push("The process list is truncated, so some applications are not shown or eligible.".into());
+                }
+            }
+            if !matches!(m.commit_limit_enforced, Metric::Value(true)) {
+                lim.push("Commit limits are not enforced on this system, so forecasts use available RAM only.".into());
+            }
+            #[cfg(target_os = "linux")]
+            if let Err(e) = hotkey::available() {
+                lim.push(e);
+            }
+            #[cfg(windows)]
+            lim.push("Only an existing named Job Object with a verified hard limit can report enforcement. Other budgets are advisory.".into());
+            #[cfg(target_os="macos")]
+            lim.push("Budgets are advisory. Available RAM estimates free plus inactive memory. Compression reports physical storage.".into());
+            #[cfg(not(target_os="linux"))]
+            lim.push("Only cooperative memory release is supported. Process signals and budget changes are unavailable.".into());
+            #[cfg(target_os="linux")]
+            lim.push("Budgets are advisory unless a rule opts into enforcement in a dedicated systemd scope with the memory controller delegated.".into());
+            lim.push(
+                "Recovery acts only on your own applications. NeroCore never elevates privileges."
+                    .into(),
+            );
+            for l in lim {
+                ui.colored_label(p.dim, format!("•  {l}"));
+            }
+            ui.add_space(4.);
+            if ui
+                .add_enabled(online, egui::Button::new("Stop monitoring…"))
+                .clicked()
+            {
+                self.dialog = Some(Dialog::Stop);
+            }
+        });
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[test]
+    fn autostart_entries_quote_and_round_trip() {
+        let text = autostart_entry(Path::new("/opt/Nero Core/$bin/nerocore-gui"));
+        #[cfg(target_os = "macos")]
+        {
+            assert!(text.contains(
+                "<string>/opt/Nero Core/$bin/nerocore-gui</string><string>--login</string>"
+            ));
+            assert!(autostart_entry(Path::new("/a&b/x")).contains("/a&amp;b/x"));
+        }
+        #[cfg(target_os = "linux")]
+        assert!(text.contains("Exec=\"/opt/Nero Core/\\$bin/nerocore-gui\" --login\n"));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("autostart").join("test-entry");
+        let exe = Path::new("/usr/bin/nerocore-gui");
+        sync_autostart(&path, true, exe).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            autostart_entry(exe)
+        );
+        sync_autostart(&path, true, exe).unwrap();
+        sync_autostart(&path, false, exe).unwrap();
+        assert!(!path.exists());
+        sync_autostart(&path, false, exe).unwrap();
+    }
+}

@@ -1,0 +1,348 @@
+//! One versioned request per connection. Subscriptions receive successive status frames.
+#[cfg(unix)]
+pub mod local;
+#[cfg(windows)]
+#[path = "windows.rs"]
+pub mod local;
+
+use nerocore_engine::{
+    metrics::Unavailable,
+    snapshot::{ProcessSnapshot, SystemSnapshot},
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    io::{self, Read, Write},
+    time::Duration,
+};
+
+pub const VERSION: u16 = 7;
+pub const MAX_REQUEST: usize = 65536;
+pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;
+
+use nerocore_engine::{
+    budget::Report,
+    config::Automation,
+    recovery::Decision,
+    rules::{Action, Policy, Rule},
+    snapshot::ProcessIdentity,
+};
+use std::path::PathBuf;
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub identity: ProcessIdentity,
+    pub executable: PathBuf,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Operation {
+    Settings,
+    List,
+    Add {
+        rule: Rule,
+        confirmed: bool,
+    },
+    Protect {
+        path: PathBuf,
+        protected: bool,
+        confirmed: bool,
+    },
+    Pause {
+        paused: bool,
+        confirmed: bool,
+    },
+    Preview,
+    Recover {
+        target: Target,
+        action: Option<Action>,
+        preview: bool,
+        confirmed: bool,
+    },
+    Budget {
+        target: Target,
+    },
+    Audit,
+    /// Replace all settings. `base` is the [`Config::fingerprint`] the edit
+    /// started from. Changes listed by [`Config::loosened`] need confirmation.
+    ///
+    /// [`Config::fingerprint`]: nerocore_engine::config::Config::fingerprint
+    /// [`Config::loosened`]: nerocore_engine::config::Config::loosened
+    Update {
+        config: Box<nerocore_engine::config::Config>,
+        base: u64,
+        confirmed: bool,
+    },
+    /// Run one pass of the configured policy now, with every automatic check.
+    Run,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(rename_all = "snake_case")]
+pub enum Request {
+    Control(Box<Operation>),
+    Status,
+    Processes,
+    Subscribe,
+    History,
+    Stop,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Status {
+    pub pressure: Option<nerocore_engine::pressure::Assessment>,
+    pub forecast: nerocore_engine::prediction::Forecast,
+    pub contributors: Vec<nerocore_engine::prediction::Contributor>,
+    pub largest: Vec<nerocore_engine::prediction::Contributor>,
+    pub pid: u32,
+    pub sequence: u64,
+    pub uptime: Duration,
+    pub latest: Option<SystemSnapshot>,
+    pub sample_age: Option<Duration>,
+    pub collection_error: Option<Unavailable>,
+    pub config_fallback: bool,
+    pub native_pressure_events: bool,
+    pub process_count: usize,
+    pub process_age: Option<Duration>,
+    pub scan_error: Option<Unavailable>,
+    pub truncated: bool,
+    pub interval_ms: u64,
+    pub scan_interval_ms: u64,
+    pub guard: GuardStatus,
+}
+
+/// The freeze guard's settings in effect, whether it can act here and what it
+/// did last.
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct GuardStatus {
+    pub enabled: bool,
+    pub dry_run: bool,
+    /// The global pause also stops the guard.
+    pub paused: bool,
+    /// Why the guard cannot act on this system. `None` when it can, or
+    /// before the first check.
+    pub unavailable: Option<String>,
+    /// Available memory below which it asks the target to close, and below
+    /// which it kills it. Unknown until total memory has been read.
+    pub term_bytes: Option<u64>,
+    pub kill_bytes: Option<u64>,
+    /// It acts only when free swap is at or below this share of swap. 100
+    /// ignores swap.
+    pub swap_percent: u8,
+    /// Why the guard is holding back during the current shortage.
+    pub stopped: Option<String>,
+    pub last: Option<Record>,
+    /// Bytes of the guard's code, stack and buffers kept in RAM while it is
+    /// armed.
+    pub locked_bytes: Option<u64>,
+    /// Why they could not be kept in RAM. The guard still works.
+    pub lock_warning: Option<String>,
+}
+
+fn one() -> u32 {
+    1
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessList {
+    pub budgets: Vec<nerocore_engine::budget::Usage>,
+    pub findings: Vec<nerocore_engine::growth::GrowthFinding>,
+    pub rows: Vec<ProcessSnapshot>,
+    pub age: Option<Duration>,
+    pub truncated: bool,
+    pub error: Option<Unavailable>,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Response {
+    Settings(Box<nerocore_engine::config::Config>),
+    Rules {
+        policy: Policy,
+        automation: Automation,
+    },
+    Decisions(Vec<Decision>),
+    Budget(Report),
+    Status(Box<Status>),
+    Processes(ProcessList),
+    Stopping,
+    History(HistoryPage),
+    Error(String),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope<T> {
+    version: u16,
+    message: T,
+}
+
+fn invalid(s: impl ToString) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, s.to_string())
+}
+
+fn decode<T: DeserializeOwned>(mut reader: impl Read, max: usize) -> io::Result<T> {
+    let mut header = [0; 4];
+    reader.read_exact(&mut header)?;
+    let size = u32::from_be_bytes(header) as usize;
+    if !(1..=max).contains(&size) {
+        return Err(invalid("invalid frame length"));
+    }
+    let mut data = vec![0; size];
+    reader.read_exact(&mut data)?;
+    let frame: Envelope<T> = serde_json::from_slice(&data).map_err(invalid)?;
+    if frame.version != VERSION {
+        return Err(invalid("incompatible IPC version"));
+    }
+    Ok(frame.message)
+}
+
+struct Buffer {
+    data: Vec<u8>,
+    max: usize,
+}
+impl Write for Buffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > self.max - self.data.len() {
+            return Err(invalid("frame too large"));
+        }
+        self.data.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode<T: Serialize>(mut writer: impl Write, message: &T, max: usize) -> io::Result<()> {
+    let mut buf = Buffer {
+        data: Vec::new(),
+        max,
+    };
+    serde_json::to_writer(
+        &mut buf,
+        &Envelope {
+            version: VERSION,
+            message,
+        },
+    )
+    .map_err(invalid)?;
+    writer.write_all(&(buf.data.len() as u32).to_be_bytes())?;
+    writer.write_all(&buf.data)
+}
+pub fn send_request(writer: impl Write, r: Request) -> io::Result<()> {
+    encode(writer, &r, MAX_REQUEST)
+}
+pub fn read_request(reader: impl Read) -> io::Result<Request> {
+    decode(reader, MAX_REQUEST)
+}
+pub fn send_response(writer: impl Write, r: &Response) -> io::Result<()> {
+    encode(writer, r, MAX_RESPONSE)
+}
+pub fn read_response(reader: impl Read) -> io::Result<Response> {
+    decode(reader, MAX_RESPONSE)
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Preview,
+    Skipped,
+    Attempt,
+    Succeeded,
+    Failed,
+    Rechecked,
+}
+
+// Persistent events are deliberately typed. No process names, paths, arguments,
+// arbitrary error strings or environment variables can enter this representation.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    Recovery {
+        target: nerocore_engine::snapshot::ProcessIdentity,
+        action: Option<nerocore_engine::rules::Action>,
+        outcome: Outcome,
+    },
+    BudgetWarning {
+        target: nerocore_engine::snapshot::ProcessIdentity,
+    },
+    Observation,
+    Transition {
+        from: nerocore_engine::pressure::Level,
+    },
+    Growth {
+        identity: nerocore_engine::snapshot::ProcessIdentity,
+        score: u8,
+        from_bytes: u64,
+        to_bytes: u64,
+        elapsed_ms: u64,
+    },
+    /// The freeze guard asked `target` to close, or killed it. The record's
+    /// byte counts are available memory before the signal and afterwards.
+    Guard {
+        target: nerocore_engine::snapshot::ProcessIdentity,
+        kill: bool,
+        outcome: Outcome,
+        /// Processes signalled together: more than one when the guard ended
+        /// the target's whole application scope.
+        #[serde(default = "one")]
+        processes: u32,
+    },
+    WarningQueued,
+    WarningDelivered,
+    WarningFailed,
+    FollowUp,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub unix_seconds: u64,
+    pub event: Event,
+    pub level: nerocore_engine::pressure::Level,
+    pub before_bytes: Option<u64>,
+    pub available_bytes: Option<u64>,
+    pub utilization_bps: Option<u16>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq, Eq)]
+pub struct HistoryPage {
+    #[serde(default)]
+    pub timeline: std::collections::VecDeque<Record>,
+    pub enabled: bool,
+    pub persistence_error: bool,
+    pub dropped: u64,
+    pub events: std::collections::VecDeque<Record>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn framing_and_version_validation() {
+        let mut data = Vec::new();
+        send_request(&mut data, Request::Status).unwrap();
+        assert_eq!(read_request(&data[..]).unwrap(), Request::Status);
+        assert!(read_request(&data[..data.len() - 1]).is_err());
+        for payload in [
+            r#"{"version":6,"message":"status"}"#,
+            r#"{"version":7,"message":"stop","extra":0}"#,
+            r#"{"version":7,"message":"other"}"#,
+            r#"{"version":7,"message":{"control":{"budget":{"target":{"identity":{"pid":3,"start_ticks":4,"other":true},"executable":"/app"}}}}}"#,
+            r#"{"version":7,"message":{"control":{"pause":{"paused":false,"confirmed":false,"confirmed":true}}}}"#,
+            "{",
+        ] {
+            let mut data = (payload.len() as u32).to_be_bytes().to_vec();
+            data.extend(payload.as_bytes());
+            assert!(read_request(&data[..]).is_err());
+        }
+        assert!(read_request(&u32::MAX.to_be_bytes()[..]).is_err());
+        assert!(encode(io::sink(), &Request::Status, 2).is_err());
+        let mut data = Vec::new();
+        send_response(&mut data, &Response::Stopping).unwrap();
+        assert_eq!(read_response(&data[..]).unwrap(), Response::Stopping);
+    }
+}

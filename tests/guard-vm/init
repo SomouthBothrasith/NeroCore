@@ -1,0 +1,35 @@
+#!/bin/busybox sh
+# Runs only as init in the disposable QEMU guest.
+[ "$$" = 1 ] || exit 1
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+exec </dev/ttyS0 >/dev/ttyS0 2>&1
+[ "$(cat /sys/class/dmi/id/product_name)" = NeroCore-Test-Guest ] || exit 1
+set -e
+mount -t cgroup2 none /sys/fs/cgroup
+if [ "$swap" = yes ]; then
+    mkswap /dev/vda
+    swapon /dev/vda
+fi
+export HOME=/home/test XDG_RUNTIME_DIR=/run/user/1000
+mkdir -p "$HOME/.config/nerocore" "$XDG_RUNTIME_DIR" /tmp
+chmod 1777 /tmp
+chmod 700 "$XDG_RUNTIME_DIR"
+cat >"$HOME/.config/nerocore/config.toml" <<EOF
+version=1
+[guard]
+enabled=true
+dry_run=false
+swap_percent=${swap_percent:-10}
+[notifications]
+enabled=false
+[policy]
+protected=["/bin/pulse"]
+EOF
+chown -R 1000:1000 /home/test /run/user/1000
+echo "GUEST $mode $job swap=$swap swap_percent=${swap_percent:-10}"
+bench "$mode" "$job" || echo "BENCH FAILED"
+poweroff -f

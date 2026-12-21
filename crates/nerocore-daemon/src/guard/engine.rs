@@ -1,0 +1,571 @@
+//! Decides and acts. See the parent module.
+use super::Plan;
+use crate::history::timestamp;
+use nerocore_engine::{pressure::Level, rules::Policy};
+use nerocore_ipc::{Event, Outcome, Record};
+use nerocore_platform::control::{GuardCandidate, GuardMemory, GuardSystem};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::Path,
+    time::Duration,
+};
+
+/// How often memory and the target are checked while waiting.
+const POLL: Duration = Duration::from_millis(100);
+/// The longest wait for a killed process to exit.
+const EXIT_WAIT: Duration = Duration::from_secs(2);
+/// The longest wait for the kernel to return an ended process's memory.
+const RELEASE_WAIT: Duration = Duration::from_secs(1);
+
+pub const HALTED: &str = "The last application the freeze guard ended did not free enough memory. It will not end another until available memory recovers. Memory may be held by temporary files in RAM (tmpfs) or shared memory.";
+
+/// What one evaluation did, for the audit, status and the desktop.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub records: Vec<Record>,
+    /// Shown to the user as a desktop notification.
+    pub notice: Option<String>,
+    /// Why the guard is holding back during this shortage, if it is.
+    pub stopped: Option<String>,
+}
+
+/// Below the threshold, and swap is nearly full or ignored.
+fn low(m: &GuardMemory, threshold: u64, swap_percent: u8) -> bool {
+    m.available < threshold
+        && (swap_percent >= 100
+            || m.swap_total == 0
+            || u128::from(m.swap_free) * 100 <= u128::from(m.swap_total) * u128::from(swap_percent))
+}
+
+/// The preferred target: workloads that rules mark disposable, then the
+/// highest kernel OOM score, then the largest resident set. Protected
+/// executables are skipped, and so are descendants of a protected rule that
+/// tracks children.
+pub fn choose<'a>(candidates: &'a [GuardCandidate], policy: &Policy) -> Option<&'a GuardCandidate> {
+    let allowed = allowed(candidates, policy);
+    let disposable = |exe: &Path| {
+        policy
+            .rules
+            .iter()
+            .any(|r| r.disposable && r.executables.iter().any(|p| p == exe))
+    };
+    candidates
+        .iter()
+        .filter(|c| allowed(c))
+        .max_by_key(|c| (disposable(&c.executable), c.oom_score, c.resident_bytes))
+}
+
+/// Whether rules allow the guard to end a candidate: its executable is not
+/// protected, and it does not descend from a protected rule that tracks
+/// children.
+fn allowed<'a>(
+    candidates: &'a [GuardCandidate],
+    policy: &'a Policy,
+) -> impl Fn(&GuardCandidate) -> bool + 'a {
+    let by_pid: HashMap<u32, &GuardCandidate> =
+        candidates.iter().map(|c| (c.identity.pid, c)).collect();
+    let tracked = |exe: &Path| {
+        policy
+            .rules
+            .iter()
+            .any(|r| r.protected && r.track_children && r.executables.iter().any(|p| p == exe))
+    };
+    move |c| {
+        if policy.protected_path(&c.executable) {
+            return false;
+        }
+        let mut parent = c.parent_pid;
+        for _ in 0..32 {
+            let Some(p) = parent.and_then(|pid| by_pid.get(&pid)) else {
+                break;
+            };
+            if tracked(&p.executable) {
+                return false;
+            }
+            parent = p.parent_pid;
+        }
+        true
+    }
+}
+
+/// The target's application scope, when the guard ends it as one unit.
+struct Unit {
+    scope: String,
+    processes: usize,
+}
+
+pub struct Engine<S> {
+    system: S,
+    /// Reused for every listing, so its storage is ready before a shortage.
+    list: Vec<GuardCandidate>,
+    /// Times of recent actions, for the allowance.
+    actions: VecDeque<Duration>,
+    /// An action did not restore headroom. Hold back until memory recovers.
+    halted: bool,
+    /// A dry run was recorded, or a reason for holding back was reported,
+    /// for the current shortage.
+    previewed: bool,
+    reported: bool,
+}
+
+impl<S: GuardSystem> Engine<S> {
+    pub fn new(system: S) -> Self {
+        Self {
+            system,
+            list: Vec::with_capacity(256),
+            actions: VecDeque::new(),
+            halted: false,
+            previewed: false,
+            reported: false,
+        }
+    }
+
+    /// Get ready to act once the guard is armed: keep its code and buffers
+    /// in RAM, and list candidates once so their storage already exists.
+    /// Returns the bytes locked, or why nothing could be.
+    pub fn prepare(&mut self) -> Result<u64, String> {
+        let locked = self.system.lock();
+        let _ = self.system.candidates(&mut self.list);
+        self.list.clear();
+        locked
+    }
+
+    pub fn release(&mut self) {
+        self.system.unlock();
+    }
+
+    /// End the target's whole application scope instead of one process
+    /// when the scope runs only the target's program, rules allow ending
+    /// every process in it, nothing else runs there, and the target holds
+    /// less than half of the scope's resident memory. A terminal's scope,
+    /// with a shell and other programs, is never ended as a whole.
+    fn unit(&mut self, target: &GuardCandidate, policy: &Policy) -> Option<Unit> {
+        let scope = target.scope.as_deref()?;
+        let allowed = allowed(&self.list, policy);
+        let members: Vec<&GuardCandidate> = self
+            .list
+            .iter()
+            .filter(|c| c.scope.as_deref() == Some(scope))
+            .collect();
+        let total: u64 = members.iter().map(|c| c.resident_bytes).sum();
+        if target.resident_bytes.saturating_mul(2) >= total
+            || members
+                .iter()
+                .any(|c| c.executable != target.executable || !allowed(c))
+        {
+            return None;
+        }
+        let mut listed: Vec<u32> = members.iter().map(|c| c.identity.pid).collect();
+        let mut present = self.system.scope_members(scope).ok()?;
+        listed.sort_unstable();
+        present.sort_unstable();
+        (listed == present).then(|| Unit {
+            scope: scope.to_owned(),
+            processes: listed.len(),
+        })
+    }
+
+    /// Signal the unit, or the target alone if its scope can no longer be
+    /// ended as a whole. Returns the processes signalled.
+    fn send(
+        &mut self,
+        target: &GuardCandidate,
+        unit: &mut Option<Unit>,
+        kill: bool,
+    ) -> Result<usize, String> {
+        if let Some(u) = unit {
+            match self.system.signal_scope(&u.scope, &target.executable, kill) {
+                Ok(n) => {
+                    u.processes = n;
+                    return Ok(n);
+                }
+                Err(_) => *unit = None,
+            }
+        }
+        self.system.signal(target, kill).map(|()| 1)
+    }
+
+    fn running(&mut self, target: &GuardCandidate, unit: &Option<Unit>) -> bool {
+        match unit {
+            Some(u) => self.system.scope_running(&u.scope),
+            None => self.system.running(target.identity),
+        }
+    }
+
+    fn recovered(&mut self) {
+        self.halted = false;
+        self.previewed = false;
+        self.reported = false;
+    }
+
+    /// Report a reason for holding back, notifying once per shortage.
+    fn hold(&mut self, report: &mut Report, reason: String) {
+        if !self.reported {
+            self.reported = true;
+            report.notice = Some(reason.clone());
+        }
+        report.stopped = Some(reason);
+    }
+
+    /// Check memory and act if it is nearly exhausted. `armed` is asked
+    /// again before every signal, so a pause takes effect mid-action.
+    pub fn evaluate(&mut self, plan: &Plan, level: Level, armed: &dyn Fn() -> bool) -> Report {
+        let mut report = Report::default();
+        if !plan.armed() || !armed() {
+            self.recovered();
+            return report;
+        }
+        let g = &plan.guard;
+        let Ok(mem) = self.system.memory() else {
+            return report;
+        };
+        let (term, kill) = g.thresholds(mem.total);
+        if !low(&mem, term, g.swap_percent) {
+            self.recovered();
+            return report;
+        }
+        if self.halted {
+            report.stopped = Some(HALTED.into());
+            return report;
+        }
+        let now = self.system.now();
+        let window = Duration::from_secs(g.window_seconds);
+        while self
+            .actions
+            .front()
+            .is_some_and(|t| now.saturating_sub(*t) >= window)
+        {
+            self.actions.pop_front();
+        }
+        if self.actions.len() >= g.max_actions {
+            let reason = format!(
+                "The freeze guard reached its limit of {} actions in {} seconds and will not end another application yet.",
+                g.max_actions, g.window_seconds
+            );
+            self.hold(&mut report, reason);
+            return report;
+        }
+        // A dry run reports once per shortage and has nothing more to list.
+        if g.dry_run && self.previewed {
+            return report;
+        }
+        if self.system.candidates(&mut self.list).is_err() {
+            return report;
+        }
+        let Some(target) = choose(&self.list, &plan.policy).cloned() else {
+            self.hold(
+                &mut report,
+                "Memory is nearly exhausted, but the freeze guard found no application it may end."
+                    .into(),
+            );
+            return report;
+        };
+        let mut unit = self.unit(&target, &plan.policy);
+        let record = |kill, outcome, before, after, processes: usize| Record {
+            unix_seconds: timestamp(),
+            event: Event::Guard {
+                target: target.identity,
+                kill,
+                outcome,
+                processes: u32::try_from(processes).unwrap_or(u32::MAX),
+            },
+            level,
+            before_bytes: before,
+            available_bytes: after,
+            utilization_bps: None,
+        };
+        let name = |unit: &Option<Unit>| match unit {
+            Some(u) if u.processes > 1 => format!(
+                "{} and the other {} processes of its application",
+                describe(&target),
+                u.processes - 1
+            ),
+            _ => describe(&target),
+        };
+        if g.dry_run {
+            if !self.previewed {
+                self.previewed = true;
+                let kill_now = mem.available < kill;
+                let n = unit.as_ref().map_or(1, |u| u.processes);
+                report.records.push(record(
+                    kill_now,
+                    Outcome::Preview,
+                    Some(mem.available),
+                    None,
+                    n,
+                ));
+                report.notice = Some(format!(
+                    "Dry run: the freeze guard would {} {}. {} MiB of memory is available.",
+                    if kill_now { "kill" } else { "close" },
+                    name(&unit),
+                    mem.available >> 20
+                ));
+            }
+            return report;
+        }
+        // Read memory again immediately before the signal.
+        let Ok(mem) = self.system.memory() else {
+            return report;
+        };
+        if !low(&mem, term, g.swap_percent) || !armed() {
+            return report;
+        }
+        let before = mem.available;
+        let mut killed = before < kill;
+        self.actions.push_back(now);
+        let mut processes = match self.send(&target, &mut unit, killed) {
+            Ok(n) => n,
+            Err(_) => {
+                report
+                    .records
+                    .push(record(killed, Outcome::Failed, Some(before), None, 1));
+                return report;
+            }
+        };
+        report.records.push(record(
+            killed,
+            Outcome::Attempt,
+            Some(before),
+            None,
+            processes,
+        ));
+        let mut deadline = self.system.now()
+            + if killed {
+                EXIT_WAIT
+            } else {
+                Duration::from_secs(g.term_wait_seconds)
+            };
+        let mut latest = mem;
+        let mut ended = false;
+        loop {
+            if !self.running(&target, &unit) {
+                ended = true;
+                break;
+            }
+            if let Ok(m) = self.system.memory() {
+                latest = m;
+            }
+            // Headroom returned while the application closes on its own.
+            if !killed && !low(&latest, term, g.swap_percent) {
+                break;
+            }
+            let now = self.system.now();
+            if !killed && (latest.available < kill || now >= deadline) {
+                if !armed() {
+                    break;
+                }
+                match self.send(&target, &mut unit, true) {
+                    Ok(n) => processes = n,
+                    Err(_) => {
+                        ended = !self.running(&target, &unit);
+                        if !ended {
+                            report.records.push(record(
+                                true,
+                                Outcome::Failed,
+                                Some(latest.available),
+                                None,
+                                processes,
+                            ));
+                        }
+                        break;
+                    }
+                }
+                killed = true;
+                report.records.push(record(
+                    true,
+                    Outcome::Attempt,
+                    Some(latest.available),
+                    None,
+                    processes,
+                ));
+                deadline = now + EXIT_WAIT;
+                continue;
+            }
+            if killed && now >= deadline {
+                break;
+            }
+            self.system.sleep(POLL);
+        }
+        if ended {
+            let until = self.system.now() + RELEASE_WAIT;
+            while self.system.now() < until {
+                if let Ok(m) = self.system.memory() {
+                    latest = m;
+                    if !low(&latest, term, g.swap_percent) {
+                        break;
+                    }
+                }
+                self.system.sleep(POLL);
+            }
+        }
+        let outcome = match (ended, killed) {
+            (true, _) => Outcome::Succeeded,
+            (false, true) => Outcome::Failed,
+            (false, false) => Outcome::Rechecked,
+        };
+        report.records.push(record(
+            killed,
+            outcome,
+            Some(before),
+            Some(latest.available),
+            processes,
+        ));
+        let verb = match (ended, killed) {
+            (true, true) => "killed",
+            (true, false) => "closed",
+            (false, true) => "could not kill",
+            (false, false) => "asked to close",
+        };
+        let mut notice = format!(
+            "The freeze guard {verb} {} because memory was nearly exhausted. Available memory: {} MiB before, {} MiB now.",
+            name(&unit),
+            before >> 20,
+            latest.available >> 20
+        );
+        if low(&latest, term, g.swap_percent) {
+            self.halted = true;
+            report.stopped = Some(HALTED.into());
+            notice = format!("{notice} {HALTED}");
+        }
+        report.notice = Some(notice);
+        report
+    }
+}
+
+/// The process name for the notification, as untrusted text.
+fn describe(c: &GuardCandidate) -> String {
+    let name: String = c
+        .name
+        .chars()
+        .filter(|ch| !ch.is_control() && !matches!(ch, '<' | '>' | '&'))
+        .take(40)
+        .collect();
+    format!(
+        "{} (PID {})",
+        if name.is_empty() {
+            "an application"
+        } else {
+            &name
+        },
+        c.identity.pid
+    )
+}
+
+mod worker {
+    use super::*;
+    use crate::{monitor::Shared, warnings::GuardNotices};
+    use std::{
+        io,
+        sync::atomic::Ordering,
+        thread::{self, JoinHandle},
+    };
+
+    /// Records waiting for the controller to write them to the audit.
+    const MAX_PENDING: usize = 64;
+
+    #[cfg(target_os = "linux")]
+    pub fn spawn(shared: Shared, notices: GuardNotices) -> io::Result<JoinHandle<()>> {
+        spawn_with(
+            shared,
+            notices,
+            nerocore_platform::native::control::Guard::default(),
+        )
+    }
+
+    /// Evaluate at least every second while armed, and at once when the
+    /// sampler sees available memory below the close threshold.
+    pub fn spawn_with<S: GuardSystem + 'static>(
+        shared: Shared,
+        notices: GuardNotices,
+        system: S,
+    ) -> io::Result<JoinHandle<()>> {
+        thread::Builder::new()
+            .name("freeze-guard".into())
+            .spawn(move || {
+                let _ = shared.guard_thread.set(thread::current());
+                let mut engine = Engine::new(system);
+                let mut plan: Option<Plan> = None;
+                let mut prepared = false;
+                let armed = || {
+                    !shared.stop.load(Ordering::Acquire)
+                        && shared
+                            .guard_plan
+                            .lock()
+                            .is_ok_and(|p| p.as_ref().is_some_and(|p| p.armed()))
+                };
+                while !shared.stop.load(Ordering::Acquire) {
+                    // Copy the settings only when they change, so a check
+                    // while memory is plentiful allocates nothing.
+                    if let Ok(published) = shared.guard_plan.lock()
+                        && *published != plan
+                    {
+                        plan.clone_from(&published);
+                    }
+                    if let Some(plan) = plan.as_ref().filter(|p| p.armed()) {
+                        if !prepared && shared.guard.lock().is_ok_and(|s| s.unavailable.is_none()) {
+                            prepared = true;
+                            let locked = engine.prepare();
+                            if let Err(why) = &locked {
+                                eprintln!("freeze guard: {why}");
+                            }
+                            if let Ok(mut status) = shared.guard.lock() {
+                                status.locked_bytes = locked.as_ref().ok().copied();
+                                status.lock_warning = locked.err();
+                            }
+                        }
+                        let level = shared
+                            .state
+                            .lock()
+                            .ok()
+                            .and_then(|s| s.pressure.as_ref().map(|p| p.level))
+                            .unwrap_or(Level::Emergency);
+                        let report = engine.evaluate(plan, level, &armed);
+                        publish(&shared, &report);
+                        if let Some(text) = report.notice {
+                            notices.send(level, text);
+                        }
+                    } else {
+                        if prepared {
+                            prepared = false;
+                            engine.release();
+                        }
+                        if let Ok(mut status) = shared.guard.lock() {
+                            status.stopped = None;
+                            status.locked_bytes = None;
+                            status.lock_warning = None;
+                        }
+                    }
+                    thread::park_timeout(Duration::from_secs(1));
+                }
+                engine.release();
+            })
+    }
+
+    fn publish(shared: &Shared, report: &Report) {
+        if let Ok(mut status) = shared.guard.lock() {
+            status.stopped.clone_from(&report.stopped);
+            if let Some(last) = report.records.last() {
+                status.last = Some(*last);
+            }
+        }
+        if report.records.is_empty() {
+            return;
+        }
+        if let Ok(mut pending) = shared.guard_records.lock() {
+            let room = MAX_PENDING.saturating_sub(pending.len());
+            pending.extend(report.records.iter().take(room));
+        }
+        // The recovery worker writes the audit.
+        if let Some(worker) = shared.recovery.get() {
+            worker.unpark();
+        }
+    }
+}
+#[cfg(target_os = "linux")]
+pub use worker::spawn;
+#[cfg(test)]
+use worker::spawn_with;
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

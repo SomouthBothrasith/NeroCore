@@ -1,0 +1,78 @@
+# Validation and measurements
+
+These results come from one Arch Linux x86_64 laptop (kernel 7.3, Intel display GPU with an NVIDIA GPU present, 15.4 GiB RAM) and from disposable KVM guests. They are observations, not guarantees. Process count, system load, GPU drivers and the desktop session all change the figures. See [CONTRIBUTING](../CONTRIBUTING.md#releases) for the measurement commands.
+
+## Resource use
+
+The [measurement driver](../crates/nerocore-platform/examples/measure.rs) measured each release program concurrently with its daemon, using temporary state on a disk-backed filesystem. CPU is a percentage of one logical core. Writes are kernel-accounted bytes over the window.
+
+| Release workload | Seconds | Mean / peak RSS (MiB) | CPU | Write bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Daemon idle, guard off | 120.1 | 4.72 / 4.83 | 0.383% | 8,192 |
+| Daemon with dashboard | 120.1 | 5.09 / 5.13 | 0.450% | 8,192 |
+| GPU dashboard | 120.3 | 56.06 / 56.07 | 0.224% | 0 |
+| Daemon with tray | 60.0 | 4.86 / 4.89 | 0.383% | 20,480 |
+| Tray agent | 60.0 | 6.72 / 6.74 | 0.217% | 0 |
+
+With the freeze guard armed in dry run, the daemon locked about 3.5 MiB. Ten release-mode trials took 1.1–1.4 ms from Critical pressure to a mock recovery dispatch.
+
+### Dashboard by graphics driver
+
+| Case | Resident | Goal |
+| --- | ---: | ---: |
+| Intel display, automatic driver choice | 55.64 MiB | <80 MB |
+| Mesa driver only | 53.98 MiB | <55 MiB |
+| Mesa driver only, anonymous memory | 14.81 MiB | <15 MiB |
+| Software rendering (llvmpipe) | 113.99 MiB | Measured only |
+
+Loading every graphics driver on the same laptop used about 101 MiB. A 20,000-row process table took about 0.2 ms per frame at 2.6 GHz. No single-GPU computer or NVIDIA-driven display was measured, and the dashboard runs used headless Cage rather than a full GNOME or KDE session.
+
+## Freeze guard under real memory pressure
+
+Each trial booted a fresh x86_64 guest with 1 GiB of RAM, two virtual CPUs and Linux 7.3 under QEMU with KVM. The swap runs attached a fresh 256 MiB virtio disk with zswap disabled. No guest had a network adapter, host disk or shared directory. The [runner](../tests/guard-vm/run.sh) builds an initramfs, checks host headroom and boots the guests one at a time. The workload binary checks the guest product name and kernel command line before doing any work.
+
+The baseline guests relied on the Linux kernel's OOM killer alone. The guard guests ran the NeroCore release daemon as an unprivileged user with the freeze guard enabled. The guest creates real cgroup v2 scopes under the systemd user application path without running systemd or a desktop. A separate heartbeat runs as the same user in its own scope, and its executable is explicitly protected.
+
+The [workload](../tests/guard-vm/bench.rs) touches each 4 KiB page in 2 MiB chunks. The spike has no intentional delay. The leak sleeps 12 ms between chunks. The multi-process case runs three instances of the same executable in one scope, each sleeping 36 ms. The outside case repeats the leak outside application scopes. These synthetic workloads accept SIGTERM.
+
+Recovery runs from the first observed reading below 128 MiB available until at least 160 MiB is available and a worker has exited. The heartbeat sleeps 10 ms, recording the longest gap and counting gaps above 20 ms. Each row represents one boot. **TERM** and **KILL** are signals issued by the freeze guard. **Kernel** means the guest kernel's OOM killer ran, confirmed by `oom_kill` in `/proc/vmstat`.
+
+| Swap | Workload | Service | Ended | Recovery ms | Max gap ms | Gaps >20 ms |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| no | spike | none | Kernel ×1 | 323 | 11.0 | 0 |
+| no | spike | guard | TERM ×1 | 97 | 10.4 | 0 |
+| no | leak | none | Kernel ×1 | 1,779 | 11.7 | 0 |
+| no | leak | guard | TERM ×1 | 194 | 105.9 | 3 |
+| no | multi | none | Kernel ×1 | 1,228 | 134.9 | 15 |
+| no | multi | guard | TERM ×3 | 50 | 219.5 | 12 |
+| no | outside | none | Kernel ×1 | 1,702 | 249.7 | 1 |
+| no | outside | guard | Kernel ×1 | 1,918 | 87.8 | 2 |
+| yes | spike | none | Kernel ×1 | 1,317 | 76.6 | 2 |
+| yes | spike | guard | KILL ×1 | 1,071 | 47.9 | 2 |
+| yes | leak | none | Kernel ×1 | 4,484 | 106.5 | 3 |
+| yes | leak | guard | KILL ×1 | 3,969 | 112.9 | 5 |
+| yes | multi | none | Kernel ×1 | 3,420 | 131.8 | 28 |
+| yes | multi | guard | KILL ×3 | 3,071 | 108.3 | 25 |
+| yes | outside | none | Kernel ×1 | 3,446 | 64.1 | 3 |
+| yes | outside | guard | Kernel ×1 | 4,386 | 96.9 | 2 |
+
+### Findings
+
+- The protected heartbeat exited normally in all 16 trials. Every recorded victim was a workload process. In the six eligible guard trials the kernel OOM counter stayed at zero. Both three-process applications ended as a unit.
+- The guard did not keep the heartbeat on time in every trial. Its longest observed gap was 219.5 ms. Even the unprotected baseline had gaps. These trials cannot establish that the guard prevents desktop freezes.
+- The guard had no eligible victim when the load ran outside the user's scopes. It left the protected process alone and the kernel killed the allocator.
+- With swap, the guest sometimes reported zero available memory while waiting for swap to fill, and NeroCore used SIGKILL. Multi-second recovery times include the wait for swap.
+
+The defaults follow from these trials: close and kill shares of 4% and 2% with floors of 128 and 64 MiB, 10% free swap, a five-second close timeout and at most three actions in 600 seconds. The floors applied in these guests, so the trials do not validate the percentage scaling for larger machines. Raising the free-swap threshold to 25% gave no consistent heartbeat improvement. None of these boots tested a full graphical session, a process ignoring SIGTERM, zram, or a prolonged series of shortages. The guard remains off by default.
+
+### Reproduce
+
+Use an unprivileged Linux user with KVM access, a readable x86_64 kernel with virtio block and cgroup v2 built in, BusyBox with mount, mkswap, swapon and poweroff, QEMU, cpio and the Rust toolchain. The runner accepts paths in `KERNEL`, `BUSYBOX`, `QEMU`, `QEMU_DATA` and `QEMU_LIB`. Only run the host script. The init and workload executables are guest-only.
+
+```sh
+cargo build --workspace --release --locked
+tests/guard-vm/run.sh
+SWAP_PERCENT=25 SWAPS=yes JOBS='spike leak multi' MODES=guard tests/guard-vm/run.sh
+```
+
+Each boot has its own serial log in the printed directory under `target/`. The runner stops before starting a guest if the host has 4 GiB or less available. The 35-second host timeout bounds a guest that stalls.

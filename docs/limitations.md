@@ -1,0 +1,46 @@
+# Known limitations
+
+NeroCore reduces the risk of a memory-exhaustion freeze. It cannot guarantee that a system will never freeze. Every threshold is a tunable heuristic.
+
+## Platforms
+
+- Only Arch Linux x86_64 with kernel 7.3 has been tested natively. Other distributions should work if they provide procfs, glibc 2.43 or newer and a D-Bus session, but they are unverified. The release archive is built on Arch. On older glibc, build from source.
+- Windows 10, Windows 11 and macOS adapters compile and pass Clippy but have never run natively. They are experimental. On those systems, only cooperative release and advisory budgets exist. See the [outstanding native checks](platforms.md#outstanding-native-verification).
+- No package-manager packages exist yet. The archive installs for one user.
+
+## Detection
+
+- Commit forecasts need strict overcommit (`vm.overcommit_memory = 2`), which few desktops use.
+- Stall evidence needs PSI. Kernels built without PSI, or booted with `psi=0`, fall back to RAM, swap and fault counters with lower confidence.
+- Forecasts assume a steady trend. Sudden allocations can outrun a 250 ms sampling interval, so NeroCore may only see the result.
+- Growth scores flag candidates, not leaks. Resident memory double-counts shared pages. Private memory is measured on a rotating subset of processes. Scans cover at most 4096 processes.
+- Process scans cost about 100 µs of CPU per process. With 2,400 processes, 1-second scans use a quarter of one core, while the default 15-second interval uses about 2%.
+- A sampling gap longer than twice the normal interval, such as sleep or a stalled sampler, discards rates and starts a new warning grace period. Very slow systems can therefore delay recovery. They cannot authorize it early.
+
+## Warnings and recovery
+
+- Pressure-based recovery needs a delivered desktop warning. Without a notification service, NeroCore warns in its own clients only and never acts automatically.
+- Disruptive steps (pause, close, terminate, enforce) exist only on Linux. They need a same-user process in a systemd user application scope. Close only applies to processes that handle SIGTERM.
+- Cooperative release needs applications that implement the NeroCore release socket. None are known yet.
+- Budget enforcement needs an existing dedicated `nerocore-NAME.scope`. NeroCore never creates scopes or moves processes. A write can partially succeed.
+- A successful dispatch does not prove memory was freed. Cooldowns and escalation progress reset when the daemon restarts.
+- Any process running as the same user can connect to the daemon. This is the trust boundary of a per-user tool.
+- The freeze guard works on Linux only, and only on desktops that start each application in its own systemd scope. It may end the application you are using, and unsaved work in it is lost. It ends a whole application scope only when every process in it runs the same program. Otherwise it ends one process, so an application whose memory is spread across different programs may need several actions. Near its threshold the daemon samples ten times a second, but memory filling faster than 4 GiB a second can still pass the threshold between two samples. The guard keeps about 3.5 MiB of its code and buffers in RAM. With a memory lock limit below that, it runs unlocked and can be slowed when its code is paged out. In 1 GiB KVM guests, the heartbeat sometimes ran late and the kernel still intervened when the memory consumer ran outside the user's application scopes. These tests cannot establish responsiveness in a full desktop session. See the [guest test results](validation.md#freeze-guard-under-real-memory-pressure).
+
+## Desktop
+
+- On the Intel/NVIDIA test laptop the default dashboard averaged 56 MiB. The explicit Mesa-only run used 54 MiB, including 14.81 MiB anonymous memory. Other runs exceeded 15 MiB private. With every driver loaded the dashboard can exceed the 80 MB goal. Software rendering averaged 114 MiB and 9% of one core. A display driven by NVIDIA and a single-GPU machine remain untested. See [validation](validation.md#dashboard-by-graphics-driver).
+- The smaller text and icon font set covers the interface and test fixtures. Some process names, including those with emoji, may show missing glyphs.
+- The tray runs after the dashboard closes by default. It used 6.7 MiB and 0.117% of one core in the Linux release test. CPU cost varies with changes in the readings and the host's property requests.
+- Global hotkeys work on X11 only. On Wayland, bind `nerocore-gui --run-recovery` to a compositor shortcut.
+- The tray icon needs a StatusNotifierItem host, such as KDE Plasma, waybar or a GNOME AppIndicator extension.
+
+## History
+
+- Under overload or disk failure, history events can be dropped. Drops and storage errors are reported. A crash can lose up to 30 seconds of unflushed history.
+- Retention is approximate to one hour. Disabling history keeps existing files.
+
+## Upgrades
+
+- The IPC protocol version must match. Stop the daemon, then replace all programs together.
+- Saving settings from NeroCore rewrites the configuration file and drops comments.

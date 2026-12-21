@@ -1,0 +1,31 @@
+# Changelog
+
+## 0.1.0 — Unreleased
+
+First public release candidate. Linux x86_64 is tested natively. Windows and macOS adapters are experimental and have passed cross-target checks only. See [platform support](docs/platforms.md).
+
+### Monitoring and pressure
+
+- Per-user daemon that samples system memory every two seconds and scans processes every 15 seconds, with optional native PSI triggers for earlier updates.
+- Five-level pressure classification with confidence, explanations and suggested responses, based on RAM, swap, faults and PSI stall evidence. See the [pressure algorithm](docs/pressure.md).
+- Time-based RAM and commit exhaustion forecasts and process growth scores over configurable windows.
+- Desktop warnings over D-Bus, a capped local observation history and a separate warning audit.
+
+### Policies and recovery
+
+- Executable rules, protected groups, advisory memory budgets and opt-in cgroup v2 limit enforcement with readback.
+- Recovery planning with dry run, cooperative release, pause, close and terminate steps. Automation starts disabled with dry run enabled, and termination needs separate opt-in.
+- A separate recovery audit of every attempt and the next observed headroom.
+- An optional Linux freeze guard, off by default, that closes or kills the user's largest eligible application when memory is nearly exhausted. It keeps its code in RAM, samples faster near its threshold and ends whole single-program scopes with `cgroup.kill` and `process_mrelease`. See [recovery safety](docs/recovery.md#freeze-guard) and the [guest test results](docs/validation.md#freeze-guard-under-real-memory-pressure).
+
+### Clients
+
+- `nerocore` CLI for status, live monitoring, pressure, history, process rankings, diagnostics, rules, protection, recovery, budgets, automation, audit and guard settings, with JSON output.
+- egui desktop app with Dashboard, Processes, Automation, History and Settings pages, light and dark themes, keyboard navigation and history export to CSV or JSON.
+- A lightweight `nerocore-agent` tray process with a pressure gauge, status tooltip, confirmed controls and an emergency hotkey on X11.
+- A NeroCore sealing-circle icon for the application menu, window, sidebar and tray. The tray ring still fills with RAM use and takes the pressure colour.
+- On hybrid-GPU Linux laptops, the dashboard loads only Mesa's graphics driver when Mesa drives every display (`[ui] gpu_drivers = "all"` turns this off).
+
+### Packaging
+
+- Reproducible Linux release archive with per-user install and uninstall scripts, an application menu entry, build information and third-party license notices. See `packaging/linux/build.sh`.

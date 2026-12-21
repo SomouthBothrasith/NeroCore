@@ -1,0 +1,827 @@
+//! Every test uses a simulated system. No real process is signalled.
+use super::*;
+use crate::{monitor::Shared, warnings::GuardNotices};
+use nerocore_engine::{config::Guard, snapshot::ProcessIdentity};
+use std::{
+    sync::{Arc, Mutex, atomic::Ordering},
+    time::Instant,
+};
+
+const MIB: u64 = 1 << 20;
+const GIB: u64 = 1 << 30;
+/// On 16 GiB the defaults close below 655 MiB and kill below 327 MiB.
+const TOTAL: u64 = 16 * GIB;
+
+fn app(pid: u32, exe: &str, rss_mib: u64, oom: u32) -> GuardCandidate {
+    GuardCandidate {
+        identity: ProcessIdentity {
+            pid,
+            start_ticks: u64::from(pid) * 10,
+        },
+        parent_pid: Some(1),
+        name: exe.rsplit('/').next().unwrap().into(),
+        executable: exe.into(),
+        resident_bytes: rss_mib * MIB,
+        oom_score: oom,
+        scope: None,
+    }
+}
+
+/// The same process in an application scope.
+fn scoped(c: GuardCandidate, scope: &str) -> GuardCandidate {
+    GuardCandidate {
+        scope: Some(scope.into()),
+        ..c
+    }
+}
+
+/// How a simulated process answers the guard's signals.
+#[derive(Clone, Copy)]
+enum Answer {
+    /// Exits this long after SIGTERM.
+    Closes(Duration),
+    /// Ignores SIGTERM.
+    Ignores,
+}
+
+#[derive(Default)]
+struct World {
+    clock: Duration,
+    available: u64,
+    swap_total: u64,
+    swap_free: u64,
+    /// Values returned by the next memory reads, before `available`.
+    script: VecDeque<u64>,
+    candidates: Vec<GuardCandidate>,
+    answers: HashMap<u32, Answer>,
+    /// Memory each process returns when it exits.
+    frees: HashMap<u32, u64>,
+    exits: HashMap<u32, Duration>,
+    exited: Vec<u32>,
+    signals: Vec<(Duration, u32, bool)>,
+    /// The process changed identity after it was listed.
+    stale: bool,
+    /// When the first signal arrived, in real time.
+    signalled: Option<Instant>,
+    /// The guard's memory is locked, or why locking is refused.
+    locked: bool,
+    lock_refused: Option<String>,
+    /// Candidate listings, each with the capacity of the list it filled.
+    listings: Vec<usize>,
+    /// Processes in a scope that are not candidates, such as a session
+    /// service.
+    unlisted: Vec<(String, u32)>,
+    /// The final check of a scope fails, as if a process in it changed.
+    scope_refused: bool,
+}
+
+impl World {
+    /// Schedule how a process answers a signal.
+    fn answer(&mut self, pid: u32, kill: bool) {
+        let now = self.clock;
+        self.signalled.get_or_insert_with(Instant::now);
+        self.signals.push((now, pid, kill));
+        let at = match (kill, self.answers.get(&pid).copied()) {
+            (true, _) => Some(now + Duration::from_millis(50)),
+            (false, Some(Answer::Closes(after))) => Some(now + after),
+            (false, _) => None,
+        };
+        if let Some(at) = at {
+            let sooner = self.exits.get(&pid).map_or(at, |old| at.min(*old));
+            self.exits.insert(pid, sooner);
+        }
+    }
+
+    fn members(&self, scope: &str) -> Vec<u32> {
+        let listed = self
+            .candidates
+            .iter()
+            .filter(|c| c.scope.as_deref() == Some(scope))
+            .map(|c| c.identity.pid);
+        let unlisted = self
+            .unlisted
+            .iter()
+            .filter(|(s, _)| s == scope)
+            .map(|(_, pid)| *pid);
+        listed.chain(unlisted).collect()
+    }
+
+    fn settle(&mut self) {
+        let now = self.clock;
+        let due: Vec<u32> = self
+            .exits
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(pid, _)| *pid)
+            .collect();
+        for pid in due {
+            self.exits.remove(&pid);
+            self.exited.push(pid);
+            self.candidates.retain(|c| c.identity.pid != pid);
+            self.available += self.frees.get(&pid).copied().unwrap_or(0);
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct Mock(Arc<Mutex<World>>);
+
+impl Mock {
+    fn world(&self) -> std::sync::MutexGuard<'_, World> {
+        self.0.lock().unwrap()
+    }
+}
+
+impl GuardSystem for Mock {
+    fn now(&self) -> Duration {
+        self.world().clock
+    }
+    fn sleep(&mut self, duration: Duration) {
+        let mut w = self.world();
+        w.clock += duration;
+        w.settle();
+    }
+    fn memory(&mut self) -> Result<GuardMemory, String> {
+        let mut w = self.world();
+        w.settle();
+        let available = w.script.pop_front().unwrap_or(w.available);
+        Ok(GuardMemory {
+            total: TOTAL,
+            available,
+            swap_total: w.swap_total,
+            swap_free: w.swap_free,
+        })
+    }
+    fn candidates(&mut self, out: &mut Vec<GuardCandidate>) -> Result<(), String> {
+        let mut w = self.world();
+        w.settle();
+        out.clone_from(&w.candidates);
+        w.listings.push(out.capacity());
+        Ok(())
+    }
+    fn lock(&mut self) -> Result<u64, String> {
+        let mut w = self.world();
+        match w.lock_refused.clone() {
+            Some(why) => Err(why),
+            None => {
+                w.locked = true;
+                Ok(4 * MIB)
+            }
+        }
+    }
+    fn unlock(&mut self) {
+        self.world().locked = false;
+    }
+    fn signal(&mut self, target: &GuardCandidate, kill: bool) -> Result<(), String> {
+        let mut w = self.world();
+        if w.stale || w.exited.contains(&target.identity.pid) {
+            return Err("final identity or eligibility check failed".into());
+        }
+        w.answer(target.identity.pid, kill);
+        Ok(())
+    }
+    fn scope_members(&mut self, scope: &str) -> Result<Vec<u32>, String> {
+        let mut w = self.world();
+        w.settle();
+        Ok(w.members(scope))
+    }
+    fn signal_scope(
+        &mut self,
+        scope: &str,
+        executable: &std::path::Path,
+        kill: bool,
+    ) -> Result<usize, String> {
+        let mut w = self.world();
+        w.settle();
+        let members = w.members(scope);
+        let eligible = members.iter().all(|pid| {
+            w.candidates
+                .iter()
+                .any(|c| c.identity.pid == *pid && c.executable == executable)
+        });
+        if w.scope_refused || !eligible || members.is_empty() {
+            return Err("a process in the application scope is not eligible".into());
+        }
+        for pid in &members {
+            w.answer(*pid, kill);
+        }
+        Ok(members.len())
+    }
+    fn scope_running(&mut self, scope: &str) -> bool {
+        let mut w = self.world();
+        w.settle();
+        !w.members(scope).is_empty()
+    }
+    fn running(&mut self, id: ProcessIdentity) -> bool {
+        let mut w = self.world();
+        w.settle();
+        !w.exited.contains(&id.pid)
+    }
+}
+
+fn plan() -> Plan {
+    Plan {
+        guard: Guard {
+            enabled: true,
+            ..Guard::default()
+        },
+        paused: false,
+        policy: Policy::default(),
+    }
+}
+
+/// A shortage with two applications. The larger one frees `frees` when it ends.
+fn shortage(available: u64, answer: Answer, frees: u64) -> Mock {
+    let mock = Mock::default();
+    {
+        let mut w = mock.world();
+        w.available = available;
+        w.candidates = vec![
+            app(100, "/usr/bin/small", 200, 300),
+            app(200, "/usr/bin/big", 3000, 700),
+        ];
+        w.answers.insert(200, answer);
+        w.frees.insert(200, frees);
+    }
+    mock
+}
+
+const YES: &dyn Fn() -> bool = &|| true;
+
+fn outcomes(r: &Report) -> Vec<(bool, Outcome)> {
+    r.records
+        .iter()
+        .map(|r| match r.event {
+            Event::Guard { kill, outcome, .. } => (kill, outcome),
+            _ => panic!("unexpected event"),
+        })
+        .collect()
+}
+
+#[test]
+fn no_action_above_the_thresholds_while_paused_or_in_dry_run() {
+    let mock = shortage(GIB, Answer::Closes(Duration::ZERO), GIB);
+    let mut engine = Engine::new(mock.clone());
+    assert_eq!(
+        engine.evaluate(&plan(), Level::Critical, YES),
+        Report::default()
+    );
+
+    mock.world().available = 300 * MIB;
+    let paused = Plan {
+        paused: true,
+        ..plan()
+    };
+    assert_eq!(
+        engine.evaluate(&paused, Level::Emergency, YES),
+        Report::default()
+    );
+    assert_eq!(
+        engine.evaluate(&plan(), Level::Emergency, &|| false),
+        Report::default()
+    );
+    let mut off = plan();
+    off.guard.enabled = false;
+    assert_eq!(
+        engine.evaluate(&off, Level::Emergency, YES),
+        Report::default()
+    );
+
+    // Swap that is not nearly full holds the guard back unless swap is ignored.
+    {
+        let mut w = mock.world();
+        w.swap_total = 4 * GIB;
+        w.swap_free = 2 * GIB;
+    }
+    assert_eq!(
+        engine.evaluate(&plan(), Level::Emergency, YES),
+        Report::default()
+    );
+
+    // A dry run records once per shortage and signals nothing.
+    let mut dry = plan();
+    dry.guard.dry_run = true;
+    dry.guard.swap_percent = 100;
+    let first = engine.evaluate(&dry, Level::Emergency, YES);
+    assert_eq!(outcomes(&first), [(true, Outcome::Preview)]);
+    assert!(
+        first
+            .notice
+            .unwrap()
+            .starts_with("Dry run: the freeze guard would kill big (PID 200)")
+    );
+    let listed = mock.world().listings.len();
+    assert!(
+        engine
+            .evaluate(&dry, Level::Emergency, YES)
+            .records
+            .is_empty()
+    );
+    // Later checks in the same shortage do not list processes again.
+    assert_eq!(mock.world().listings.len(), listed);
+    assert!(mock.world().signals.is_empty());
+}
+
+/// A browser-like application: a main process and four renderers in one
+/// scope, 2.4 GiB in all. The guard targets a renderer, the highest OOM
+/// score, which holds only 500 MiB.
+const BROWSER: &str = "user.slice/user-1000.slice/user@1000.service/app.slice/app-browser-7.scope";
+
+fn browser(answer: Answer) -> Mock {
+    let mock = Mock::default();
+    {
+        let mut w = mock.world();
+        // Between the kill and close thresholds, so SIGTERM comes first.
+        w.available = 500 * MIB;
+        w.candidates = vec![scoped(app(300, "/opt/browser/browser", 400, 300), BROWSER)];
+        for pid in 301..305 {
+            w.candidates.push(scoped(
+                GuardCandidate {
+                    parent_pid: Some(300),
+                    ..app(pid, "/opt/browser/browser", 500, 600 + pid)
+                },
+                BROWSER,
+            ));
+            w.answers.insert(pid, answer);
+            w.frees.insert(pid, 500 * MIB);
+        }
+        w.answers.insert(300, answer);
+        w.frees.insert(300, 400 * MIB);
+    }
+    mock
+}
+
+fn processes(report: &Report) -> Vec<u32> {
+    report
+        .records
+        .iter()
+        .map(|r| match r.event {
+            Event::Guard { processes, .. } => processes,
+            _ => unreachable!(),
+        })
+        .collect()
+}
+
+#[test]
+fn whole_applications_end_as_one_unit() {
+    // The scope runs one program, and the target holds a fifth of it: the
+    // whole application closes together.
+    let mock = browser(Answer::Closes(Duration::from_millis(300)));
+    let mut engine = Engine::new(mock.clone());
+    let report = engine.evaluate(&plan(), Level::Emergency, YES);
+    let signalled: Vec<u32> = mock.world().signals.iter().map(|s| s.1).collect();
+    assert_eq!(signalled, [300, 301, 302, 303, 304]);
+    assert!(mock.world().signals.iter().all(|s| !s.2), "only SIGTERM");
+    assert_eq!(
+        outcomes(&report),
+        [(false, Outcome::Attempt), (false, Outcome::Succeeded)]
+    );
+    assert_eq!(processes(&report), [5, 5]);
+    let notice = report.notice.unwrap();
+    assert!(
+        notice.contains("closed browser (PID 304) and the other 4 processes of its application"),
+        "{notice}"
+    );
+
+    // Ignoring SIGTERM, the whole scope is killed after the wait.
+    let mock = browser(Answer::Ignores);
+    let mut engine = Engine::new(mock.clone());
+    let report = engine.evaluate(&plan(), Level::Emergency, YES);
+    let kills = mock.world().signals.iter().filter(|s| s.2).count();
+    assert_eq!(kills, 5);
+    assert_eq!(
+        outcomes(&report),
+        [
+            (false, Outcome::Attempt),
+            (true, Outcome::Attempt),
+            (true, Outcome::Succeeded)
+        ]
+    );
+    assert_eq!(processes(&report), [5, 5, 5]);
+
+    // A dry run names the whole application.
+    let mock = browser(Answer::Ignores);
+    let mut dry = plan();
+    dry.guard.dry_run = true;
+    let report = Engine::new(mock.clone()).evaluate(&dry, Level::Emergency, YES);
+    assert_eq!(processes(&report), [5]);
+    assert!(report.notice.unwrap().contains("and the other 4 processes"));
+    assert!(mock.world().signals.is_empty());
+}
+
+#[test]
+fn only_the_process_ends_unless_the_scope_is_one_eligible_application() {
+    let only_target = |mock: &Mock| {
+        let report = Engine::new(mock.clone()).evaluate(&plan(), Level::Emergency, YES);
+        let signalled: Vec<u32> = mock.world().signals.iter().map(|s| s.1).collect();
+        (signalled, processes(&report))
+    };
+    // The target holds most of the scope's memory.
+    let mock = browser(Answer::Closes(Duration::ZERO));
+    for c in &mut mock.world().candidates {
+        if c.identity.pid == 304 {
+            c.resident_bytes = 3 * GIB;
+        }
+    }
+    assert_eq!(only_target(&mock), (vec![304], vec![1, 1]));
+
+    // Another program runs in the scope, as in a terminal.
+    let mock = browser(Answer::Closes(Duration::ZERO));
+    mock.world().candidates[0].executable = "/usr/bin/zsh".into();
+    assert_eq!(only_target(&mock), (vec![304], vec![1, 1]));
+
+    // A process that is not a candidate, such as a session service.
+    let mock = browser(Answer::Closes(Duration::ZERO));
+    mock.world().unlisted.push((BROWSER.into(), 399));
+    assert_eq!(only_target(&mock), (vec![304], vec![1, 1]));
+
+    // A rule protects the children of the process that started one member.
+    let mock = browser(Answer::Closes(Duration::ZERO));
+    {
+        let mut w = mock.world();
+        w.candidates.push(app(50, "/usr/bin/launcher", 10, 0));
+        w.candidates[2].parent_pid = Some(50);
+    }
+    let rules: Policy = serde_json::from_value(serde_json::json!({
+        "rules": [{
+            "name": "launcher",
+            "executables": ["/usr/bin/launcher"],
+            "protected": true,
+            "track_children": true
+        }]
+    }))
+    .unwrap();
+    let report = Engine::new(mock.clone()).evaluate(
+        &Plan {
+            policy: rules,
+            ..plan()
+        },
+        Level::Emergency,
+        YES,
+    );
+    assert_eq!(processes(&report), [1, 1]);
+    assert_eq!(mock.world().signals.len(), 1);
+
+    // The scope changed before the signal: fall back to the target alone.
+    let mock = browser(Answer::Closes(Duration::ZERO));
+    mock.world().scope_refused = true;
+    assert_eq!(only_target(&mock), (vec![304], vec![1, 1]));
+}
+
+#[test]
+fn memory_that_recovers_before_the_signal_prevents_the_action() {
+    let mock = shortage(300 * MIB, Answer::Closes(Duration::ZERO), GIB);
+    mock.world().script = [300 * MIB, 2 * GIB].into();
+    let mut engine = Engine::new(mock.clone());
+    assert_eq!(
+        engine.evaluate(&plan(), Level::Emergency, YES),
+        Report::default()
+    );
+    assert!(mock.world().signals.is_empty());
+}
+
+#[test]
+fn an_identity_change_before_the_signal_denies_the_action() {
+    let mock = shortage(300 * MIB, Answer::Closes(Duration::ZERO), GIB);
+    mock.world().stale = true;
+    let mut engine = Engine::new(mock.clone());
+    let report = engine.evaluate(&plan(), Level::Emergency, YES);
+    assert_eq!(outcomes(&report), [(true, Outcome::Failed)]);
+    assert!(mock.world().signals.is_empty());
+}
+
+#[test]
+fn targets_follow_rules_scores_and_protection() {
+    let mut policy: Policy = serde_json::from_value(serde_json::json!({
+        "protected": ["/usr/bin/editor"],
+        "rules": [
+            {"name": "builds", "executables": ["/usr/bin/cc"], "disposable": true, "actions": ["pause"]},
+            {"name": "ide", "executables": ["/usr/bin/ide"], "protected": true, "track_children": true},
+        ],
+    }))
+    .unwrap();
+    let mut server = app(30, "/usr/bin/lsp", 900, 990);
+    server.parent_pid = Some(20);
+    let mut list = vec![
+        app(10, "/usr/bin/editor", 5000, 999),
+        app(20, "/usr/bin/ide", 100, 100),
+        server,
+        app(40, "/usr/bin/browser", 4000, 800),
+        app(50, "/usr/bin/player", 3000, 800),
+    ];
+    // Protected paths and children of a protected tracking rule are skipped.
+    // Equal OOM scores fall back to the larger resident set.
+    assert_eq!(choose(&list, &policy).unwrap().identity.pid, 40);
+    list.push(app(60, "/usr/bin/cc", 10, 1));
+    assert_eq!(
+        choose(&list, &policy).unwrap().identity.pid,
+        60,
+        "disposable first"
+    );
+    policy.rules.clear();
+    policy.protected.clear();
+    assert_eq!(choose(&list, &policy).unwrap().identity.pid, 10);
+    assert!(choose(&[], &policy).is_none());
+}
+
+#[test]
+fn close_then_kill_timing() {
+    let wait = Duration::from_secs(Guard::default().term_wait_seconds);
+    // Closes within the wait: one SIGTERM and no kill.
+    let mock = shortage(600 * MIB, Answer::Closes(Duration::from_millis(1500)), GIB);
+    let report = Engine::new(mock.clone()).evaluate(&plan(), Level::Emergency, YES);
+    assert_eq!(
+        outcomes(&report),
+        [(false, Outcome::Attempt), (false, Outcome::Succeeded)]
+    );
+    assert_eq!(mock.world().signals, [(Duration::ZERO, 200, false)]);
+    let last = report.records.last().unwrap();
+    assert_eq!(
+        (last.before_bytes, last.available_bytes),
+        (Some(600 * MIB), Some(600 * MIB + GIB))
+    );
+    assert!(report.notice.unwrap().contains("closed big (PID 200)"));
+
+    // Ignores SIGTERM: killed once the wait ends.
+    let mock = shortage(600 * MIB, Answer::Ignores, GIB);
+    let report = Engine::new(mock.clone()).evaluate(&plan(), Level::Emergency, YES);
+    assert_eq!(
+        outcomes(&report),
+        [
+            (false, Outcome::Attempt),
+            (true, Outcome::Attempt),
+            (true, Outcome::Succeeded)
+        ]
+    );
+    let signals = mock.world().signals.clone();
+    assert_eq!(signals.len(), 2);
+    assert!(
+        signals[1].0 >= wait && signals[1].0 <= wait + POLL,
+        "{signals:?}"
+    );
+
+    // Memory falls below the kill threshold during the wait: killed at once.
+    let mock = shortage(600 * MIB, Answer::Ignores, GIB);
+    mock.world().script = [600 * MIB, 600 * MIB, 600 * MIB, 200 * MIB].into();
+    Engine::new(mock.clone()).evaluate(&plan(), Level::Emergency, YES);
+    let signals = mock.world().signals.clone();
+    assert_eq!(
+        signals.iter().map(|s| s.2).collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert!(signals[1].0 < Duration::from_secs(1), "{signals:?}");
+
+    // Already below the kill threshold: no SIGTERM first.
+    let mock = shortage(200 * MIB, Answer::Ignores, GIB);
+    let report = Engine::new(mock.clone()).evaluate(&plan(), Level::Emergency, YES);
+    assert_eq!(
+        outcomes(&report),
+        [(true, Outcome::Attempt), (true, Outcome::Succeeded)]
+    );
+
+    // Headroom returns while the application closes: no kill.
+    let mock = shortage(600 * MIB, Answer::Ignores, GIB);
+    mock.world().script = [600 * MIB, 600 * MIB, GIB].into();
+    let report = Engine::new(mock.clone()).evaluate(&plan(), Level::Emergency, YES);
+    assert_eq!(
+        outcomes(&report),
+        [(false, Outcome::Attempt), (false, Outcome::Rechecked)]
+    );
+    assert_eq!(mock.world().signals.len(), 1);
+
+    // A pause during the wait prevents the kill.
+    let mock = shortage(600 * MIB, Answer::Ignores, GIB);
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let armed = || calls.fetch_add(1, Ordering::Relaxed) < 2;
+    Engine::new(mock.clone()).evaluate(&plan(), Level::Emergency, &armed);
+    assert_eq!(mock.world().signals.len(), 1);
+}
+
+#[test]
+fn the_allowance_and_too_little_freed_memory_stop_further_actions() {
+    let mut p = plan();
+    p.guard.max_actions = 2;
+    let mock = shortage(300 * MIB, Answer::Closes(Duration::ZERO), GIB);
+    mock.world()
+        .answers
+        .insert(100, Answer::Closes(Duration::ZERO));
+    mock.world().frees.insert(100, GIB);
+    let mut engine = Engine::new(mock.clone());
+    for _ in 0..2 {
+        assert_eq!(engine.evaluate(&p, Level::Emergency, YES).stopped, None);
+        // Something else allocates the memory again.
+        mock.world().available = 300 * MIB;
+        mock.world()
+            .candidates
+            .push(app(300, "/usr/bin/again", 100, 100));
+    }
+    let held = engine.evaluate(&p, Level::Emergency, YES);
+    assert!(
+        held.stopped
+            .as_ref()
+            .unwrap()
+            .contains("limit of 2 actions in 600 seconds")
+    );
+    assert!(held.notice.is_some());
+    let again = engine.evaluate(&p, Level::Emergency, YES);
+    assert!(
+        again.stopped.is_some() && again.notice.is_none(),
+        "notified once"
+    );
+    assert_eq!(mock.world().signals.len(), 2);
+    // The window passes.
+    mock.world().clock += Duration::from_secs(600);
+    engine.evaluate(&p, Level::Emergency, YES);
+    assert_eq!(mock.world().signals.len(), 3);
+
+    // Ending the target frees too little, as with tmpfs: stop and report.
+    let mock = shortage(300 * MIB, Answer::Closes(Duration::ZERO), 10 * MIB);
+    let mut engine = Engine::new(mock.clone());
+    let report = engine.evaluate(&plan(), Level::Emergency, YES);
+    assert_eq!(report.stopped.as_deref(), Some(HALTED));
+    assert!(report.notice.unwrap().contains("tmpfs"));
+    for _ in 0..3 {
+        assert_eq!(
+            engine
+                .evaluate(&plan(), Level::Emergency, YES)
+                .stopped
+                .as_deref(),
+            Some(HALTED)
+        );
+    }
+    assert_eq!(mock.world().signals.len(), 1);
+    // Recovery clears the stop. The next shortage acts again.
+    mock.world().available = 2 * GIB;
+    assert_eq!(
+        engine.evaluate(&plan(), Level::Emergency, YES),
+        Report::default()
+    );
+    mock.world().available = 300 * MIB;
+    engine.evaluate(&plan(), Level::Emergency, YES);
+    assert_eq!(mock.world().signals.len(), 2);
+}
+
+#[test]
+fn a_low_sample_wakes_the_guard_without_any_client() {
+    // No GUI, no notification service and no request: only the sampler.
+    let shared = Shared::default();
+    let mock = shortage(GIB, Answer::Closes(Duration::ZERO), GIB);
+    let worker = spawn_with(shared.clone(), GuardNotices::default(), mock.clone()).unwrap();
+    let (term, _) = Guard::default().thresholds(TOTAL);
+    *shared.guard_plan.lock().unwrap() = Some(plan());
+    shared.guard_trigger.store(term, Ordering::Release);
+    while shared.guard_thread.get().is_none() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // Let the first evaluation finish above the threshold, then publish a low sample.
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(mock.world().signals.is_empty());
+    // Arming locked the guard's memory and listed candidates once, ahead of need.
+    assert!(mock.world().locked);
+    assert_eq!(mock.world().listings, [256]);
+    assert_eq!(shared.guard.lock().unwrap().locked_bytes, Some(4 * MIB));
+    mock.world().available = 300 * MIB;
+    let sample = nerocore_engine::metrics::Sample {
+        collected_at: nerocore_platform::native::now(),
+        data: nerocore_engine::snapshot::SystemMetrics {
+            physical_total_bytes: nerocore_engine::metrics::Metric::Value(TOTAL),
+            available_bytes: nerocore_engine::metrics::Metric::Value(300 * MIB),
+            ..Default::default()
+        },
+    };
+    let published = Instant::now();
+    shared.publish(
+        nerocore_platform::native::now(),
+        Ok(sample),
+        false,
+        Default::default(),
+        None,
+        Duration::from_secs(4),
+    );
+    let deadline = published + Duration::from_millis(500);
+    while mock.world().signalled.is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    let latency = mock.world().signalled.map(|t| t.duration_since(published));
+    // The guard thread otherwise wakes only once a second.
+    assert!(
+        latency.is_some_and(|l| l < Duration::from_millis(500)),
+        "{latency:?}"
+    );
+    eprintln!("decision latency from sample to signal: {latency:?}");
+    while shared.guard_records.lock().unwrap().len() < 2 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let status = shared.guard.lock().unwrap().clone();
+    assert!(matches!(
+        status.last.unwrap().event,
+        Event::Guard {
+            outcome: Outcome::Succeeded,
+            ..
+        }
+    ));
+    // The shortage listing reused the storage prepared when the guard was armed.
+    assert!(mock.world().listings.iter().all(|c| *c == 256));
+    shared.stop.store(true, Ordering::Release);
+    worker.thread().unpark();
+    worker.join().unwrap();
+    assert!(!mock.world().locked);
+}
+
+#[test]
+fn a_refused_lock_is_reported_and_the_guard_still_acts() {
+    let shared = Shared::default();
+    let mock = shortage(GIB, Answer::Closes(Duration::ZERO), GIB);
+    mock.world().lock_refused = Some("The memory lock limit is 64 KiB".into());
+    let worker = spawn_with(shared.clone(), GuardNotices::default(), mock.clone()).unwrap();
+    *shared.guard_plan.lock().unwrap() = Some(plan());
+    let wait = |done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    wait(&|| shared.guard.lock().unwrap().lock_warning.is_some());
+    assert_eq!(shared.guard.lock().unwrap().locked_bytes, None);
+    mock.world().available = 300 * MIB;
+    worker.thread().unpark();
+    wait(&|| !mock.world().signals.is_empty());
+    // Turning the guard off releases its memory and clears the report.
+    mock.world().lock_refused = None;
+    *shared.guard_plan.lock().unwrap() = None;
+    worker.thread().unpark();
+    wait(&|| shared.guard.lock().unwrap().lock_warning.is_none());
+    *shared.guard_plan.lock().unwrap() = Some(plan());
+    worker.thread().unpark();
+    wait(&|| shared.guard.lock().unwrap().locked_bytes == Some(4 * MIB));
+    *shared.guard_plan.lock().unwrap() = Some(Plan {
+        paused: true,
+        ..plan()
+    });
+    worker.thread().unpark();
+    wait(&|| shared.guard.lock().unwrap().locked_bytes.is_none());
+    assert!(!mock.world().locked);
+    shared.stop.store(true, Ordering::Release);
+    worker.thread().unpark();
+    worker.join().unwrap();
+}
+
+#[test]
+fn sampling_speeds_up_near_the_threshold() {
+    use nerocore_engine::{metrics::Metric, snapshot::SystemMetrics};
+    let g = Guard {
+        enabled: true,
+        ..Guard::default()
+    };
+    let (term, _) = g.thresholds(TOTAL);
+    let at = |available: u64, swap_total: u64, swap_used: u64| {
+        crate::guard::interval(
+            &g,
+            &SystemMetrics {
+                physical_total_bytes: Metric::Value(TOTAL),
+                available_bytes: Metric::Value(available),
+                swap_total_bytes: Metric::Value(swap_total),
+                swap_used_bytes: Metric::Value(swap_used),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let ms = Duration::from_millis;
+    // Without swap: 4 GiB of headroom lasts a second at 4 GiB a second.
+    assert_eq!(at(term + 4 * GIB, 0, 0), ms(1000));
+    assert_eq!(at(term + GIB, 0, 0), ms(250));
+    assert_eq!(at(term + 400 * MIB, 0, 0), ms(100));
+    assert_eq!(at(term, 0, 0), ms(100));
+    assert_eq!(at(term / 2, 0, 0), ms(100));
+    // Free swap above the guard's 10% condition is headroom too.
+    assert_eq!(at(term, 10 * GIB, 5 * GIB), ms(1000));
+    assert_eq!(at(term, 10 * GIB, 9 * GIB), ms(100));
+    // With swap ignored, only memory counts.
+    let ignored = Guard {
+        swap_percent: 100,
+        ..g.clone()
+    };
+    let m = SystemMetrics {
+        physical_total_bytes: Metric::Value(TOTAL),
+        available_bytes: Metric::Value(term),
+        swap_total_bytes: Metric::Value(10 * GIB),
+        swap_used_bytes: Metric::Value(0),
+        ..Default::default()
+    };
+    assert_eq!(crate::guard::interval(&ignored, &m), Some(ms(100)));
+    // Unknown swap counts as none; unknown memory gives no interval.
+    let unknown = SystemMetrics {
+        swap_used_bytes: Metric::Missing(nerocore_engine::metrics::Unavailable::NotCollected),
+        ..m
+    };
+    assert_eq!(crate::guard::interval(&g, &unknown), Some(ms(100)));
+    let blind = SystemMetrics {
+        available_bytes: Metric::Missing(nerocore_engine::metrics::Unavailable::NotCollected),
+        ..m
+    };
+    assert_eq!(crate::guard::interval(&g, &blind), None);
+    // Far from the threshold, the pressure level's own interval applies.
+    assert!(at(TOTAL - GIB, 4 * GIB, 0) > ms(2000));
+}
