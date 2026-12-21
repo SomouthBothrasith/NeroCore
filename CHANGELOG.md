@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 — Unreleased
+## 0.1.0 — 2026-12-21
 
 First public release candidate. Linux x86_64 is tested natively. Windows and macOS adapters are experimental and have passed cross-target checks only. See [platform support](docs/platforms.md).
 
