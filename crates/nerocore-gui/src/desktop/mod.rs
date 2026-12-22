@@ -196,7 +196,8 @@ const USAGE: &str =
   --login         Start monitoring and the desktop integrations configured for login
   --run-recovery  Ask the daemon to run the configured recovery policy now, then exit.
                   Bind this to a compositor shortcut where global hotkeys are unavailable.
-  --quit          Close this user's dashboard and desktop agent. Monitoring continues.";
+  --quit          Close this user's dashboard and desktop agent. Monitoring continues.
+  --version       Print the version";
 
 pub fn main() -> ExitCode {
     memory::tune();
@@ -218,6 +219,10 @@ pub fn main() -> ExitCode {
         ["--quit"] => quit_desktop(&paths.runtime),
         ["--help" | "-h"] => {
             println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        ["--version" | "-V"] => {
+            println!("nerocore-gui {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         _ => {
@@ -296,6 +301,7 @@ fn run_agent(paths: &Paths, open: bool) -> ExitCode {
     tray::run(paths, open)
 }
 
+const AGENT_USAGE: &str = "Usage: nerocore-agent [--tray | --open | --help | --version]\n\nShows the tray icon. 'nerocore-gui --tray' starts it. --open also opens the\ndashboard.";
 pub fn agent() -> ExitCode {
     memory::tune();
     let mut args = std::env::args_os().skip(1);
@@ -303,8 +309,16 @@ pub fn agent() -> ExitCode {
         (None, None) => false,
         (Some(a), None) if a == "--tray" => false,
         (Some(a), None) if a == "--open" => true,
+        (Some(a), None) if a == "--help" || a == "-h" => {
+            println!("{AGENT_USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        (Some(a), None) if a == "--version" || a == "-V" => {
+            println!("nerocore-agent {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
         _ => {
-            eprintln!("Usage: nerocore-agent [--tray | --open]");
+            eprintln!("{AGENT_USAGE}");
             return ExitCode::from(2);
         }
     };

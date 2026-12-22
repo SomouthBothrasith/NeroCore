@@ -6,7 +6,26 @@ mod monitor;
 mod server;
 mod warnings;
 
+const USAGE: &str = "Usage: nerocore-daemon [--help | --version]\n\nMonitors memory for the current user until it is stopped. It takes no other\narguments. Start it with 'nerocore daemon start'.";
+
 fn main() -> std::io::Result<()> {
+    // Never start monitoring for someone who only asked a question.
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [] => {}
+        [a] if a == "--help" || a == "-h" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        [a] if a == "--version" || a == "-V" => {
+            println!("nerocore-daemon {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+    }
     use nerocore_platform::storage::{Paths, load_or_safe};
     #[cfg(unix)]
     use signal_hook::{

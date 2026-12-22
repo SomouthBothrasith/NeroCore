@@ -11,6 +11,7 @@ Stop the running daemon before updating. Settings and history are kept.
 - **Where did my RAM go?** and `nerocore memory` now have two parts, **In use** and **Available**, with the same totals as the cards at the top of the Dashboard. The part of the file cache that Linux does not give away has its own row, **Kept by Linux**. Before, the used rows added up to less than **RAM in use**.
 - The Linux release archive now needs glibc 2.35 instead of 2.43, so it starts on Ubuntu 22.04 and newer distributions. See the [tested systems](docs/platforms.md#tested-linux-systems).
 - Fixed the desktop app crashing at start on X11 when libxkbcommon-x11 is not installed. It now says which libraries are missing.
+- All four programs now have `--help` and `--version`. Before, `nerocore-daemon --help` started monitoring.
 
 ## 0.2.0 — 2026-12-22
 

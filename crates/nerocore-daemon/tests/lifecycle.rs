@@ -371,3 +371,41 @@ fn deliberate_stops_do_not_restart_the_service() {
         assert_eq!(daemon.0.wait().unwrap().code(), expected, "{how}");
     }
 }
+
+#[test]
+fn questions_and_wrong_arguments_never_start_the_daemon() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runtime = tmp.path().join("runtime");
+    fs::create_dir(&runtime).unwrap();
+    for (args, code, expected) in [
+        (&["--help"][..], 0, "Usage: nerocore-daemon"),
+        (&["-V"], 0, env!("CARGO_PKG_VERSION")),
+        (&["start"], 2, "Usage: nerocore-daemon"),
+        (&["--version", "extra"], 2, "Usage: nerocore-daemon"),
+    ] {
+        let mut child = Daemon(
+            Command::new(env!("CARGO_BIN_EXE_nerocore-daemon"))
+                .args(args)
+                .env("XDG_CONFIG_HOME", tmp.path())
+                .env("XDG_RUNTIME_DIR", &runtime)
+                .env("XDG_STATE_HOME", tmp.path().join("state"))
+                .stdout(fs::File::create(tmp.path().join("out")).unwrap())
+                .stderr(fs::File::create(tmp.path().join("err")).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "{args:?} started the daemon");
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(status.code(), Some(code), "{args:?}");
+        let file = if code == 0 { "out" } else { "err" };
+        let text = fs::read_to_string(tmp.path().join(file)).unwrap();
+        assert!(text.contains(expected), "{args:?}: {text}");
+        assert!(!runtime.join("nerocore").exists());
+    }
+}
