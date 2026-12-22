@@ -5,7 +5,10 @@ mod output;
 mod run;
 
 use clap::{Parser, Subcommand};
-use nerocore_engine::metrics::{Metric, Unavailable};
+use nerocore_engine::{
+    diagnostics::report,
+    metrics::{Metric, Unavailable},
+};
 use nerocore_ipc::{
     Request, Response, Status,
     local::{connect, query},
@@ -73,7 +76,12 @@ enum Command {
         command: Option<incidents::Command>,
     },
     /// Diagnose configuration, IPC and collection health.
-    Doctor,
+    Doctor {
+        /// Print a text for a public bug report instead. It leaves out names
+        /// of people, computers, apps, files and folders.
+        #[arg(long)]
+        report: bool,
+    },
     /// Run a command with a memory limit, so that a big job cannot use all of
     /// the RAM. Linux only.
     ///
@@ -229,7 +237,20 @@ fn run(command: Command, json: bool) -> io::Result<()> {
         }
         Command::Incidents { command } => incidents::run(&paths, command, json),
         Command::Daemon(action) => lifecycle::manage(dir, action, json),
-        Command::Doctor => {
+        Command::Doctor { report: true } => {
+            let answer = status(dir);
+            let pid = answer.as_ref().ok().map(|s| s.pid);
+            let text = report(
+                &nerocore_platform::diagnostics::local(&paths, pid),
+                &nerocore_ipc::diagnostics(&answer),
+            );
+            if json {
+                output::json(&json!({ "report": text }))
+            } else {
+                write!(io::stdout(), "{text}")
+            }
+        }
+        Command::Doctor { report: false } => {
             let settings = load(&paths.config);
             let daemon = status(dir);
             let healthy = settings.is_ok()

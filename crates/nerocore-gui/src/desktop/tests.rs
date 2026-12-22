@@ -259,6 +259,11 @@ fn keyboard_navigation_switches_pages_and_moves_selection() {
     assert!(matches!(jobs.try_recv(), Ok(Job::Refresh)));
 }
 
+/// Whether the window waits for something to happen after this frame.
+pub fn idle(out: &egui::FullOutput) -> bool {
+    out.viewport_output[&egui::ViewportId::ROOT].repaint_delay == Duration::MAX
+}
+
 #[test]
 fn idle_window_does_not_repaint_continuously() {
     for page in 0..5 {

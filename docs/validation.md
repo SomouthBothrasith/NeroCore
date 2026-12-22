@@ -4,7 +4,7 @@ These results come from one Arch Linux x86_64 laptop (kernel 7.3, Intel display 
 
 ## Resource use
 
-The [measurement driver](../crates/nerocore-platform/examples/measure.rs) measured each release program concurrently with its daemon, using temporary state on a disk-backed filesystem. CPU is a percentage of one logical core. Writes are kernel-accounted bytes over the window.
+The [measurement driver](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-platform/examples/measure.rs) measured each release program concurrently with its daemon, using temporary state on a disk-backed filesystem. CPU is a percentage of one logical core. Writes are kernel-accounted bytes over the window.
 
 | Release workload | Seconds | Mean / peak RSS (MiB) | CPU | Write bytes |
 | --- | ---: | ---: | ---: | ---: |
@@ -42,11 +42,11 @@ Loading every graphics driver on the same laptop used about 101 MiB. A 20,000-ro
 
 ## Freeze guard under real memory pressure
 
-Each trial booted a fresh x86_64 guest with 1 GiB of RAM, two virtual CPUs and Linux 7.3 under QEMU with KVM. The swap runs attached a fresh 256 MiB virtio disk with zswap disabled. No guest had a network adapter, host disk or shared directory. The [runner](../tests/guard-vm/run.sh) builds an initramfs, checks host headroom and boots the guests one at a time. The workload binary checks the guest product name and kernel command line before doing any work.
+Each trial booted a fresh x86_64 guest with 1 GiB of RAM, two virtual CPUs and Linux 7.3 under QEMU with KVM. The swap runs attached a fresh 256 MiB virtio disk with zswap disabled. No guest had a network adapter, host disk or shared directory. The [runner](https://github.com/SomouthBothrasith/NeroCore/blob/main/tests/guard-vm/run.sh) builds an initramfs, checks host headroom and boots the guests one at a time. The workload binary checks the guest product name and kernel command line before doing any work.
 
 The baseline guests relied on the Linux kernel's OOM killer alone. The guard guests ran the NeroCore release daemon as an unprivileged user with the freeze guard enabled. The guest creates real cgroup v2 scopes under the systemd user application path without running systemd or a desktop. A separate heartbeat runs as the same user in its own scope, and its executable is explicitly protected.
 
-The [workload](../tests/guard-vm/bench.rs) touches each 4 KiB page in 2 MiB chunks. The spike has no intentional delay. The leak sleeps 12 ms between chunks. The multi-process case runs three instances of the same executable in one scope, each sleeping 36 ms. The outside case repeats the leak outside application scopes. These synthetic workloads accept SIGTERM.
+The [workload](https://github.com/SomouthBothrasith/NeroCore/blob/main/tests/guard-vm/bench.rs) touches each 4 KiB page in 2 MiB chunks. The spike has no intentional delay. The leak sleeps 12 ms between chunks. The multi-process case runs three instances of the same executable in one scope, each sleeping 36 ms. The outside case repeats the leak outside application scopes. These synthetic workloads accept SIGTERM.
 
 Recovery runs from the first observed reading below 128 MiB available until at least 160 MiB is available and a worker has exited. The heartbeat sleeps 10 ms, recording the longest gap and counting gaps above 20 ms. Each row represents one boot. **TERM** and **KILL** are signals issued by the freeze guard. **Kernel** means the guest kernel's OOM killer ran, confirmed by `oom_kill` in `/proc/vmstat`.
 

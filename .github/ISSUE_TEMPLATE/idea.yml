@@ -1,0 +1,22 @@
+name: Idea
+description: Suggest something new or better
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Simple words are fine, and you do not need perfect English. **This page is public**, so do not write private things here.
+
+        NeroCore has no button to free RAM, and it will not get one. The [questions and answers](https://github.com/SomouthBothrasith/NeroCore/blob/main/docs/faq.md#why-is-there-no-button-to-free-ram) say why.
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to do?
+      description: What is difficult or not possible today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: How could NeroCore help? You can leave this empty.

@@ -1,6 +1,6 @@
 # Architecture
 
-NeroCore is one Cargo workspace with six crates. A per-user daemon owns all monitoring, policy and recovery state. The CLI, dashboard and tray are clients. Closing them never affects monitoring or recovery.
+NeroCore is one Cargo workspace with six crates. A per-user daemon owns all monitoring, policy and recovery state. The CLI, dashboard and tray are clients. Closing them never affects monitoring or recovery. The daemon explains the current pressure, estimates when memory will run out and finds growing processes. Optional recovery and memory budgets act only on applications that the user approves. Automation starts disabled with dry run on, and termination needs a separate opt-in.
 
 ```text
 native samplers → daemon scheduler → core analysis → snapshot → local IPC → CLI / dashboard / tray
@@ -23,7 +23,7 @@ native samplers → daemon scheduler → core analysis → snapshot → local IP
 
 ## Starting the daemon
 
-The CLI, dashboard, tray and login entry share one function, [`daemon::start`](../crates/nerocore-platform/src/daemon.rs). It starts the systemd user service [`nerocore.service`](../packaging/linux/nerocore.service) when all of these are true, and the sibling `nerocore-daemon` binary otherwise:
+The CLI, dashboard, tray and login entry share one function, [`daemon::start`](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-platform/src/daemon.rs). It starts the systemd user service [`nerocore.service`](https://github.com/SomouthBothrasith/NeroCore/blob/main/packaging/linux/nerocore.service) when all of these are true, and the sibling `nerocore-daemon` binary otherwise:
 
 1. `HOME` is set, `XDG_RUNTIME_DIR` is `/run/user/UID` and the other XDG folders are at their defaults. This is checked before any `systemctl` call, so an isolated client or test never contacts the user's real service.
 2. The user manager answers, its folders are also at their defaults, and it has the same `HOME` and session bus.
@@ -82,7 +82,7 @@ Each connection carries one request. A subscription streams status until disconn
 
 Requests are `status`, `processes`, `subscribe`, `history`, `memory`, `stop` and `control`. Control operations are `settings`, `list`, `add`, `protect`, `pause`, `preview`, `recover`, `budget`, `audit`, `update` and `run`. Operations that loosen safety (unprotect, resume, action approvals, live recovery and loosening settings) carry `confirmed: true` only after the client has asked the user. The daemon checks every request against its own state. A client cannot bypass disable, pause, dry-run or protection. Recovery requests pin PID, creation time and executable, and the daemon rejects them if any of these changed.
 
-The protocol version changes whenever a message changes. See [the protocol source](../crates/nerocore-ipc/src/lib.rs) for message fields.
+The protocol version changes whenever a message changes. See [the protocol source](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-ipc/src/lib.rs) for message fields.
 
 ### Between versions
 
@@ -101,11 +101,11 @@ Accepting `stop` from versions 7 and 8 gives no new right. The endpoint already 
 
 ### Files between versions
 
-The configuration is strict, so an old version refuses a file with a setting that it does not know, and all rules with it. NeroCore therefore writes settings that came after 0.2.0 only while they differ from their default. A refused file is never written. While the daemon runs with safe defaults for that reason, it also does not delete old history, because the limits of the user are unknown. Journals and incident records are read line by line, and unknown lines are skipped and kept. [`tests/upgrade.rs`](../crates/nerocore-daemon/tests/upgrade.rs) checks this with files of every released version.
+The configuration is strict, so an old version refuses a file with a setting that it does not know, and all rules with it. NeroCore therefore writes settings that came after 0.2.0 only while they differ from their default. A refused file is never written. While the daemon runs with safe defaults for that reason, it also does not delete old history, because the limits of the user are unknown. Journals and incident records are read line by line, and unknown lines are skipped and kept. [`tests/upgrade.rs`](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-daemon/tests/upgrade.rs) checks this with files of every released version.
 
 ## Memory breakdown
 
-`memory` explains where all RAM is, including memory that no process shows. The daemon measures it in the client's thread when asked, never in the sampler. `nerocore memory` prints it. The arithmetic is in [`breakdown.rs`](../crates/nerocore-engine/src/breakdown.rs), the reading in [`linux/breakdown.rs`](../crates/nerocore-platform/src/linux/breakdown.rs). Windows and macOS answer that it is not available.
+`memory` explains where all RAM is, including memory that no process shows. The daemon measures it in the client's thread when asked, never in the sampler. `nerocore memory` prints it. The arithmetic is in [`breakdown.rs`](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-engine/src/breakdown.rs), the reading in [`linux/breakdown.rs`](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-platform/src/linux/breakdown.rs). Windows and macOS answer that it is not available.
 
 Every byte is in exactly one group and the groups add up to `MemTotal`. They have two sides. The groups in use add up to `MemTotal - MemAvailable`, the same as **RAM in use** on the Dashboard and `nerocore status`. The available groups, which are Free, File cache and Kernel that can be freed, add up to `MemAvailable`. Names in the table are fields of `/proc/meminfo` unless noted.
 
@@ -135,7 +135,7 @@ The answer also lists up to 16 of the largest tmpfs mounts from `/proc/self/moun
 
 ## Memory per app
 
-Adding up the resident memory of an app's processes counts the memory they share once for each process. On Linux, a desktop that uses systemd starts each app in its own scope or service, and the kernel counts every page of that unit once. The process scan uses those figures. `nerocore apps` prints them, and the `processes` answer carries them in `apps`. The reading is in [`linux/apps.rs`](../crates/nerocore-platform/src/linux/apps.rs), the grouping in [`apps.rs`](../crates/nerocore-engine/src/apps.rs).
+Adding up the resident memory of an app's processes counts the memory they share once for each process. On Linux, a desktop that uses systemd starts each app in its own scope or service, and the kernel counts every page of that unit once. The process scan uses those figures. `nerocore apps` prints them, and the `processes` answer carries them in `apps`. The reading is in [`linux/apps.rs`](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-platform/src/linux/apps.rs), the grouping in [`apps.rs`](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-engine/src/apps.rs).
 
 | Figure | Source in the unit's cgroup folder |
 | --- | --- |
@@ -165,9 +165,13 @@ The dashboard starts apps with a memory limit itself, without the daemon. The pr
 
 The dashboard and the tray agent each hold a lock file and a private socket (`dashboard.sock`, `agent.sock`) in the same runtime directory. These accept one short text command per connection from the same user, such as `focus`, `page:3` or `quit`.
 
+The dashboard shows a [welcome screen](desktop.md#the-first-screen) while there is neither a settings file nor the empty file `welcome-seen` in the state folder. It is not a setting, because the screen must also work without the daemon, and because 0.2.0 refuses a settings file with a setting that it does not know. The switches on it are normal settings and are saved by the daemon, with the usual confirmation.
+
+`nerocore doctor --report` and **Copy diagnostics…** use one pure function in [`diagnostics.rs`](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-engine/src/diagnostics.rs) of the engine, so both give the same text. It accepts only fixed words of the program, numbers and the digits of a version. Paths, names and error messages from the system or the daemon are compared with fixed lists and never copied. See [what is in the text](desktop.md#diagnostics-for-a-bug-report).
+
 ## Incident records
 
-With `[incidents] enabled = true`, the daemon writes down what happens during a memory shortage, so that it can be explained later, even after a freeze and a hard reset. This is the only place where NeroCore stores app names. It is therefore off by default, and turning it on needs confirmation. The line types and the growth figures are in [`incidents.rs`](../crates/nerocore-engine/src/incidents.rs) of the engine, the files in [`incidents.rs`](../crates/nerocore-daemon/src/incidents.rs) of the daemon.
+With `[incidents] enabled = true`, the daemon writes down what happens during a memory shortage, so that it can be explained later, even after a freeze and a hard reset. This is the only place where NeroCore stores app names. It is therefore off by default, and turning it on needs confirmation. The line types and the growth figures are in [`incidents.rs`](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-engine/src/incidents.rs) of the engine, the files in [`incidents.rs`](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-daemon/src/incidents.rs) of the daemon.
 
 **When.** A record starts at High pressure or above with at least moderate confidence, the same condition as a desktop warning. It also starts when the freeze guard signals an app, because the guard can be faster than the classification. It ends when pressure has been below High for 60 seconds. Pressure that comes back earlier continues the same record.
 
@@ -228,7 +232,7 @@ For `restarted`, `daemon_lost` and `unknown`, the time in `end` is when the daem
 
 ### Explaining records
 
-`nerocore incidents` and **What happened?** on the History page turn a record into a few sentences. The rules are a pure function in [`incident_report.rs`](../crates/nerocore-engine/src/incident_report.rs) of the engine, so both say the same.
+`nerocore incidents` and **What happened?** on the History page turn a record into a few sentences. The rules are a pure function in [`incident_report.rs`](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-engine/src/incident_report.rs) of the engine, so both say the same.
 
 **Reading.** The clients read the files themselves. There is no request for it, for three reasons: after a freeze it must work before the daemon runs again, reading cannot disturb the sampler, and app names do not pass through the daemon. Files are only appended to or replaced as a whole, and damaged lines are skipped, so a record can be read while it is written. A client reads the 20 newest records and at most 512 KiB of each. The dashboard uses a thread of its own, lists the folder every 15 seconds and reads only new or changed files.
 

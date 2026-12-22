@@ -63,6 +63,7 @@ pub mod storage;
 
 pub mod control;
 pub mod daemon;
+pub mod diagnostics;
 mod timezone;
 pub use timezone::utc_offset;
 #[cfg(target_os = "linux")]

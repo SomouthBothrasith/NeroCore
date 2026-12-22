@@ -8,7 +8,7 @@ NeroCore reduces the risk of a memory-exhaustion freeze. It cannot guarantee tha
 - Before Linux 6.4, a normal user cannot subscribe to memory stall events. NeroCore then notices a sudden stall at its next regular reading instead of at once.
 - Windows 10, Windows 11 and macOS adapters compile and pass Clippy but have never run natively. They are experimental. On those systems, only cooperative release and advisory budgets exist. See the [outstanding native checks](platforms.md#outstanding-native-verification).
 - The `.deb` and `.rpm` packages are single files without a repository, so `apt upgrade` and `dnf upgrade` do not update NeroCore. They are not signed.
-- A package cannot stop or restart the programs of each user. After an update, the old daemon runs until you restart it. After a removal, it runs until you stop it. See [how to update](../README.md#ubuntu-and-debian) and [remove](../README.md#remove).
+- A package cannot stop or restart the programs of each user. After an update, the old daemon runs until you restart it. After a removal, it runs until you stop it. See [how to update](install.md#ubuntu-and-debian) and [remove](install.md#remove).
 
 ## Detection
 
@@ -50,7 +50,7 @@ NeroCore reduces the risk of a memory-exhaustion freeze. It cannot guarantee tha
 
 ## Upgrades
 
-- The desktop app, the command line and the daemon must have the same version. After an update, a restart of monitoring brings them together. See [Update](../README.md#update).
+- The desktop app, the command line and the daemon must have the same version. After an update, a restart of monitoring brings them together. See [Update](install.md#update).
 - A desktop app or tray of 0.1.0 to 0.2.0 that is still open after the update says "Daemon unavailable". Close it and open it again.
-- 0.2.0 and older versions refuse a settings file in which incident recording is on. They then use safe defaults, without your rules and protected apps, and delete history older than 7 days. [Turn recording off](../README.md#go-back-to-an-older-version) before going back.
+- 0.2.0 and older versions refuse a settings file in which incident recording is on. They then use safe defaults, without your rules and protected apps, and delete history older than 7 days. [Turn recording off](install.md#go-back-to-an-older-version) before going back.
 - Saving settings from NeroCore rewrites the configuration file and drops comments.

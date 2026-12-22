@@ -24,6 +24,7 @@ mod seal;
 mod settings;
 mod tray;
 mod update;
+mod welcome;
 use client::{Client, Job, Message};
 use eframe::egui::{self, Color32 as Color, RichText as Text, Ui, Vec2};
 use egui_phosphor::regular as icon;
@@ -492,6 +493,9 @@ fn open_dashboard(paths: &Paths, minimized: bool, page: Option<usize>) -> ExitCo
     };
     let runtime = paths.runtime.clone();
     let incidents = paths.incidents.clone();
+    // Whoever asked for a page came for that page.
+    let welcome = (page.is_none() && welcome::wanted(paths))
+        .then(|| welcome::View::new(welcome::seen_file(paths)));
     let result = eframe::run_native(
         "NeroCore",
         options,
@@ -503,6 +507,7 @@ fn open_dashboard(paths: &Paths, minimized: bool, page: Option<usize>) -> ExitCo
             app.page = page.unwrap_or_default();
             app.commands = Some(commands);
             app.minimize_once = minimized;
+            app.welcome = welcome;
             Ok(Box::new(app))
         }),
     );
@@ -577,6 +582,8 @@ fn fresh(s: &Status, elapsed: Duration) -> bool {
         })
 }
 
+const CONNECTING: &str = "Connecting to daemon…";
+
 struct App {
     client: Client,
     runtime: PathBuf,
@@ -612,6 +619,8 @@ struct App {
     records: records::View,
     #[cfg(target_os = "linux")]
     open: open::View,
+    /// Only for a new user.
+    welcome: Option<welcome::View>,
     release: memory::Release,
 }
 impl App {
@@ -639,7 +648,7 @@ impl App {
             draft: c,
             banner: String::new(),
             failed: false,
-            offline: "Connecting to daemon…".into(),
+            offline: CONNECTING.into(),
             update: None,
             dialog: None,
             decisions: Vec::new(),
@@ -651,6 +660,7 @@ impl App {
             records: Default::default(),
             #[cfg(target_os = "linux")]
             open: Default::default(),
+            welcome: None,
             release: memory::Release::new(Instant::now()),
         }
     }
@@ -934,6 +944,11 @@ impl App {
             self.status.as_ref().filter(|_| online).map_or(0, |s| s.pid),
             std::sync::atomic::Ordering::Relaxed,
         );
+        self.show_report();
+        if self.welcome.is_some() {
+            self.welcome_screen(ctx);
+            return self.dialogs(ctx);
+        }
         egui::SidePanel::left("nav")
             .exact_width(if compact { 67. } else { 194. })
             .resizable(false)
@@ -1152,6 +1167,9 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.draw(ctx);
         self.release_memory(ctx);
+    }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.close_welcome();
     }
     fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
         input.max_texture_side = Some(
