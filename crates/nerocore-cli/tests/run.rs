@@ -150,7 +150,9 @@ fn the_exit_code_is_the_commands_own() {
     for code in [0, 1, 3, 125, 255] {
         assert_eq!(fake.sh(&format!("exit {code}")).code(), code);
     }
-    for (signal, code) in [("INT", 130), ("KILL", 137), ("TERM", 143)] {
+    // Not INT: a job that a shell starts in the background ignores it, and so
+    // does everything below this test then.
+    for (signal, code) in [("USR1", 138), ("KILL", 137), ("TERM", 143)] {
         assert_eq!(fake.sh(&format!("kill -{signal} $$")).code(), code);
     }
 }
