@@ -121,6 +121,50 @@ fn process_row(pid: u32) -> Result<(ProcessMetrics, String), String> {
     Ok((row, status))
 }
 
+/// Programs that a session depends on. They normally run outside of
+/// application scopes. Some desktops start everything in one, so a launcher or
+/// an idle daemon can put a screen locker there. Ending it can unlock the
+/// screen on X11, and on Wayland leave it locked for good.
+const SESSION: [&str; 37] = [
+    "Hyprland",
+    "Xorg",
+    "Xwayland",
+    "cinnamon",
+    "cosmic-comp",
+    "dbus-broker",
+    "dbus-daemon",
+    "gnome-shell",
+    "gtklock",
+    "hyprlock",
+    "i3",
+    "i3lock",
+    "kscreenlocker_greet",
+    "kwin_wayland",
+    "kwin_x11",
+    "labwc",
+    "light-locker",
+    "marco",
+    "mutter",
+    "niri",
+    "openbox",
+    "pipewire",
+    "plasmashell",
+    "river",
+    "slock",
+    "sway",
+    "swaylock",
+    "systemd",
+    "waylock",
+    "wayfire",
+    "weston",
+    "wireplumber",
+    "xfwm4",
+    "xscreensaver",
+    "xsecurelock",
+    "xss-lock",
+    "xwayland-satellite",
+];
+
 fn protected(id: ProcessIdentity, row: &ProcessMetrics, status: &str, owner: &str) -> Protection {
     protected_in(id, row, status, owner, app_scope(id.pid).is_some())
 }
@@ -150,22 +194,7 @@ fn protected_in(
         || !credentials
         || !scoped
         || line(status, "CapEff:") != Some("0000000000000000")
-        || matches!(
-            name,
-            "systemd"
-                | "dbus-daemon"
-                | "dbus-broker"
-                | "gnome-shell"
-                | "plasmashell"
-                | "kwin_wayland"
-                | "kwin_x11"
-                | "Xorg"
-                | "Xwayland"
-                | "sway"
-                | "Hyprland"
-                | "pipewire"
-                | "wireplumber"
-        )
+        || SESSION.contains(&name)
         || !line(status, "State:").is_some_and(|s| s.starts_with(['R', 'S', 'D', 'I']))
     {
         return Protection::System;
@@ -1236,6 +1265,9 @@ time.sleep(120)
         for (exe, expected) in [
             ("/usr/bin/Xwayland", Protection::System),
             ("/usr/bin/Xwayland (deleted)", Protection::System),
+            ("/usr/bin/niri", Protection::System),
+            ("/usr/bin/swaylock", Protection::System),
+            ("/usr/bin/i3lock (deleted)", Protection::System),
             ("/usr/bin/nerocore-gui (deleted)", Protection::NeroCore),
             ("/usr/bin/editor (deleted)", Protection::Unprotected),
         ] {
