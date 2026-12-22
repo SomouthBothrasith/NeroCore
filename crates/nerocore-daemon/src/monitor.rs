@@ -283,7 +283,7 @@ fn scan_loop(
         let policy = control
             .try_lock()
             .ok()
-            .map(|c| (c.config.policy.clone(), c.owner()));
+            .map(|c| (c.policy.clone(), c.owner()));
         if let Some((policy, owner)) = policy {
             batch.budgets = policy.usage(&mut batch.rows, &owner, history::timestamp());
             if batch.error.is_none() && !batch.truncated && !batch.budgets.is_empty() {
