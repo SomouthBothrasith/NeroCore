@@ -93,6 +93,8 @@ The freeze guard's thresholds are shares of total RAM, kept between 128 MiB and 
 - Kept in `$XDG_STATE_HOME/nerocore/incidents`, by default `~/.local/state/nerocore/incidents`, for at most 30 days, 20 records and 5 MiB. These limits are fixed. Expired records are deleted even while recording is off.
 - Deleted by `nerocore incidents delete`, also without a running daemon, and by `uninstall.sh --purge`.
 
+`nerocore incidents` and **What happened?** on the History page explain the records.
+
 Kill messages of the kernel and systemd-oomd come from the system journal, if your user may read it (group `systemd-journal`, `adm` or `wheel`). See [incident records](architecture.md#incident-records) for the format.
 
 ## Rules

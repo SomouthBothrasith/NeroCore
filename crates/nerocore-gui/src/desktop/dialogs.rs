@@ -349,14 +349,32 @@ impl App {
                 Dialog::Save {
                     changes, config, ..
                 } => {
-                    ui.label(Text::new("Confirm safety changes").size(19.).strong());
-                    ui.label("These changes make recovery more likely or more disruptive:");
+                    let records = config.incidents.enabled && !self.saved.incidents.enabled;
+                    let only_records = records && changes.len() == 1;
+                    ui.label(
+                        Text::new(if only_records {
+                            "Turn on incident records"
+                        } else {
+                            "Confirm safety changes"
+                        })
+                        .size(19.)
+                        .strong(),
+                    );
+                    ui.label(if only_records {
+                        "This change affects your privacy:"
+                    } else if records {
+                        "These changes affect your privacy, or make recovery more likely or more disruptive:"
+                    } else {
+                        "These changes make recovery more likely or more disruptive:"
+                    });
                     for c in changes.iter() {
                         ui.colored_label(p.yellow, format!("•  {c}"));
                     }
                     ui.colored_label(
                         p.dim,
-                        if config.guard.enabled {
+                        if only_records {
+                            "The records are used only to explain a shortage afterwards, and nothing is sent anywhere. You can turn this off at any time and delete the records."
+                        } else if config.guard.enabled {
                             "The daemon validates and applies them. Rule-based recovery still requires a confident shortage, a delivered warning and the grace period. The freeze guard does not: it acts as soon as available memory falls below its threshold."
                         } else {
                             "The daemon validates and applies them. Automatic recovery still requires a confident shortage, a delivered warning and the grace period."

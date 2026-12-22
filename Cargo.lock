@@ -2105,6 +2105,7 @@ dependencies = [
  "mach2",
  "nerocore-engine",
  "rustix 1.1.6",
+ "serde_json",
  "tempfile",
  "windows-sys 0.61.2",
 ]

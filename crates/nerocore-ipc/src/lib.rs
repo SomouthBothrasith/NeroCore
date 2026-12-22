@@ -269,6 +269,17 @@ pub fn read_response(reader: impl Read) -> io::Result<Response> {
     decode(reader, MAX_RESPONSE)
 }
 
+/// Whether a daemon runs. A socket that a crash left behind does not count. A
+/// daemon that is too busy to answer does.
+pub fn daemon_runs(dir: &std::path::Path) -> bool {
+    !local::query(dir, Request::Status).is_err_and(|e| {
+        matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+        )
+    })
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Preview,

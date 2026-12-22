@@ -64,6 +64,110 @@ fn incident_records_are_deleted_only_after_confirmation() {
     assert_eq!((code, &*compact(text)), (Some(0), r#"{"deleted":0}"#));
 }
 
+/// A made-up record of a shortage that started at `at` and has no end.
+fn record(at: u64) -> String {
+    let sample = |t: u64, level: &str, mib: u64| {
+        format!(
+            r#"{{"sample":{{"unix_seconds":{t},"level":"{level}","available_bytes":{{"Value":{}}},"swap_used_bytes":{{"Value":0}},"shared_bytes":{{"Value":1}}}}}}"#,
+            mib << 20
+        )
+    };
+    let app = |name: &str, bytes: u64| {
+        format!(
+            r#"{{"name":"{name}","app_bytes":{bytes},"swap_bytes":{{"Value":0}},"estimate":false}}"#
+        )
+    };
+    [
+        format!(
+            r#"{{"start":{{"format":1,"unix_seconds":{at},"cause":"pressure","boot_id":"not-this-boot","daemon":"0.3.0","total_bytes":{{"Value":17179869184}},"swap_total_bytes":{{"Value":0}}}}}}"#
+        ),
+        sample(at, "High", 1500),
+        format!(
+            r#"{{"apps":{{"unix_seconds":{},"error":null,"partial":false,"largest":[{},{}],"growing":[{{"name":"zebra-app","grown_bytes":3328599654,"seconds":240,"new":false,"estimate":false}}]}}}}"#,
+            at + 60,
+            app("zebra-app", 8 << 30),
+            app("other-app", 1 << 30)
+        ),
+        sample(at + 60, "Emergency", 200),
+        r#"{"sample":{"unix_"#.into(),
+    ]
+    .join("\n")
+}
+
+#[test]
+fn incidents_are_explained_in_local_time_without_a_daemon() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("nerocore/incidents");
+    let run = |args: &[&str], code: i32| {
+        let output = Command::new(env!("CARGO_BIN_EXE_nerocore"))
+            .env("XDG_RUNTIME_DIR", temp.path())
+            .env("XDG_CONFIG_HOME", temp.path())
+            .env("XDG_STATE_HOME", temp.path())
+            // Berlin, with rules that need no time zone files.
+            .env("TZ", "CET-1CEST,M3.5.0,M10.5.0/3")
+            .arg("incidents")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{args:?}");
+        String::from_utf8(if code == 0 {
+            output.stdout
+        } else {
+            output.stderr
+        })
+        .unwrap()
+    };
+    let text = run(&[], 0);
+    for want in ["Recording is off", "names of your largest", "Settings"] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+    let config = temp.path().join("nerocore/config.toml");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&config, "version=1\n[incidents]\nenabled=true").unwrap();
+    assert!(run(&[], 0).contains("Recording is on. No memory shortage"));
+
+    // 12:00 UTC on 15 January and on 15 July 2026.
+    let (winter, summer) = (1_768_478_400u64, 1_784_116_800u64);
+    for at in [winter, summer] {
+        std::fs::write(dir.join(format!("incident-{at}.jsonl")), record(at)).unwrap();
+    }
+    std::fs::write(dir.join("incident-5.jsonl"), "damaged").unwrap();
+    let text = run(&[], 0);
+    let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s}: {text}"));
+    let first = at("2026-07-15 14:00 UTC+02:00  The PC restarted");
+    assert!(first < at("2026-01-15 13:00 UTC+01:00  The PC restarted"));
+    at(
+        "Memory ran out at 14:01. zebra-app grew the most: 3.1 GiB in 4 minutes. The PC restarted before memory recovered.",
+    );
+    at("Memory ran out at 13:01.");
+    at("could not be read: 1");
+
+    let id = winter.to_string();
+    let text = run(&["show", &id], 0);
+    assert!(text.contains("2026-01-15 13:00 UTC+01:00 (2026-01-15 12:00 UTC)"));
+    assert!(text.contains("zebra-app") && text.contains("other-app"));
+    let hidden = run(&["show", &id, "--hide-names"], 0);
+    assert!(!hidden.contains("-app") && hidden.contains("App 1 grew the most"));
+
+    let json =
+        |args: &[&str]| -> serde_json::Value { serde_json::from_str(&run(args, 0)).unwrap() };
+    let all = json(&["--json"]);
+    assert_eq!(all["recording"], true);
+    assert_eq!(all["unreadable"], 1);
+    assert_eq!(all["incidents"][0]["id"], summer);
+    assert_eq!(all["incidents"][0]["ended"], "restarted");
+    assert!(all["incidents"][0]["chart"].is_null());
+    let one = json(&["show", &id, "--json", "--hide-names"]);
+    assert_eq!(one["growing"][0]["name"], "App 1");
+    assert_eq!(one["chart"].as_array().unwrap().len(), 2);
+    assert!(one["summary"].as_str().unwrap().contains("App 1"));
+    assert!(!one.to_string().contains("-app"));
+    assert!(run(&["show", "77"], 1).contains("there is no record 77"));
+    assert!(run(&["show", "5"], 1).contains("cannot be read"));
+    // Reading changes nothing.
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+}
+
 /// With its own XDG folders, a client must not even ask the user's real
 /// systemd manager, whose service would be another daemon.
 #[test]

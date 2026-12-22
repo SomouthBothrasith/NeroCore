@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 nerocore-engine.workspace = true
 directories = "6"
+serde_json.workspace = true
 tempfile = { version = "3", default-features = false }
 
 [lints]
@@ -15,7 +16,7 @@ workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["fs", "mm"] }
-# Only for process_mrelease, which rustix does not wrap.
+# For process_mrelease and the time zone, which rustix does not wrap.
 libc = "0.2"
 
 # The measurement example serves a private tray host.

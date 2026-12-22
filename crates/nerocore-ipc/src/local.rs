@@ -173,6 +173,14 @@ mod tests {
             );
             assert!(!server.wait_readable(Duration::ZERO).unwrap());
         }
+        assert!(!crate::daemon_runs(&dir));
+        // What a crash leaves behind.
+        drop(UnixListener::bind(dir.join("daemon.sock")).unwrap());
+        fs::set_permissions(dir.join("daemon.sock"), fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(running(&dir).unwrap() && !crate::daemon_runs(&dir));
+        // It accepts, but never answers.
+        let _server = Endpoint::bind(&dir).unwrap();
+        assert!(crate::daemon_runs(&dir));
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(Endpoint::bind(&dir).is_err());
     }

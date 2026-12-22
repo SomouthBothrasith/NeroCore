@@ -789,3 +789,48 @@ fn thinning_can_always_make_room() {
     assert!(thin(b"{\"start\":1}\n{\"sam", false).ends_with(b"{\"sam\n"));
     assert!(thin(b"", true).is_empty());
 }
+
+#[test]
+fn an_unfinished_record_is_told_once_and_a_finished_one_never() {
+    let run = |dir: &Path, boot, stop_first: bool| {
+        let mut rig = Rig::new(dir, true, host(A));
+        rig.sample(0, Level::High, None);
+        if stop_first {
+            rig.stop();
+        } else {
+            rig.killed();
+        }
+        let next = |boot| {
+            let mut rig = Rig::new(dir, true, host(boot));
+            rig.sample(0, Level::Normal, None);
+            rig.settle();
+            let told = rig.inbox.take_unfinished();
+            assert!(rig.inbox.take_unfinished().is_none());
+            rig.stop();
+            told
+        };
+        (next(boot), next(boot))
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = |n: &str| tmp.path().join(n);
+    let (first, second) = run(&dir("restart"), B, false);
+    let (_, text) = first.expect("the PC restarted");
+    assert!(text.contains("the PC restarted"), "{text}");
+    assert_eq!(second, None);
+    let (first, second) = run(&dir("lost"), A, false);
+    assert!(first.unwrap().1.contains("stopped unexpectedly"));
+    assert_eq!(second, None);
+    assert_eq!(run(&dir("stopped"), B, true), (None, None));
+
+    // The daemon was killed in the calm minute after the shortage.
+    let calm = dir("calm");
+    let mut rig = Rig::new(&calm, true, host(A));
+    rig.sample(0, Level::High, None);
+    rig.sample(6000, Level::Normal, None);
+    rig.killed();
+    let rig = Rig::new(&calm, true, host(B));
+    rig.settle();
+    assert_eq!(rig.inbox.take_unfinished(), None);
+    rig.stop();
+    assert_eq!(ends(&only(&calm)), [How::Recovered]);
+}

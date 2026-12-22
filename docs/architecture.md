@@ -50,7 +50,7 @@ The daemon manages up to 14 threads on Linux and 13 elsewhere, including the mai
 | `process-scan` | Scans processes, measures apps, looks for other out-of-memory killers, scores growth, sums budgets | One pending scan request. Up to 4096 rows and 512 apps per batch. |
 | `recovery` | Plans and authorizes recovery and dispatches approved actions | Woken immediately on a rise to Critical or Emergency, otherwise once a second. |
 | `freeze-guard` | Checks severe shortages independently on Linux | Off by default. When armed, a busy guard plan makes the sampler retry at the fastest interval (100 ms) without waiting for the lock. |
-| `desktop-warning` | Delivers desktop warnings | Two queued notices and one in flight. At most one is about kernel kills, so it cannot take the place of a pressure warning. A two-second D-Bus timeout. |
+| `desktop-warning` | Delivers desktop warnings | Three queued notices and one in flight. At most one is about kernel kills and one about an [earlier shortage](#explaining-records), so they cannot take the place of a pressure warning. A two-second D-Bus timeout. |
 | `history` | Writes the history and audit journals | 64-record queue. Overflow is counted and dropped. |
 | `incidents` | Writes, expires and completes the [incident records](#incident-records) | 64-message queue. Overflow is counted and dropped. Idle while recording is off, except for an hourly check for expired records. |
 | `local-ipc` | Accepts client connections | Up to 6 concurrent client threads, including up to 4 subscriptions. |
@@ -203,7 +203,39 @@ For `restarted`, `daemon_lost` and `unknown`, the time in `end` is when the daem
 | A file has no readable line | It is deleted at the next start. |
 | The system clock is wrong | Records from the future are the first to be deleted when a limit is reached. |
 
-**Turning it off and deleting.** The setting applies at once. Turning it off ends the current record and deletes `state.json`. Existing records stay until they expire. `nerocore incidents delete` removes all records without needing the daemon. A record that is being written ends there, and the next shortage starts a new one. `uninstall.sh --purge` removes the whole folder.
+**Turning it off and deleting.** The setting applies at once. Turning it off ends the current record and deletes `state.json`. Existing records stay until they expire. `nerocore incidents delete` removes all records and `dismissed.json` without needing the daemon. A record that is being written ends there, and the next shortage starts a new one. `uninstall.sh --purge` removes the whole folder.
+
+### Explaining records
+
+`nerocore incidents` and **What happened?** on the History page turn a record into a few sentences. The rules are a pure function in [`incident_report.rs`](../crates/nerocore-engine/src/incident_report.rs) of the engine, so both say the same.
+
+**Reading.** The clients read the files themselves. There is no request for it, for three reasons: after a freeze it must work before the daemon runs again, reading cannot disturb the sampler, and app names do not pass through the daemon. Files are only appended to or replaced as a whole, and damaged lines are skipped, so a record can be read while it is written. A client reads the 20 newest records and at most 512 KiB of each. The dashboard uses a thread of its own, lists the folder every 15 seconds and reads only new or changed files.
+
+**What the sentences mean.**
+
+| Text | Condition |
+| --- | --- |
+| Memory ran out | The level reached Emergency, or the kernel said that the whole computer was out of memory |
+| Memory almost ran out | Critical, with at most 10% of RAM available at the lowest point |
+| Memory ran low | Anything else |
+| An app "grew the most" | It grew by at least 2% of RAM (and 128 MiB), and by at least as much as the others in the list together. A second app with at least half of its growth is named, too. |
+| Several apps grew, none stands out | Their growth adds up to that much |
+| No app was seen to grow much | Less than that. The largest app is named. |
+| Files in RAM and shared memory grew | They grew by that much, and by more than any app. If one app grew the most and they grew by at least half as much, they are named as a part of it, because files in RAM count for the app that wrote them. |
+| Files in RAM and shared memory used | No app grew much or it is not known, and they used at least a quarter of RAM |
+
+The figures are those of the last process scan until the lowest available RAM, and of a scan up to 20 seconds after it. Growth is the larger of two values: the growth over five minutes in the record, and the difference to the lowest earlier size in the record, which shows a slow rise. If the scan is more than a minute away from the lowest point, or figures are missing, partial or estimated, the notes say so. The text names what grew and what was ended. It never says that an app caused the shortage.
+
+**A record without an end.** Clients judge it like the daemon does at its next start, but write nothing. If the daemon runs and the boot ID is the same, the record is still being made.
+
+**Times.** Files have Unix seconds. Clients ask the operating system for the UTC offset at each time, so summer time is right for old records: `localtime_r` on Linux and macOS, `SystemTimeToTzSpecificLocalTimeEx` on Windows. No time zone library is needed. A report states its offset and also gives the start in UTC.
+
+**Telling the user once.** An unfinished record is one that ends with `restarted`, `daemon_lost` or `unknown`.
+
+- *Notification.* The daemon sends it when it writes the verdict, which happens once for each record. It has the time but no app names, because others can see notifications on a locked screen. After a login, the notification service can start later than the daemon. Up to 6 tries are made, 15 seconds apart, until one succeeds. If the service does not answer within 2 seconds, the notification may still appear, so it is not sent again. Nothing is sent while desktop warnings are off.
+- *Dashboard card.* It shows the newest unfinished record until the user chooses **Dismiss** or **See what happened**. The start times of the unfinished records are then saved in `dismissed.json` in the same folder, and only a new record brings the card back.
+
+**Copy report.** The text has times, sizes, levels, the daemon's version and, unless hidden, app names. With **Hide app names**, which is on at first, each name is replaced with a number that is the same everywhere in the report.
 
 ## Storage and privacy
 
