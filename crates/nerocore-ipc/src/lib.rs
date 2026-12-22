@@ -6,7 +6,8 @@ pub mod local;
 pub mod local;
 
 use nerocore_engine::{
-    metrics::Unavailable,
+    breakdown,
+    metrics::{Metric, Unavailable},
     snapshot::{ProcessSnapshot, SystemSnapshot},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -15,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-pub const VERSION: u16 = 7;
+pub const VERSION: u16 = 8;
 pub const MAX_REQUEST: usize = 65536;
 pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 
@@ -86,6 +87,8 @@ pub enum Request {
     Processes,
     Subscribe,
     History,
+    /// Where all RAM is. Measured on demand in the client's thread.
+    Memory,
     Stop,
 }
 
@@ -171,6 +174,8 @@ pub enum Response {
     Processes(ProcessList),
     Stopping,
     History(HistoryPage),
+    /// `Missing(Unsupported)` where the system cannot provide it.
+    Memory(Metric<Box<breakdown::Report>>),
     Error(String),
 }
 
@@ -328,11 +333,11 @@ mod tests {
         assert_eq!(read_request(&data[..]).unwrap(), Request::Status);
         assert!(read_request(&data[..data.len() - 1]).is_err());
         for payload in [
-            r#"{"version":6,"message":"status"}"#,
-            r#"{"version":7,"message":"stop","extra":0}"#,
-            r#"{"version":7,"message":"other"}"#,
-            r#"{"version":7,"message":{"control":{"budget":{"target":{"identity":{"pid":3,"start_ticks":4,"other":true},"executable":"/app"}}}}}"#,
-            r#"{"version":7,"message":{"control":{"pause":{"paused":false,"confirmed":false,"confirmed":true}}}}"#,
+            r#"{"version":7,"message":"status"}"#,
+            r#"{"version":8,"message":"stop","extra":0}"#,
+            r#"{"version":8,"message":"other"}"#,
+            r#"{"version":8,"message":{"control":{"budget":{"target":{"identity":{"pid":3,"start_ticks":4,"other":true},"executable":"/app"}}}}}"#,
+            r#"{"version":8,"message":{"control":{"pause":{"paused":false,"confirmed":false,"confirmed":true}}}}"#,
             "{",
         ] {
             let mut data = (payload.len() as u32).to_be_bytes().to_vec();

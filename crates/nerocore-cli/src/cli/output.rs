@@ -1,4 +1,7 @@
-use nerocore_engine::metrics::Metric;
+use nerocore_engine::{
+    breakdown::{Kind, Report},
+    metrics::Metric,
+};
 use nerocore_ipc::{Event, GuardStatus, ProcessList, Status};
 use std::{
     cmp::Reverse,
@@ -411,4 +414,141 @@ pub fn history(page: nerocore_ipc::HistoryPage, as_json: bool) -> io::Result<()>
         writeln!(out)?;
     }
     Ok(())
+}
+
+/// Every group with its size, share and explanation.
+pub fn memory(r: &Report, out: &mut impl Write) -> io::Result<()> {
+    let b = &r.memory;
+    writeln!(out, "Total RAM  {}", bytes(Metric::Value(b.total_bytes)))?;
+    for g in &b.groups {
+        let share = match g.bytes {
+            Metric::Value(n) => format!("{:.1}%", b.percent(n)),
+            Metric::Missing(_) => "—".into(),
+        };
+        writeln!(
+            out,
+            "\n{:<32}{:>14}{:>8}\n  {}",
+            g.kind.label(),
+            bytes(g.bytes),
+            share,
+            g.kind.explanation()
+        )?;
+        match g.kind {
+            Kind::SharedMemory => ram_folders(r, out)?,
+            Kind::Other => {
+                for (n, what) in [
+                    (b.graphics_bytes, "is reported by graphics drivers"),
+                    (b.huge_pages_bytes, "is set aside as huge pages"),
+                ] {
+                    if matches!(n, Metric::Value(1..)) {
+                        writeln!(out, "  {} of it {what}.", bytes(n))?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !b.missing.is_empty() {
+        let names: Vec<_> = b.missing.iter().map(|m| m.name.as_str()).collect();
+        writeln!(
+            out,
+            "\nThis system does not report {}. That memory is counted as Other.",
+            names.join(", ")
+        )?;
+    }
+    if b.excess_bytes > 0 {
+        writeln!(
+            out,
+            "\nMemory moved while it was being measured. {} counted twice was taken off again.",
+            bytes(Metric::Value(b.excess_bytes))
+        )?;
+    }
+    Ok(())
+}
+
+/// Name the largest folder when files in RAM use more than 10% of it.
+fn ram_folders(r: &Report, out: &mut impl Write) -> io::Result<()> {
+    let Metric::Value(shared) = r.memory.get(Kind::SharedMemory) else {
+        return Ok(());
+    };
+    if r.memory.percent(shared) <= 10.0 {
+        return Ok(());
+    }
+    match &r.folders {
+        Metric::Value(f) => {
+            match f.largest.first() {
+                Some(top) => writeln!(
+                    out,
+                    "  The largest folder in RAM is {} with {} of files. Some may be in swap.",
+                    top.path.escape_debug(),
+                    bytes(Metric::Value(top.bytes))
+                )?,
+                None => writeln!(out, "  No folder in RAM with files was found.")?,
+            }
+            if f.unchecked > 0 {
+                writeln!(out, "  Folders that could not be checked: {}.", f.unchecked)?;
+            }
+            Ok(())
+        }
+        Metric::Missing(reason) => {
+            writeln!(out, "  The folders in RAM could not be read ({reason:?}).")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nerocore_engine::{
+        breakdown::{Figures, RamFolder, RamFolders, breakdown},
+        metrics::Unavailable,
+    };
+
+    fn shown(shmem_mib: u64, folders: Metric<RamFolders>) -> String {
+        let v = |mib: u64| Metric::Value(mib << 20);
+        let memory = breakdown(&Figures {
+            mem_total: 1000 << 20,
+            anon_pages: v(250),
+            cached: v(shmem_mib + 100),
+            buffers: v(0),
+            shmem: v(shmem_mib),
+            hugetlb: v(64),
+            graphics: Metric::Missing(Unavailable::Unsupported),
+            ..Default::default()
+        });
+        let mut out = Vec::new();
+        super::memory(&Report { memory, folders }, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn memory_names_the_largest_folder_only_above_ten_percent() {
+        let folders = Metric::Value(RamFolders {
+            largest: vec![RamFolder {
+                path: "/tmp\u{1b}".into(),
+                bytes: 90 << 20,
+            }],
+            omitted: 0,
+            unchecked: 2,
+        });
+        let text = shown(100, folders.clone());
+        assert!(!text.contains("/tmp"), "{text}");
+        let text = shown(101, folders);
+        assert!(
+            text.contains("/tmp\\u{1b} with 90.0 MiB of files"),
+            "{text}"
+        );
+        assert!(text.contains("could not be checked: 2."), "{text}");
+        assert!(text.contains("250.0 MiB   25.0%"), "{text}");
+        assert!(text.contains("64.0 MiB of it is set aside as huge pages."));
+        assert!(!text.contains("graphics drivers."), "{text}");
+        // A group without figures shows the reason, not zero.
+        assert!(text.contains("— (NotCollected)"), "{text}");
+        assert!(text.contains("does not report SReclaimable"), "{text}");
+        let text = shown(500, Metric::Missing(Unavailable::PermissionDenied));
+        assert!(
+            text.contains("could not be read (PermissionDenied)"),
+            "{text}"
+        );
+    }
 }

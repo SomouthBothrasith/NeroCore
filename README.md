@@ -65,6 +65,7 @@ cargo build --workspace --release --locked
 ./target/release/nerocore daemon start
 ./target/release/nerocore status
 ./target/release/nerocore pressure
+./target/release/nerocore memory
 ./target/release/nerocore history
 ./target/release/nerocore top --limit 10
 ./target/release/nerocore doctor
@@ -81,6 +82,7 @@ To build the release archive, run `packaging/linux/build.sh`. It writes `dist/ne
 | --- | --- |
 | `status`, `monitor` | Read one snapshot or stream system updates. Up to four streams can run at once, including the tray. After a daemon restart, run monitor again. |
 | `pressure` | Show the level, confidence, explanation, suggested response, forecasts, fastest growers and largest residents. |
+| `memory` | Explain where all RAM is, in groups that add up to the total: apps, file cache, files in RAM, kernel, compressed swap, free and other. Linux only. See the [definitions](docs/architecture.md#memory-breakdown). |
 | `history` | Read the latest 256 retained observations and events. Timestamps are Unix seconds. |
 | `processes`, `top --limit 10` | Show the latest scan or rank by resident memory. CPU and RSS growth need two scans of the same identity. Growth scores flag candidates for investigation. |
 | `daemon start`, `daemon stop`, `daemon restart` | Manage the current user's daemon. |

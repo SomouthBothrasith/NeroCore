@@ -1,6 +1,7 @@
 //! Platform-independent memory monitoring data and analysis.
 #![forbid(unsafe_code)]
 
+pub mod breakdown;
 pub mod budget;
 pub mod config;
 pub mod growth;

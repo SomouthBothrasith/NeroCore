@@ -75,13 +75,42 @@ Each connection carries one request. A subscription streams status until disconn
 | --- | --- |
 | Transport | Unix socket `daemon.sock` in a private runtime directory on Linux and macOS. Named pipes restricted to the account and logon session on Windows. No network socket. |
 | Access | Runtime directory 0700, socket 0600 and peer credential check. Only the same user may connect. |
-| Framing | 4-byte big-endian length, then UTF-8 JSON `{"version": 7, "message": …}` |
+| Framing | 4-byte big-endian length, then UTF-8 JSON `{"version": 8, "message": …}` |
 | Limits | Requests 64 KiB, responses 8 MiB, 2-second socket timeouts, up to 65 seconds for subscription reads. |
 | Validation | Unknown versions, unknown fields, duplicate fields, malformed and truncated frames are rejected. |
 
-Requests are `status`, `processes`, `subscribe`, `history`, `stop` and `control`. Control operations are `settings`, `list`, `add`, `protect`, `pause`, `preview`, `recover`, `budget`, `audit`, `update` and `run`. Operations that loosen safety (unprotect, resume, action approvals, live recovery and loosening settings) carry `confirmed: true` only after the client has asked the user. The daemon checks every request against its own state. A client cannot bypass disable, pause, dry-run or protection. Recovery requests pin PID, creation time and executable, and the daemon rejects them if any of these changed.
+Requests are `status`, `processes`, `subscribe`, `history`, `memory`, `stop` and `control`. Control operations are `settings`, `list`, `add`, `protect`, `pause`, `preview`, `recover`, `budget`, `audit`, `update` and `run`. Operations that loosen safety (unprotect, resume, action approvals, live recovery and loosening settings) carry `confirmed: true` only after the client has asked the user. The daemon checks every request against its own state. A client cannot bypass disable, pause, dry-run or protection. Recovery requests pin PID, creation time and executable, and the daemon rejects them if any of these changed.
 
 The protocol version changes whenever a message changes. Upgrade the CLI, daemon and desktop together. See [the protocol source](../crates/nerocore-ipc/src/lib.rs) for message fields.
+
+## Memory breakdown
+
+`memory` explains where all RAM is, including memory that no process shows. The daemon measures it in the client's thread when asked, never in the sampler. `nerocore memory` prints it. The arithmetic is in [`breakdown.rs`](../crates/nerocore-engine/src/breakdown.rs), the reading in [`linux/breakdown.rs`](../crates/nerocore-platform/src/linux/breakdown.rs). Windows and macOS answer that it is not available.
+
+Every byte is in exactly one group and the groups add up to `MemTotal`. Names in the table are fields of `/proc/meminfo` unless noted.
+
+| Group | Definition | Notes |
+| --- | --- | --- |
+| Apps | `AnonPages` | Includes transparent huge pages. |
+| File cache, can be freed | `Buffers + Cached - Shmem` | `Cached` includes `Shmem` but not `Buffers` or `SwapCached`. A small part, such as locked files, cannot be freed at once. |
+| Files in RAM and shared memory | `Shmem` | tmpfs files, shared memory between programs and the buffers of some graphics drivers. |
+| Kernel, can be freed | `SReclaimable` | |
+| Kernel | `SUnreclaim + KernelStack + PageTables + SecPageTables + Percpu` | `SecPageTables` (virtual machines and IOMMU) is not part of `PageTables`. A few MiB of `Percpu` can come from boot memory outside `MemTotal`. |
+| Compressed swap | `Zswap` + the third value of each `/sys/block/zram*/mm_stat` | The zram pool is in no `meminfo` field. It includes zram devices that are not used for swap. |
+| Free | `MemFree` + pages on per-CPU free lists in `/proc/zoneinfo` | `MemFree` leaves these lists out. They can hold hundreds of MiB for some seconds after memory is freed. |
+| Other | `MemTotal` minus all groups above | Memory that drivers and other kernel code take without a field of their own. Graphics drivers often use the most. |
+
+These figures are left in Other on purpose:
+
+- `Hugetlb`, the pool of reserved huge pages. It is in no other field. Only programs that ask for huge pages can use it, so it is neither free nor normal app memory. `huge_pages_bytes` reports it separately.
+- `GPUActive` and `GPUReclaim`, on kernels that have them. `graphics_bytes` reports them separately. Zero does not mean that no driver uses memory, because many drivers do not report it.
+- `VmallocUsed`. On most kernels it includes `KernelStack`, so adding it would count stacks twice.
+- `SwapCached`. Part of it is also in `AnonPages`.
+- `KReclaimable` beyond `SReclaimable`.
+
+`meminfo` is not read at one instant, and the other files are read just after it. Memory that moves in between can be counted twice. If the groups exceed `MemTotal`, the excess is taken off Free first, then file cache, reclaimable kernel memory, compressed swap, shared memory, apps and kernel. `excess_bytes` reports it, and Other is zero, never negative. A figure the kernel does not report is listed in `missing` with a reason, and its memory is part of Other. A group with no figures at all has a reason instead of a size. Without `Shmem`, the file cache has no size either.
+
+The answer also lists up to 16 of the largest tmpfs mounts from `/proc/self/mountinfo`. A mount is queried only if its path crosses local file systems and nothing covers it, because a dead network mount can hang the caller. A file system mounted in several places is listed once and empty ones are left out. Mounts that are covered, unsafe to query, without a size limit or inaccessible are counted in `unchecked`. Mounts inside containers and other private mount namespaces are not visible at all. Files in a tmpfs can be partly in swap, so mounts can add up to more than the group. Mount paths can contain user names. They go only to the client that asked and never to history or logs.
 
 The dashboard and the tray agent each hold a lock file and a private socket (`dashboard.sock`, `agent.sock`) in the same runtime directory. These accept one short text command per connection from the same user, such as `focus`, `page:3` or `quit`.
 

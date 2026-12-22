@@ -1,5 +1,5 @@
 use crate::monitor::Shared;
-use nerocore_engine::config::Monitor;
+use nerocore_engine::{config::Monitor, metrics::Metric};
 use nerocore_ipc::local::Stream;
 use nerocore_ipc::{
     ProcessList, Request, Response, Status, local::Endpoint, read_request, send_response,
@@ -132,6 +132,13 @@ impl Service {
             }
             Request::History => {
                 send_response(stream, &Response::History(self.shared.journal.get()?))
+            }
+            Request::Memory => {
+                let report = match nerocore_platform::native::memory_report() {
+                    Ok(report) => Metric::Value(Box::new(report)),
+                    Err(reason) => Metric::Missing(reason),
+                };
+                send_response(stream, &Response::Memory(report))
             }
             Request::Status => send_response(stream, &Response::Status(Box::new(self.status()?))),
             Request::Processes => {

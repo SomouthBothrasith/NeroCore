@@ -288,7 +288,7 @@ impl Guard {
 }
 
 /// Pages on the per-CPU free lists in `/proc/zoneinfo`.
-fn listed_pages(zoneinfo: &str) -> u64 {
+pub(super) fn listed_pages(zoneinfo: &str) -> u64 {
     zoneinfo
         .lines()
         .filter_map(|l| l.trim_start().strip_prefix("count:")?.trim().parse().ok())

@@ -25,6 +25,15 @@ impl<T> Default for Metric<T> {
     }
 }
 
+impl<T> Metric<T> {
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Metric<U> {
+        match self {
+            Self::Value(v) => Metric::Value(f(v)),
+            Self::Missing(reason) => Metric::Missing(reason),
+        }
+    }
+}
+
 /// Collection time belongs to the whole observation. Never retimestamp cached values.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sample<T> {

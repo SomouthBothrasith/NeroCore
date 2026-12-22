@@ -3,6 +3,7 @@ mod lifecycle;
 mod output;
 
 use clap::{Parser, Subcommand};
+use nerocore_engine::metrics::{Metric, Unavailable};
 use nerocore_ipc::{
     Request, Response, Status,
     local::{connect, query},
@@ -40,6 +41,8 @@ enum Command {
     Pressure,
     /// Show recent observations, warnings and growth events.
     History,
+    /// Explain where all RAM is, including memory that no process shows.
+    Memory,
     /// Stream snapshots until interrupted or disconnected.
     Monitor,
     /// List the latest process scan.
@@ -105,6 +108,22 @@ fn run(args: Args) -> io::Result<()> {
                 return Err(io::Error::other("invalid history response"));
             };
             output::history(page, json)
+        }
+        Command::Memory => {
+            let Response::Memory(report) = query(dir, Request::Memory).map_err(live_error)? else {
+                return Err(io::Error::other("invalid memory response"));
+            };
+            match report {
+                Metric::Value(report) if json => output::json(&report),
+                Metric::Value(report) => output::memory(&report, &mut io::stdout().lock()),
+                Metric::Missing(Unavailable::Unsupported) => Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "the memory breakdown is not available on this system",
+                )),
+                Metric::Missing(reason) => Err(io::Error::other(format!(
+                    "memory figures could not be read ({reason:?})"
+                ))),
+            }
         }
         Command::Pressure => output::pressure(status(dir).map_err(live_error)?.as_ref(), json),
         Command::Status => output::status(status(dir).map_err(live_error)?.as_ref(), json),

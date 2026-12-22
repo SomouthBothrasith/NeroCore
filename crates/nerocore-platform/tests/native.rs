@@ -108,3 +108,35 @@ fn inspection_rejects_a_process_after_it_exits() {
     };
     assert!(control.inspect(identity.unwrap()).is_err());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn memory_groups_add_up_to_all_ram() {
+    use nerocore_engine::breakdown::{Kind, MAX_FOLDERS};
+    let report = nerocore_platform::native::memory_report().unwrap();
+    let m = &report.memory;
+    let text = std::fs::read_to_string("/proc/meminfo").unwrap();
+    let total = text.split_ascii_whitespace().nth(1).unwrap();
+    assert_eq!(m.total_bytes, total.parse::<u64>().unwrap() * 1024);
+    let sizes = m.groups.map(|g| match g.bytes {
+        Metric::Value(n) => n,
+        Metric::Missing(reason) => panic!("{:?} is missing: {reason:?}", g.kind),
+    });
+    assert_eq!(sizes.iter().sum::<u64>(), m.total_bytes);
+    assert!(matches!(m.get(Kind::Apps), Metric::Value(1..)));
+    let Metric::Value(folders) = report.folders else {
+        panic!("mounts unreadable")
+    };
+    assert!(folders.largest.len() <= MAX_FOLDERS);
+    assert!(folders.largest.is_sorted_by(|a, b| a.bytes >= b.bytes));
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn memory_groups_are_not_available_here() {
+    use nerocore_engine::metrics::Unavailable;
+    assert_eq!(
+        nerocore_platform::native::memory_report(),
+        Err(Unavailable::Unsupported)
+    );
+}

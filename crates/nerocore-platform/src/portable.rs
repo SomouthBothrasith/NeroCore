@@ -17,6 +17,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+/// Only Linux reports the figures this needs.
+pub fn memory_report() -> Result<nerocore_engine::breakdown::Report, Unavailable> {
+    Err(Unavailable::Unsupported)
+}
+
 #[derive(Default)]
 pub struct System {
     previous: Option<(Duration, u64)>,

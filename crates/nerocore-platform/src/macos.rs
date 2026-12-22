@@ -1,6 +1,6 @@
 //! Darwin memory accounting and process lifetimes. Native pressure events
 //! are independent of the free + inactive estimate used for graphing.
-pub use crate::portable::{Control, Processes, System};
+pub use crate::portable::{Control, Processes, System, memory_report};
 use dispatch2::{DispatchObject, DispatchRetained, DispatchSource};
 use nerocore_engine::{
     budget::Report,

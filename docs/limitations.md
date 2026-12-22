@@ -15,6 +15,7 @@ NeroCore reduces the risk of a memory-exhaustion freeze. It cannot guarantee tha
 - Forecasts assume a steady trend. Sudden allocations can outrun a 250 ms sampling interval, so NeroCore may only see the result.
 - Growth scores flag candidates, not leaks. Resident memory double-counts shared pages. Private memory is measured on a rotating subset of processes. Scans cover at most 4096 processes.
 - Process scans cost about 100 µs of CPU per process. With 2,400 processes, 1-second scans use a quarter of one core, while the default 15-second interval uses about 2%.
+- The memory breakdown cannot say which driver or program holds the memory in Other. Many graphics drivers report nothing to Linux. Files in RAM inside containers or other private mounts count in the totals, but their folders are not listed.
 - A sampling gap longer than twice the normal interval, such as sleep or a stalled sampler, discards rates and starts a new warning grace period. Very slow systems can therefore delay recovery. They cannot authorize it early.
 
 ## Warnings and recovery

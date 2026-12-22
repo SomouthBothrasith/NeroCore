@@ -1,7 +1,7 @@
 //! Windows desktop counters. Commit, process private commit, pagefile
 //! occupancy and resident working set are intentionally distinct.
 pub mod pipe;
-pub use crate::portable::{Control, Processes, System};
+pub use crate::portable::{Control, Processes, System, memory_report};
 use nerocore_engine::{
     budget::{Mode, Report},
     metrics::{Metric, Sample, Unavailable},

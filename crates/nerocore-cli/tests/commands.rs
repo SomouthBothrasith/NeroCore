@@ -25,6 +25,7 @@ fn config_and_failure_codes_without_any_daemon() {
     for (args, code) in [
         (&["top", "--limit", "0"][..], 2),
         (&["status"], 3),
+        (&["memory"], 3),
         (&["daemon", "stop"], 4),
     ] {
         assert!(run(args, code)["error"].is_string());
@@ -63,6 +64,7 @@ fn isolated_start_never_calls_systemctl() {
     };
     let started = run(&["daemon", "start"]);
     let doctor = run(&["doctor"]);
+    let memory = run(&["memory"]);
     let stopped = run(&["daemon", "stop", "--yes"]);
     assert!(!log.exists(), "{}", fs::read_to_string(&log).unwrap());
     // The daemon is a sibling only when the whole workspace was built.
@@ -75,5 +77,14 @@ fn isolated_start_never_calls_systemctl() {
         assert_eq!(doctor["service"], false);
         let reason = doctor["direct_start_reason"].as_str().unwrap();
         assert!(reason.contains("XDG_RUNTIME_DIR"), "{reason}");
+        let memory: serde_json::Value = serde_json::from_slice(&memory.stdout).unwrap();
+        let memory = &memory["memory"];
+        let sizes = memory["groups"].as_array().unwrap().iter();
+        assert_eq!(
+            sizes
+                .map(|g| g["bytes"]["Value"].as_u64().unwrap())
+                .sum::<u64>(),
+            memory["total_bytes"].as_u64().unwrap()
+        );
     }
 }

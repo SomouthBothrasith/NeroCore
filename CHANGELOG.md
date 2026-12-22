@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Stop the running daemon before updating. Settings and history are kept.
+
+- Added `nerocore memory`, which explains where all RAM is, including memory that no process shows, such as files in RAM, compressed swap and graphics drivers. Linux only. See the [definitions](docs/architecture.md#memory-breakdown).
+
 ## 0.1.1 — 2026-12-22
 
 Reliability fixes. Stop the running daemon before updating. Settings and history are kept.
