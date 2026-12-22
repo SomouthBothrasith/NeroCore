@@ -2,7 +2,7 @@
 
 NeroCore watches memory pressure on Linux and warns before the system becomes unresponsive. A per-user daemon explains current pressure, estimates approaching exhaustion and identifies growing processes. A terminal client, a desktop dashboard and a tray icon all control the same daemon. Optional recovery and memory budgets act only on applications you explicitly approve. Automation starts disabled with dry-run enabled, and termination needs separate opt-in.
 
-Version 0.1.1 is a Linux x86_64 release candidate. Windows and macOS integrations are experimental and have passed cross-target checks only. See the [capability matrix and outstanding native checks](docs/platforms.md) and the [known limitations](docs/limitations.md). NeroCore cannot guarantee that a system will never freeze.
+Version 0.2.0 is a Linux x86_64 release candidate. Windows and macOS integrations are experimental and have passed cross-target checks only. See the [capability matrix and outstanding native checks](docs/platforms.md) and the [known limitations](docs/limitations.md). NeroCore cannot guarantee that a system will never freeze.
 
 ## Install on Linux
 
@@ -14,9 +14,9 @@ The release archive contains the four programs, a desktop entry, a systemd user 
 - PSI (`/proc/pressure/memory`) for stall evidence. Without it, pressure confidence relies on RAM, swap and fault counters.
 
 ```sh
-sha256sum -c nerocore-0.1.1-x86_64-unknown-linux-gnu.tar.gz.sha256
-tar -xzf nerocore-0.1.1-x86_64-unknown-linux-gnu.tar.gz
-cd nerocore-0.1.1-x86_64-unknown-linux-gnu
+sha256sum -c nerocore-0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+tar -xzf nerocore-0.2.0-x86_64-unknown-linux-gnu.tar.gz
+cd nerocore-0.2.0-x86_64-unknown-linux-gnu
 ./install.sh                     # or: PREFIX=/opt/nerocore ./install.sh
 ```
 

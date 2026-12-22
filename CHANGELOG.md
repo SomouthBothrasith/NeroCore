@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-22
 
+See where all your memory is and what each app really uses.
 Stop the running daemon before updating. Settings and history are kept.
 
 - Added `nerocore memory`, which explains where all RAM is, including memory that no process shows, such as files in RAM, compressed swap and graphics drivers. Linux only. See the [definitions](docs/architecture.md#memory-breakdown).
