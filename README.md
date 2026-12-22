@@ -6,7 +6,7 @@ Version 0.2.0 is a Linux x86_64 release candidate. Windows and macOS integration
 
 ## Install on Linux
 
-There are three ways to install NeroCore. Choose one, because [two copies conflict](#use-only-one-copy). All of them contain the same four programs, a desktop entry, a systemd user service and the documentation. Requirements:
+There are four ways to install NeroCore. Choose one, because [two copies conflict](#use-only-one-copy). All of them contain the same four programs, a desktop entry, a systemd user service and the documentation. Requirements:
 
 - x86_64 Linux with glibc 2.35 or newer, such as Ubuntu 22.04. NeroCore was tested on the [systems listed here](docs/platforms.md#tested-linux-systems). Older distributions must build from source.
 - The D-Bus library `libdbus-1.so.3`, which desktop distributions include. The daemon does not start without it.
@@ -24,6 +24,15 @@ sudo apt install ./nerocore_0.2.0-1_amd64.deb
 
 ```sh
 sudo dnf install ./nerocore-0.2.0-1.x86_64.rpm
+```
+
+### Arch Linux
+
+The [AUR](https://wiki.archlinux.org/title/Arch_User_Repository) has `nerocore-bin` with the released programs, and `nerocore`, which compiles them on your computer. Install one of them. To update, run `git pull` in that folder first.
+
+```sh
+git clone https://aur.archlinux.org/nerocore-bin.git
+cd nerocore-bin && makepkg -si
 ```
 
 The package manager also installs the libraries that NeroCore needs. Installing starts and enables nothing and writes no configuration. The dashboard's libraries are recommended packages, so do not turn those off if you want to use it. Each user [starts monitoring](#first-run) for themselves. The manual pages are `man nerocore`, `man nerocore-daemon`, `man nerocore-gui` and `man nerocore-agent`.
@@ -107,12 +116,13 @@ Older versions skip events in the history that they do not know and keep them in
 
 ## Remove
 
-A package cannot stop the programs of each user or change home folders. Stop NeroCore first, then remove the package with one of the last two commands:
+A package cannot stop the programs of each user or change home folders. Stop NeroCore first, then remove the package with one of the last three commands:
 
 ```sh
 nerocore-gui --quit; nerocore daemon stop
 sudo apt remove nerocore         # Ubuntu and Debian
 sudo dnf remove nerocore         # Fedora
+sudo pacman -R nerocore-bin      # Arch Linux, or nerocore
 ```
 
 If monitoring still runs after that, stop it with `systemctl --user stop nerocore.service`. The settings, history, incident records and logs of every user are kept, also with `apt purge`. To delete yours and the login entry:
