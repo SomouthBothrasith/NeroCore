@@ -2,7 +2,8 @@
 //! synthetic daemon data fed through the same message channel as the worker.
 use super::*;
 use nerocore_engine::{
-    metrics::Sample,
+    apps::{App as AppTotal, AppList},
+    metrics::{Sample, Unavailable},
     pressure::{Assessment, Confidence},
     snapshot::SystemMetrics,
 };
@@ -51,8 +52,21 @@ pub fn status(pid: u32, sequence: u64) -> Status {
     }
 }
 
+/// Fifty programs. Linux measures the first ten as apps of their own.
 fn scan(n: usize) -> ProcessList {
-    let rows = (0..n)
+    let mut apps = AppList {
+        apps: (0..10)
+            .map(|i| AppTotal {
+                unit: Some(format!("app-launcher-{i}.scope")),
+                app_bytes: Metric::Value((2000 + i) << 20),
+                cache_bytes: Metric::Value(700 << 20),
+                swap_bytes: Metric::Value(30 << 20),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let mut rows = (0..n)
         .map(|i| {
             let mut r = processes::tests::row(
                 i as u32 + 100,
@@ -61,22 +75,29 @@ fn scan(n: usize) -> ProcessList {
                 (i % 7 != 0).then_some(i as u64 % 900 + 1),
             );
             r.data.growth_bytes_per_second = Metric::Value(i as i64 * 100 - 5000);
+            r.data.swap_bytes = Metric::Value((i as u64 % 40) << 20);
+            r.data.app = match i % 50 {
+                app @ 0..10 => Metric::Value(app as u32),
+                _ => Metric::Missing(Unavailable::Unsupported),
+            };
             r
         })
         .collect::<Vec<_>>();
-    let id = rows[0].data.identity().unwrap();
+    apps.finish(&mut rows);
+    let growing = rows.first().map(|r| r.data.identity().unwrap());
+    let finding = |identity| nerocore_engine::growth::GrowthFinding {
+        identity,
+        score: 80,
+        from_bytes: 1 << 20,
+        to_bytes: 900 << 20,
+        elapsed_ms: 600_000,
+        explanation: "Grew steadily for 10 minutes".into(),
+    };
     ProcessList {
         budgets: vec![],
-        findings: vec![nerocore_engine::growth::GrowthFinding {
-            identity: id,
-            score: 80,
-            from_bytes: 1 << 20,
-            to_bytes: 900 << 20,
-            elapsed_ms: 600_000,
-            explanation: "Grew steadily for 10 minutes".into(),
-        }],
+        findings: growing.map(finding).into_iter().collect(),
         rows,
-        apps: Default::default(),
+        apps,
         age: Some(Duration::from_secs(1)),
         truncated: false,
         error: None,
@@ -170,7 +191,8 @@ fn every_page_renders_in_both_themes_sizes_and_data_states() {
                         pid: 100,
                         start_ticks: 1000,
                     });
-                    for _ in 0..2 {
+                    for group in [false, true] {
+                        app.procs.group = group;
                         let output = frame(&ctx, &mut app, size, vec![]);
                         check_glyphs(&ctx, &painted(&output));
                     }
@@ -546,6 +568,306 @@ fn dashboard_shows_the_snapshot_values() {
     frame(&ctx, &mut app, [1280., 900.], vec![]);
     let text = painted(&frame(&ctx, &mut app, [1280., 900.], vec![]));
     assert!(text.contains("Last observed, not current") && text.contains("Start monitoring"));
+}
+
+/// Where the first text that contains `label` was painted.
+fn place(out: &egui::FullOutput, label: &str) -> egui::Rect {
+    out.shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::epaint::Shape::Text(t) if t.galley.job.text.contains(label) => {
+                Some(t.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing {label:?} in:\n{}", painted(out)))
+}
+
+#[test]
+fn dashboard_lists_the_largest_apps() {
+    let (mut app, tx, _jobs) = harness();
+    let ctx = egui::Context::default();
+    style(&ctx);
+    ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.);
+    let size = [1120., 1600.];
+    let mut show = |list: Option<ProcessList>, events| {
+        if let Some(list) = list {
+            tx.send(Message::Scan(list)).unwrap();
+        }
+        frame(&ctx, &mut app, size, events);
+        frame(&ctx, &mut app, size, vec![]);
+        frame(&ctx, &mut app, size, vec![])
+    };
+    tx.send(Message::Sample(Box::new(status(1, 1)))).unwrap();
+    assert!(painted(&show(None, vec![])).contains("Waiting for a process scan"));
+    // The daemon has not finished its first scan.
+    let mut early = scan(0);
+    early.age = None;
+    assert!(painted(&show(Some(early), vec![])).contains("Waiting for a process scan"));
+    let mut empty = scan(0);
+    empty.apps = Default::default();
+    assert!(painted(&show(Some(empty), vec![])).contains("No apps in the latest scan"));
+
+    let mut list = scan(0);
+    list.apps.apps = (0..7)
+        .map(|i| AppTotal {
+            name: Metric::Value(format!("{}{i}", "large".repeat(i + 1))),
+            app_bytes: Metric::Value((100 + i as u64) << 20),
+            estimate: i == 6,
+            ..Default::default()
+        })
+        .collect();
+    let out = show(Some(list), vec![]);
+    let text = painted(&out);
+    // The real totals, largest first. The two smallest are left out.
+    let sizes = [
+        "~106.0 MiB",
+        "105.0 MiB",
+        "104.0 MiB",
+        "103.0 MiB",
+        "102.0 MiB",
+    ];
+    let at: Vec<_> = sizes.iter().map(|s| place(&out, s)).collect();
+    assert!(at.windows(2).all(|w| w[0].top() < w[1].top()), "{text}");
+    assert!(!text.contains("101.0 MiB") && !text.contains("~105.0 MiB"));
+    assert!(text.contains("~ Estimate."));
+    // Names start at the edge of the card, whatever their length.
+    let left = place(&out, "Largest apps").left();
+    for i in 2..7 {
+        let name = place(&out, &format!("large{i}"));
+        assert!((name.left() - left).abs() < 2., "{name:?} starts at {left}");
+        assert!((name.top() - at[6 - i].top()).abs() < 3., "beside its size");
+    }
+    let tip = |label: &str| vec![egui::Event::PointerMoved(place(&out, label).center())];
+    assert!(painted(&show(None, tip("105.0 MiB"))).contains("File cache holds copies"));
+    assert!(painted(&show(None, tip("~106.0 MiB"))).contains("all processes added up"));
+    let mut many = scan(0);
+    many.apps.truncated = true;
+    assert!(painted(&show(Some(many), vec![])).contains("Some are missing"));
+}
+
+#[test]
+fn ram_is_explained_above_monitoring() {
+    let (mut app, tx, _jobs) = harness();
+    let ctx = egui::Context::default();
+    style(&ctx);
+    loaded(&tx, 5);
+    frame(&ctx, &mut app, [1120., 1600.], vec![]);
+    let out = frame(&ctx, &mut app, [1120., 1600.], vec![]);
+    let top = |label| place(&out, label).top();
+    assert!(top("Where did my RAM go?") < top("Kernel PSI").min(top("Pressure events")));
+}
+
+/// The reason comes from the daemon, and the terminal prints it too.
+#[test]
+fn a_change_of_pressure_is_shown_without_missing_glyphs() {
+    use nerocore_engine::{config::Pressure, prediction::Forecast, pressure::Classifier};
+    let (mut app, tx, _jobs) = harness();
+    let ctx = egui::Context::default();
+    style(&ctx);
+    let mut s = status(1, 1);
+    let mut sample = s.latest.unwrap();
+    sample.data.utilization_bps = Metric::Value(8000);
+    let mut c = Classifier::default();
+    let changed = (1..20)
+        .map(|t| {
+            sample.collected_at = Duration::from_secs(t);
+            c.observe(
+                &sample,
+                sample.collected_at,
+                Duration::from_secs(4),
+                &Pressure::default(),
+                Forecast::default(),
+            )
+        })
+        .find(|a| a.changed)
+        .unwrap();
+    s.pressure = Some(changed);
+    tx.send(Message::Sample(Box::new(s))).unwrap();
+    frame(&ctx, &mut app, [1120., 1600.], vec![]);
+    let text = painted(&frame(&ctx, &mut app, [1120., 1600.], vec![]));
+    assert!(text.contains("Normal to Elevated."), "{text}");
+    check_glyphs(&ctx, &text);
+}
+
+/// An app of two processes, a program of two processes that Linux does not
+/// measure, and one process without an app.
+fn refreshed(generation: u64) -> ProcessList {
+    let mut list = scan(0);
+    let row = |pid, name, exe, mib, app| {
+        let mut r = processes::tests::row(pid, name, exe, Some(mib));
+        r.data.app = app;
+        r
+    };
+    let outside = Metric::Missing(Unavailable::Unsupported);
+    // Positions in the list and the name of the app differ between scans.
+    let unit = |unit: &str, mib: u64| AppTotal {
+        unit: Some(unit.into()),
+        app_bytes: Metric::Value(mib << 20),
+        cache_bytes: Metric::Value(77 << 20),
+        ..Default::default()
+    };
+    list.apps.apps = vec![unit("app-terminal.scope", 500 + generation)];
+    if generation % 2 == 1 {
+        list.apps.apps.insert(0, unit("app-new.scope", 900));
+    }
+    let at = Metric::Value((generation % 2) as u32);
+    let build = 100 + generation * 300;
+    list.rows = vec![
+        row(10, "terminal", "/usr/bin/terminal", 200, at),
+        row(11, "compiler", "/usr/bin/compiler", build, at),
+        row(20, "panel", "/usr/bin/panel", 30, outside),
+        row(21, "panel", "/usr/bin/panel", 20, outside),
+        row(
+            30,
+            "gone",
+            "/usr/bin/gone",
+            10,
+            Metric::Missing(Unavailable::ProcessExited),
+        ),
+    ];
+    if generation % 2 == 1 {
+        list.rows
+            .push(row(40, "new", "/usr/bin/new", 5, Metric::Value(0)));
+    }
+    list.apps.finish(&mut list.rows);
+    list
+}
+
+#[test]
+fn groups_keep_their_state_when_the_data_refreshes() {
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+    let (mut app, tx, jobs) = harness();
+    let ctx = egui::Context::default();
+    style(&ctx);
+    let size = [1600., 1000.];
+    tx.send(Message::Sample(Box::new(status(1, 1)))).unwrap();
+    app.page = 1;
+    app.procs.group = true;
+    let generation = std::cell::Cell::new(0);
+    let refresh = || {
+        tx.send(Message::Scan(refreshed(generation.get()))).unwrap();
+        generation.set(generation.get() + 1);
+    };
+    refresh();
+    let press = |app: &mut App, k| {
+        frame(&ctx, app, size, vec![key(k, egui::Modifiers::NONE)]);
+        painted(&frame(&ctx, app, size, vec![]))
+    };
+    frame(&ctx, &mut app, size, vec![]);
+    let terminal = processes::GroupKey::Unit("app-terminal.scope".into());
+    let text = press(&mut app, ArrowDown);
+    assert_eq!(app.procs.selected_group, Some(terminal.clone()));
+    for want in [
+        "terminal  (2)",
+        "500.0 MiB",
+        "app-terminal.scope",
+        "77.0 MiB",
+    ] {
+        assert!(text.contains(want), "missing {want:?} in:\n{text}");
+    }
+    // A group offers no action.
+    let actions = [
+        "Terminate…",
+        "shutdown…",
+        "Protect application",
+        "Create memory rule…",
+    ];
+    assert!(actions.iter().all(|a| !text.contains(a)), "{text}");
+    press(&mut app, ArrowRight);
+    assert!(app.procs.expanded.contains(&terminal));
+
+    // The app moved in the list and has another name. It stays open and selected.
+    refresh();
+    let text = press(&mut app, egui::Key::F1);
+    assert!(
+        text.contains("compiler  (2)") && text.contains("501.0 MiB"),
+        "{text}"
+    );
+    assert_eq!(app.procs.selected_group, Some(terminal.clone()));
+    press(&mut app, ArrowDown);
+    let compiler = app
+        .procs
+        .selected
+        .expect("the first process of the open app");
+    assert_eq!(compiler.pid, 11);
+    refresh();
+    let text = press(&mut app, egui::Key::F1);
+    assert_eq!(app.procs.selected, Some(compiler));
+    assert!(actions.iter().all(|a| text.contains(a)), "{text}");
+
+    // Closing goes through the parent. The selection never gets lost.
+    press(&mut app, ArrowLeft);
+    assert_eq!(app.procs.selected_group, Some(terminal.clone()));
+    assert_eq!(app.procs.selected, None);
+    press(&mut app, ArrowLeft);
+    assert!(app.procs.expanded.is_empty());
+    press(&mut app, ArrowDown);
+    let row = processes::tests::row(1, "", "/usr/bin/panel", None);
+    let panel = processes::GroupKey::Program(val(row.data.executable).unwrap());
+    assert_eq!(app.procs.selected_group, Some(panel));
+    press(&mut app, ArrowDown);
+    assert_eq!(
+        app.procs.selected.unwrap().pid,
+        30,
+        "a process without an app"
+    );
+    press(&mut app, ArrowUp);
+    assert_eq!(app.procs.selected, None);
+
+    // A selected process in a closed group is found at its group.
+    app.procs.selected = Some(compiler);
+    press(&mut app, ArrowRight);
+    assert!(app.procs.expanded.contains(&terminal));
+    assert_eq!(app.procs.selected, Some(compiler));
+
+    // The search and its result survive a refresh as well.
+    app.procs.query = "comp".into();
+    refresh();
+    let text = press(&mut app, egui::Key::F1);
+    assert!(text.contains("compiler  (1 of 2)"), "{text}");
+    assert_eq!(app.procs.lines.len(), 2);
+    while let Ok(job) = jobs.try_recv() {
+        assert!(!matches!(job, Job::Action(_)));
+    }
+}
+
+#[test]
+fn clicking_a_group_selects_it_and_explains_its_memory() {
+    let (mut app, tx, _jobs) = harness();
+    let ctx = egui::Context::default();
+    style(&ctx);
+    ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.);
+    // Narrow, so that the details are below the table.
+    let size = [1000., 800.];
+    tx.send(Message::Sample(Box::new(status(1, 1)))).unwrap();
+    tx.send(Message::Scan(refreshed(0))).unwrap();
+    app.page = 1;
+    app.procs.group = true;
+    frame(&ctx, &mut app, size, vec![]);
+    let out = frame(&ctx, &mut app, size, vec![]);
+    let measured = "File cache holds copies of files";
+    assert!(!painted(&out).contains(measured));
+    let hover = |app: &mut App, label: &str| {
+        let at = egui::Event::PointerMoved(place(&out, label).center());
+        frame(&ctx, app, size, vec![at]);
+        frame(&ctx, app, size, vec![]);
+        painted(&frame(&ctx, app, size, vec![]))
+    };
+    assert!(hover(&mut app, "500.0 MiB").contains(measured));
+    assert!(hover(&mut app, "~50.0 MiB").contains("all processes added up"));
+    assert!(!hover(&mut app, "terminal  (2)").contains(measured));
+    let label = format!("{}  terminal  (2)", icon::CARET_RIGHT);
+    click(&ctx, &mut app, &out, size, &label);
+    let text = painted(&frame(&ctx, &mut app, size, vec![]));
+    assert_eq!(app.procs.lines.len(), 5);
+    assert!(text.contains("select the process") && text.contains(measured));
+    assert!(text.contains("~10.0 MiB"), "a program with one process");
+    // Without groups there is no group to show.
+    app.procs.group = false;
+    let text = painted(&frame(&ctx, &mut app, size, vec![]));
+    assert!(!text.contains("select the process"), "{text}");
+    assert!(text.contains("10.0 MiB") && !text.contains("~10.0 MiB"));
 }
 
 #[test]
@@ -1088,7 +1410,7 @@ fn bundled_fonts_cover_all_icons_and_process_names() {
         icon::X,
     ];
     check_glyphs(&ctx, &icons.concat());
-    check_glyphs(&ctx, "·—•…");
+    check_glyphs(&ctx, "·—–•…×~<%");
     for row in scan(500).rows {
         check_glyphs(&ctx, &processes::name(&row.data));
     }

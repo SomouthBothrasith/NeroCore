@@ -3,6 +3,7 @@
 use super::*;
 use dialogs::{Dialog, RuleEditor, RuleMode};
 use nerocore_engine::{
+    apps::AppList,
     growth::GrowthFinding,
     rules::{Action, Policy, Rule, installed_path},
     snapshot::{ProcessMetrics, ProcessSnapshot, Protection},
@@ -22,6 +23,7 @@ pub enum Sort {
     Pid,
     #[default]
     Memory,
+    Swap,
     Growth,
     Cpu,
 }
@@ -45,19 +47,39 @@ const FILTERS: [(Filter, &str); 6] = [
     (Filter::Protected, "Protected"),
 ];
 
+/// What a group is in every scan. Its name and its position in the list of
+/// apps can change.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum GroupKey {
+    /// The systemd unit of an app.
+    Unit(String),
+    /// The installed path of a program outside such units.
+    Program(PathBuf),
+    /// The name of a process whose program cannot be read.
+    Name(String),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Group {
+    pub key: GroupKey,
+    pub name: String,
+    /// Its processes in the scan. The totals are for all of them.
+    pub count: usize,
+    /// The processes that match the search and the filter.
+    pub shown: usize,
+    pub memory: Option<u64>,
+    pub cache: Option<u64>,
+    pub swap: Option<u64>,
+    pub cpu: Option<u64>,
+    /// Memory and swap are added up over the processes.
+    pub estimate: bool,
+    pub open: bool,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Line {
-    Group {
-        key: String,
-        name: String,
-        count: usize,
-        rss: u64,
-        open: bool,
-    },
-    Row {
-        index: usize,
-        nested: bool,
-    },
+    Group(Group),
+    Row { index: usize, nested: bool },
 }
 
 /// Everything the sorted view depends on: scan generation, view settings and policy.
@@ -70,8 +92,10 @@ pub struct View {
     pub ascending: bool,
     pub filter: Filter,
     pub group: bool,
-    pub expanded: HashSet<String>,
+    pub expanded: HashSet<GroupKey>,
     pub selected: Option<ProcessIdentity>,
+    /// The selected group. A selected process comes first.
+    pub selected_group: Option<GroupKey>,
     key: Option<Key>,
     pub lines: Vec<Line>,
     jump: bool,
@@ -82,6 +106,81 @@ impl View {
     pub fn forget(&mut self) {
         self.lines = Vec::new();
         self.key = None;
+    }
+
+    /// The selected line. A process in a closed group is found at its group.
+    fn cursor(&self, scan: &ProcessList, lines: &[Line]) -> Option<usize> {
+        let group = |key: &GroupKey| {
+            lines
+                .iter()
+                .position(|l| matches!(l, Line::Group(g) if g.key == *key))
+        };
+        let Some(id) = self.selected else {
+            return group(self.selected_group.as_ref()?);
+        };
+        let is = |r: &ProcessSnapshot| r.data.identity() == Ok(id);
+        lines
+            .iter()
+            .position(|l| matches!(l, Line::Row { index, .. } if is(&scan.rows[*index])))
+            .or_else(|| {
+                let row = scan.rows.iter().find(|r| is(r))?;
+                group(&group_key(&row.data, &scan.apps))
+            })
+    }
+
+    fn group_selection(&self) -> Option<&GroupKey> {
+        self.selected_group
+            .as_ref()
+            .filter(|_| self.group && self.selected.is_none())
+    }
+
+    fn select(&mut self, scan: &ProcessList, line: &Line) {
+        match line {
+            Line::Group(g) => {
+                self.selected = None;
+                self.selected_group = Some(g.key.clone());
+            }
+            Line::Row { index, .. } => {
+                self.selected = scan.rows[*index].data.identity().ok();
+                self.selected_group = None;
+            }
+        }
+        self.jump = true;
+    }
+
+    /// Up and Down move the selection. Right opens a group. Left closes it,
+    /// or goes from a process to its group.
+    fn press(&mut self, scan: &ProcessList, lines: &[Line], key: egui::Key) {
+        let at = self.cursor(scan, lines);
+        // A process without a start time cannot be told from a later one.
+        let selectable = |n: &usize| match &lines[*n] {
+            Line::Group(_) => true,
+            Line::Row { index, .. } => scan.rows[*index].data.identity().is_ok(),
+        };
+        let to = match (key, at) {
+            (egui::Key::ArrowUp, Some(n)) => (0..n).rev().find(selectable),
+            (egui::Key::ArrowDown, Some(n)) => (n + 1..lines.len()).find(selectable),
+            (egui::Key::ArrowUp | egui::Key::ArrowDown, None) => (0..lines.len()).find(selectable),
+            (_, Some(n)) => match &lines[n] {
+                Line::Group(g) => {
+                    if key == egui::Key::ArrowRight {
+                        self.expanded.insert(g.key.clone());
+                        self.jump = true;
+                    } else {
+                        self.expanded.remove(&g.key);
+                    }
+                    None
+                }
+                Line::Row { nested: true, .. } if key == egui::Key::ArrowLeft => {
+                    lines[..n].iter().rposition(|l| matches!(l, Line::Group(_)))
+                }
+                Line::Row { .. } => None,
+            },
+            _ => None,
+        };
+        if let Some(n) = to {
+            self.select(scan, &lines[n]);
+        }
     }
 }
 
@@ -175,11 +274,59 @@ fn replaced(row: &ProcessMetrics) -> bool {
     matches!(&row.executable, Metric::Value(p) if installed_path(p) != p)
 }
 
-fn group_key(row: &ProcessMetrics) -> String {
-    match &row.executable {
-        Metric::Value(p) => installed_path(p).display().to_string(),
-        _ => format!("name:{}", name(row)),
+fn group_key(row: &ProcessMetrics, apps: &AppList) -> GroupKey {
+    let app = val(row.app).and_then(|n| apps.apps.get(n as usize));
+    match (app.and_then(|a| a.unit.as_ref()), &row.executable) {
+        (Some(unit), _) => GroupKey::Unit(unit.clone()),
+        (None, Metric::Value(p)) => GroupKey::Program(installed_path(p).to_owned()),
+        (None, Metric::Missing(_)) => GroupKey::Name(name(row)),
     }
+}
+
+/// All groups of a scan, and the group of each row.
+fn groups(rows: &[ProcessSnapshot], apps: &AppList) -> (Vec<Group>, Vec<usize>) {
+    fn add(sum: &mut Option<u64>, n: Option<u64>) {
+        if let Some(n) = n {
+            *sum = Some(sum.unwrap_or(0).saturating_add(n));
+        }
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    let mut at: HashMap<GroupKey, usize> = HashMap::with_capacity(rows.len());
+    let of = rows
+        .iter()
+        .map(|row| {
+            let row = &row.data;
+            let n = *at.entry(group_key(row, apps)).or_insert_with_key(|key| {
+                let app = val(row.app).and_then(|n| apps.apps.get(n as usize));
+                let measured = app.filter(|a| a.unit.is_some());
+                groups.push(Group {
+                    key: key.clone(),
+                    name: app
+                        .and_then(|a| val(a.name.clone()))
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| name(row)),
+                    count: 0,
+                    shown: 0,
+                    memory: measured.and_then(|a| val(a.app_bytes)),
+                    cache: measured.and_then(|a| val(a.cache_bytes)),
+                    swap: measured.and_then(|a| val(a.swap_bytes)),
+                    cpu: None,
+                    estimate: measured.is_none_or(|a| a.estimate),
+                    open: false,
+                });
+                groups.len() - 1
+            });
+            let g = &mut groups[n];
+            g.count += 1;
+            add(&mut g.cpu, val(row.cpu_bps).map(u64::from));
+            if !matches!(g.key, GroupKey::Unit(_)) {
+                add(&mut g.memory, val(row.resident_bytes));
+                add(&mut g.swap, val(row.swap_bytes));
+            }
+            n
+        })
+        .collect();
+    (groups, of)
 }
 
 fn keep(row: &ProcessMetrics, c: &Context, filter: Filter, query: &str) -> bool {
@@ -197,90 +344,100 @@ fn keep(row: &ProcessMetrics, c: &Context, filter: Filter, query: &str) -> bool 
         || matches!(&row.executable, Metric::Value(p) if p.to_string_lossy().to_lowercase().contains(query)))
 }
 
-fn cmp(a: &ProcessMetrics, b: &ProcessMetrics, sort: Sort) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    // Missing values sort after measured ones in both directions.
-    fn opt<T: Ord>(a: Option<T>, b: Option<T>) -> Ordering {
-        match (a, b) {
-            (Some(x), Some(y)) => x.cmp(&y),
-            (Some(_), None) => Ordering::Greater,
-            (None, Some(_)) => Ordering::Less,
-            (None, None) => Ordering::Equal,
-        }
-    }
-    match sort {
-        Sort::Name => name(b).to_lowercase().cmp(&name(a).to_lowercase()),
-        Sort::Pid => a.pid.cmp(&b.pid),
-        Sort::Memory => opt(val(a.resident_bytes), val(b.resident_bytes)),
-        Sort::Growth => opt(
-            val(a.growth_bytes_per_second),
-            val(b.growth_bytes_per_second),
-        ),
-        Sort::Cpu => opt(val(a.cpu_bps), val(b.cpu_bps)),
-    }
+/// What a line is sorted by. A missing value is below every measured one.
+type Rank = (Option<i128>, String);
+
+fn rank(row: &ProcessMetrics, sort: Sort) -> Rank {
+    let n = match sort {
+        Sort::Name => return (None, name(row).to_lowercase()),
+        Sort::Pid => Some(row.pid.into()),
+        Sort::Memory => val(row.resident_bytes).map(i128::from),
+        Sort::Swap => val(row.swap_bytes).map(i128::from),
+        Sort::Growth => val(row.growth_bytes_per_second).map(i128::from),
+        Sort::Cpu => val(row.cpu_bps).map(i128::from),
+    };
+    (n, String::new())
 }
 
 /// Filter, sort (largest first unless ascending) and optionally group rows.
-pub fn build(rows: &[ProcessSnapshot], c: &Context, v: &View) -> Vec<Line> {
+pub fn build(rows: &[ProcessSnapshot], apps: &AppList, c: &Context, v: &View) -> Vec<Line> {
     let query = v.query.trim().to_lowercase();
-    let mut idx: Vec<usize> = (0..rows.len())
+    let order = |a: &Rank, b: &Rank| if v.ascending { a.cmp(b) } else { b.cmp(a) };
+    let mut found: Vec<(Rank, usize)> = (0..rows.len())
         .filter(|&i| keep(&rows[i].data, c, v.filter, &query))
+        .map(|i| (rank(&rows[i].data, v.sort), i))
         .collect();
-    let order = |a: &usize, b: &usize| {
-        let o = cmp(&rows[*a].data, &rows[*b].data, v.sort);
-        let o = if v.ascending { o } else { o.reverse() };
-        o.then(rows[*a].data.pid.cmp(&rows[*b].data.pid))
-    };
-    idx.sort_by(order);
+    found.sort_by(|a, b| {
+        order(&a.0, &b.0).then_with(|| rows[a.1].data.pid.cmp(&rows[b.1].data.pid))
+    });
     if !v.group {
-        return idx
+        return found
             .into_iter()
-            .map(|index| Line::Row {
+            .map(|(_, index)| Line::Row {
                 index,
                 nested: false,
             })
             .collect();
     }
-    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
-    let mut at: HashMap<String, usize> = HashMap::new();
-    for i in idx {
-        let key = group_key(&rows[i].data);
-        match at.get(&key) {
-            Some(&g) => groups[g].1.push(i),
-            None => {
-                at.insert(key.clone(), groups.len());
-                groups.push((key, vec![i]));
-            }
+    let (groups, of) = groups(rows, apps);
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); groups.len()];
+    let mut shown: Vec<(Rank, usize)> = Vec::new();
+    for (first, i) in found {
+        let n = of[i];
+        if members[n].is_empty() {
+            let g = &groups[n];
+            let total = |n: Option<u64>| (n.map(i128::from), String::new());
+            let rank = match v.sort {
+                Sort::Name => (None, g.name.to_lowercase()),
+                Sort::Memory => total(g.memory),
+                Sort::Swap => total(g.swap),
+                Sort::Cpu => total(g.cpu),
+                // A group has no such value, so its first process counts.
+                Sort::Pid | Sort::Growth => first,
+            };
+            shown.push((rank, n));
         }
+        members[n].push(i);
     }
+    shown.sort_by(|a, b| order(&a.0, &b.0));
     let mut out = Vec::new();
-    for (key, members) in groups {
-        if members.len() == 1 {
-            out.push(Line::Row {
-                index: members[0],
-                nested: false,
-            });
-            continue;
+    for (_, n) in shown {
+        let (g, members) = (&groups[n], &members[n]);
+        // The figures of a single process say the same as its estimate.
+        let alone = g.count == 1 && g.estimate;
+        let open = v.expanded.contains(&g.key);
+        if !alone {
+            out.push(Line::Group(Group {
+                shown: members.len(),
+                open,
+                ..g.clone()
+            }));
         }
-        let open = v.expanded.contains(&key);
-        out.push(Line::Group {
-            name: name(&rows[members[0]].data),
-            count: members.len(),
-            rss: members
-                .iter()
-                .filter_map(|&i| val(rows[i].data.resident_bytes))
-                .sum(),
-            key,
-            open,
-        });
-        if open {
-            out.extend(members.into_iter().map(|index| Line::Row {
+        if alone || open {
+            out.extend(members.iter().map(|&index| Line::Row {
                 index,
-                nested: true,
+                nested: !alone,
             }));
         }
     }
     out
+}
+
+/// The size of an app. Estimates are marked as in `nerocore apps`.
+pub fn app_size(bytes: Option<u64>, estimate: bool) -> String {
+    let mark = if estimate && bytes.is_some() { "~" } else { "" };
+    format!("{mark}{}", size(bytes))
+}
+
+/// What the memory of an app means, for tooltips and details.
+pub fn about(estimate: bool, apps: &AppList) -> &'static str {
+    if !estimate {
+        "App memory is what the programs need, with shared memory counted once. File cache holds copies of files from the disk. Linux can free it when apps need RAM, so it is not part of app memory."
+    } else if apps.unavailable.is_some() {
+        "~ Estimate: the memory of all processes added up. Memory they share counts more than once. This system does not measure memory for each app."
+    } else {
+        "~ Estimate: the memory of all processes added up. Memory they share counts more than once, so it looks larger than a measured app."
+    }
 }
 
 pub fn target(row: &ProcessMetrics) -> Option<Target> {
@@ -300,35 +457,40 @@ fn percent(bytes: Option<u64>, total: Option<u64>) -> String {
     }
 }
 
-fn cpu(row: &ProcessMetrics) -> String {
-    val(row.cpu_bps).map_or_else(|| "—".into(), |n| format!("{:.1}%", n as f32 / 100.))
+fn cpu(bps: Option<u64>) -> String {
+    bps.map_or_else(|| "—".into(), |n| format!("{:.1}%", n as f32 / 100.))
 }
 
-const COLUMNS: [(&str, Option<Sort>, f32); 8] = [
+fn cache(g: &Group) -> String {
+    g.cache
+        .map_or_else(|| "Not measured".into(), |n| size(Some(n)))
+}
+
+const COLUMNS: [(&str, Option<Sort>, f32); 9] = [
     ("Application", Some(Sort::Name), 0.),
     ("PID", Some(Sort::Pid), 64.),
     ("Memory", Some(Sort::Memory), 92.),
     ("% RAM", None, 60.),
+    ("Swap", Some(Sort::Swap), 92.),
     ("Growth", Some(Sort::Growth), 100.),
     ("CPU", Some(Sort::Cpu), 60.),
     ("Budget", None, 150.),
     ("Protection", None, 96.),
 ];
 
-/// Column x offsets for the given width. Narrow windows drop the rightmost
-/// columns before squeezing the application name.
+/// The columns that narrow windows drop, first to last.
+const OPTIONAL: [usize; 6] = [4, 7, 8, 6, 5, 3];
+
+/// Column x offsets for the given width. Narrow windows drop columns before
+/// squeezing the application name.
 fn layout(width: f32) -> Vec<(usize, f32, f32)> {
     let mut shown: Vec<usize> = (0..COLUMNS.len()).collect();
     let fixed = |s: &[usize]| s.iter().map(|&i| COLUMNS[i].2).sum::<f32>();
-    while shown.len() > 3 && width - fixed(&shown) < 160. {
-        shown.remove(
-            if shown.contains(&6) {
-                6
-            } else {
-                shown.len() - 1
-            }
-            .min(shown.len() - 1),
-        );
+    for column in OPTIONAL {
+        if width - fixed(&shown) >= 150. {
+            break;
+        }
+        shown.retain(|&i| i != column);
     }
     let name = (width - fixed(&shown)).max(120.);
     let mut x = 0.;
@@ -375,7 +537,7 @@ impl App {
         if v.key.as_ref() == Some(&key) {
             return;
         }
-        let lines = build(&scan.rows, &c, v);
+        let lines = build(&scan.rows, &scan.apps, &c, v);
         self.procs.lines = lines;
         self.procs.key = Some(key);
     }
@@ -406,12 +568,17 @@ impl App {
             ui.checkbox(&mut self.procs.group, "Group by application");
             if let Some(scan) = &self.scan {
                 let note = format!(
-                    "{} processes · scanned {} ago{}",
+                    "{} processes · scanned {} ago{}{}",
                     scan.rows.len(),
                     scan.age
                         .map_or_else(|| "—".into(), |a| format!("{}s", a.as_secs())),
                     if scan.truncated {
                         " · list truncated"
+                    } else {
+                        ""
+                    },
+                    if self.procs.group {
+                        " · ~ marks estimates"
                     } else {
                         ""
                     }
@@ -440,8 +607,13 @@ impl App {
             };
             let text = Text::new(format!("{label} {arrow}")).color(p.dim).strong();
             let resp = ui.put(cell, egui::Button::new(text).frame(false));
+            let tip = if sort == Some(Sort::Memory) && self.procs.group {
+                "Sort. Apps show app memory without file cache. Processes show resident memory, which includes shared memory and program files."
+            } else {
+                "Sort"
+            };
             if let Some(s) = sort
-                && resp.on_hover_text("Sort").clicked()
+                && resp.on_hover_text(tip).clicked()
             {
                 if self.procs.sort == s {
                     self.procs.ascending = !self.procs.ascending;
@@ -563,32 +735,11 @@ impl App {
         let lines = std::mem::take(&mut self.procs.lines);
         // Arrow keys move the selection when no text field has focus.
         if !typing && self.dialog.is_none() && !lines.is_empty() {
-            let step = ui.input_mut(|i| {
-                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
-                    1
-                } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
-                    -1
-                } else {
-                    0
-                }
-            });
-            if step != 0 {
-                let pos = lines.iter().position(|l| matches!(l, Line::Row { index, .. } if scan.rows[*index].data.identity().ok() == self.procs.selected));
-                let mut n = pos.map_or(0, |n| {
-                    (n as isize + step).clamp(0, lines.len() as isize - 1) as usize
-                });
-                while let Some(Line::Group { .. }) = lines.get(n) {
-                    if step > 0 && n + 1 < lines.len() {
-                        n += 1
-                    } else if step < 0 && n > 0 {
-                        n -= 1
-                    } else {
-                        break;
-                    }
-                }
-                if let Some(Line::Row { index, .. }) = lines.get(n) {
-                    self.procs.selected = scan.rows[*index].data.identity().ok();
-                    self.procs.jump = true;
+            use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+            let keys = [ArrowDown, ArrowUp, ArrowRight, ArrowLeft];
+            for key in &keys[..if self.procs.group { 4 } else { 2 }] {
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, *key)) {
+                    self.procs.press(&scan, &lines, *key);
                 }
             }
         }
@@ -598,7 +749,7 @@ impl App {
             .max_height(height)
             .auto_shrink([false, false]);
         if std::mem::take(&mut self.procs.jump)
-            && let Some(n) = lines.iter().position(|l| matches!(l, Line::Row { index, .. } if scan.rows[*index].data.identity().ok() == self.procs.selected))
+            && let Some(n) = self.procs.cursor(&scan, &lines)
         {
             let y = n as f32 * (ROW + spacing);
             area = area.vertical_scroll_offset((y - height / 2.).max(0.));
@@ -626,7 +777,10 @@ impl App {
                 };
                 let text = |i: usize, s: String, color: Color, right: bool| {
                     if let Some((x, w)) = cell(i) {
-                        let galley = painter.layout(s, font.clone(), color, w - 10.);
+                        let mut job =
+                            egui::text::LayoutJob::simple_singleline(s, font.clone(), color);
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(w - 10.);
+                        let galley = painter.layout_job(job);
                         let pos = if right {
                             egui::pos2(
                                 x + w - 10. - galley.size().x,
@@ -639,26 +793,47 @@ impl App {
                     }
                 };
                 match line {
-                    Line::Group {
-                        key,
-                        name,
-                        count,
-                        rss,
-                        open,
-                    } => {
-                        if resp.hovered() {
+                    Line::Group(g) => {
+                        let selected = self.procs.group_selection() == Some(&g.key);
+                        if selected {
+                            painter.rect_filled(rect, 4., p.blue.gamma_multiply(0.22));
+                        } else if resp.hovered() {
                             painter.rect_filled(rect, 4., p.raised.gamma_multiply(0.6));
                         }
-                        let arrow = if *open {
+                        let arrow = if g.open {
                             icon::CARET_DOWN
                         } else {
                             icon::CARET_RIGHT
                         };
-                        text(0, format!("{arrow}  {name}  ({count})"), p.text, false);
-                        text(2, size(Some(*rss)), p.text, true);
-                        text(3, percent(Some(*rss), total), p.dim, true);
+                        let count = if g.shown < g.count {
+                            format!("{} of {}", g.shown, g.count)
+                        } else {
+                            g.count.to_string()
+                        };
+                        text(0, format!("{arrow}  {}  ({count})", g.name), p.text, false);
+                        text(2, app_size(g.memory, g.estimate), p.text, true);
+                        text(3, percent(g.memory, total), p.dim, true);
+                        text(4, app_size(g.swap, g.estimate), p.dim, true);
+                        text(6, cpu(g.cpu), p.dim, true);
                         if resp.clicked() {
-                            toggle = Some(key.clone());
+                            toggle = Some(g);
+                        }
+                        // Only over the sizes, so that it does not hide the names.
+                        let sizes = resp.hover_pos().is_some_and(|at| {
+                            [2, 3, 4]
+                                .into_iter()
+                                .filter_map(cell)
+                                .any(|(x, w)| (x..x + w).contains(&at.x))
+                        });
+                        if sizes {
+                            resp.on_hover_ui(|ui| {
+                                ui.set_max_width(360.);
+                                ui.strong(&g.name);
+                                ui.label(format!("App memory: {}", app_size(g.memory, g.estimate)));
+                                ui.label(format!("File cache: {}", cache(g)));
+                                ui.label(format!("Swap: {}", app_size(g.swap, g.estimate)));
+                                ui.colored_label(p.dim, about(g.estimate, &scan.apps));
+                            });
                         }
                     }
                     Line::Row { index, nested } => {
@@ -684,11 +859,14 @@ impl App {
                             false,
                         );
                         text(1, row.pid.to_string(), p.dim, true);
-                        text(2, size(val(row.resident_bytes)), p.text, true);
+                        // Beside apps, a process on its own is an estimate too.
+                        let alone = self.procs.group && !nested;
+                        text(2, app_size(val(row.resident_bytes), alone), p.text, true);
                         text(3, percent(val(row.resident_bytes), total), p.dim, true);
+                        text(4, app_size(val(row.swap_bytes), alone), p.dim, true);
                         let g = val(row.growth_bytes_per_second);
                         text(
-                            4,
+                            5,
                             growth(g),
                             if g.is_some_and(|g| g > 0) {
                                 p.yellow
@@ -697,16 +875,16 @@ impl App {
                             },
                             true,
                         );
-                        text(5, cpu(row), p.dim, true);
+                        text(6, cpu(val(row.cpu_bps).map(u64::from)), p.dim, true);
                         text(
-                            6,
+                            7,
                             c.budget(row),
                             if c.over(row) { p.red } else { p.dim },
                             false,
                         );
                         let prot = protection(row, &c);
                         text(
-                            7,
+                            8,
                             prot.into(),
                             if matches!(prot, "Unprotected" | "Not checked") {
                                 p.dim
@@ -723,22 +901,70 @@ impl App {
                 }
             }
         });
-        if let Some(key) = toggle
-            && !self.procs.expanded.remove(&key)
-        {
-            self.procs.expanded.insert(key);
+        if let Some(g) = toggle {
+            if !self.procs.expanded.remove(&g.key) {
+                self.procs.expanded.insert(g.key.clone());
+            }
+            self.procs.selected = None;
+            self.procs.selected_group = Some(g.key.clone());
         }
         if let Some(id) = select {
             self.procs.selected = id;
+            self.procs.selected_group = None;
             self.budget = None;
         }
         self.procs.lines = lines;
         self.scan = Some(scan);
     }
 
+    /// The figures of a group. Actions are for one exact process only.
+    fn group_details(&self, ui: &mut Ui, key: &GroupKey) {
+        let p = self.p;
+        let group = self.procs.lines.iter().find_map(|l| match l {
+            Line::Group(g) if g.key == *key => Some(g),
+            _ => None,
+        });
+        let (Some(g), Some(scan)) = (group, &self.scan) else {
+            ui.colored_label(p.dim, "The selected app is not in the list now.");
+            return;
+        };
+        ui.label(Text::new(&g.name).size(18.).strong());
+        let origin = match key {
+            GroupKey::Unit(unit) => unit.clone(),
+            GroupKey::Program(path) => path.display().to_string(),
+            GroupKey::Name(_) => "Program unavailable".into(),
+        };
+        ui.add(egui::Label::new(Text::new(origin).color(p.dim)).wrap());
+        egui::Grid::new("group-details")
+            .num_columns(2)
+            .spacing([16., 5.])
+            .show(ui, |ui| {
+                for (k, v) in [
+                    ("App memory", app_size(g.memory, g.estimate)),
+                    ("File cache", cache(g)),
+                    ("Swap", app_size(g.swap, g.estimate)),
+                    ("CPU", cpu(g.cpu)),
+                    ("Processes", g.count.to_string()),
+                ] {
+                    ui.colored_label(p.dim, k);
+                    ui.label(v);
+                    ui.end_row();
+                }
+            });
+        for text in [
+            about(g.estimate, &scan.apps),
+            "To act on a process, expand this app and select the process.",
+        ] {
+            ui.add(egui::Label::new(Text::new(text).color(p.dim)).wrap());
+        }
+    }
+
     fn details(&mut self, ui: &mut Ui) {
         let p = self.p;
         let Some(id) = self.procs.selected else {
+            if let Some(key) = self.procs.group_selection() {
+                return self.group_details(ui, key);
+            }
             ui.colored_label(
                 p.dim,
                 "Select a process to see details and actions. Right-click a row for its menu.",
@@ -791,9 +1017,10 @@ impl App {
                 );
                 kv("Resident", size(val(row.resident_bytes)));
                 kv("Private", size(val(row.private_bytes)));
+                kv("Swap", size(val(row.swap_bytes)));
                 kv("Virtual", size(val(row.virtual_bytes)));
                 kv("Growth", growth(val(row.growth_bytes_per_second)));
-                kv("CPU", cpu(&row));
+                kv("CPU", cpu(val(row.cpu_bps).map(u64::from)));
                 kv(
                     "Owner UID",
                     match &row.owner_id {
@@ -881,13 +1108,14 @@ impl App {
                 });
             });
         } else {
-            let split = if self.procs.selected.is_some() {
+            let details = self.procs.selected.is_some() || self.procs.group_selection().is_some();
+            let split = if details {
                 height * 0.55
             } else {
                 height - ROW - 20.
             };
             self.table(ui, split, typing);
-            if self.procs.selected.is_some() {
+            if details {
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .id_salt("details")
@@ -903,7 +1131,10 @@ impl App {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use nerocore_engine::metrics::{Metric, Sample};
+    use nerocore_engine::{
+        apps::App,
+        metrics::{Metric, Sample, Unavailable},
+    };
     use std::time::Duration;
 
     fn path(exe: &str) -> PathBuf {
@@ -967,34 +1198,39 @@ pub(super) mod tests {
         };
         let mut v = View::default();
         assert_eq!(
-            indices(&build(&rows, &c, &v)),
+            indices(&build(&rows, &AppList::default(), &c, &v)),
             [1, 0, 2, 3],
             "largest first, missing last"
         );
         v.ascending = true;
-        assert_eq!(indices(&build(&rows, &c, &v)), [3, 2, 0, 1]);
+        assert_eq!(
+            indices(&build(&rows, &AppList::default(), &c, &v)),
+            [3, 2, 0, 1]
+        );
         v.ascending = false;
         v.query = "WEB".into();
-        assert_eq!(indices(&build(&rows, &c, &v)), [1, 2]);
+        assert_eq!(indices(&build(&rows, &AppList::default(), &c, &v)), [1, 2]);
         v.query = "4".into();
-        assert_eq!(indices(&build(&rows, &c, &v)), [3]);
+        assert_eq!(indices(&build(&rows, &AppList::default(), &c, &v)), [3]);
         v.query.clear();
         v.filter = Filter::OverBudget;
-        assert_eq!(indices(&build(&rows, &c, &v)), [1, 2]);
+        assert_eq!(indices(&build(&rows, &AppList::default(), &c, &v)), [1, 2]);
         v.filter = Filter::Protected;
-        assert_eq!(indices(&build(&rows, &c, &v)), [0]);
+        assert_eq!(indices(&build(&rows, &AppList::default(), &c, &v)), [0]);
         assert_eq!(c.budget(&rows[1].data), "Advisory 500 MiB · over");
         assert_eq!(c.budget(&rows[0].data), "—");
         v.filter = Filter::All;
         v.group = true;
-        let lines = build(&rows, &c, &v);
+        let lines = build(&rows, &AppList::default(), &c, &v);
         assert!(
-            matches!(&lines[0], Line::Group { count: 2, rss, open: false, .. } if *rss == 1000 << 20)
+            matches!(&lines[0], Line::Group(g) if g.count == 2 && !g.open && g.estimate && g.memory == Some(1000 << 20))
         );
         assert_eq!(indices(&lines), [0, 3]);
-        v.expanded
-            .insert(path("/usr/bin/web").display().to_string());
-        assert_eq!(indices(&build(&rows, &c, &v)), [1, 2, 0, 3]);
+        v.expanded.insert(GroupKey::Program(path("/usr/bin/web")));
+        assert_eq!(
+            indices(&build(&rows, &AppList::default(), &c, &v)),
+            [1, 2, 0, 3]
+        );
     }
 
     pub fn toml_rule(s: &str) -> Rule {
@@ -1058,14 +1294,15 @@ pub(super) mod tests {
             group: true,
             ..Default::default()
         };
-        let lines = build(&rows, &c, &v);
-        assert!(matches!(&lines[0], Line::Group { key, count: 2, rss, .. }
-                if *key == path("/opt/db").display().to_string() && *rss == 400 << 20));
+        let lines = build(&rows, &AppList::default(), &c, &v);
+        assert!(matches!(&lines[0], Line::Group(g) if g.count == 2
+                && g.key == GroupKey::Program(path("/opt/db"))
+                && g.memory == Some(400 << 20)));
         assert_eq!(indices(&lines), [2]);
         v.group = false;
         for filter in [Filter::Ruled, Filter::OverBudget] {
             v.filter = filter;
-            assert_eq!(indices(&build(&rows, &c, &v)), [1, 0]);
+            assert_eq!(indices(&build(&rows, &AppList::default(), &c, &v)), [1, 0]);
         }
         // The limit is shown, but the approval to enforce it does not apply.
         let [current, upgraded, other] = &rows;
@@ -1076,15 +1313,209 @@ pub(super) mod tests {
         assert!(c.rule(&other.data).is_none());
     }
 
+    fn mib(n: u64) -> Metric<u64> {
+        Metric::Value(n << 20)
+    }
+
+    fn unit(name: &str, memory: Metric<u64>, swap: Metric<u64>) -> App {
+        App {
+            unit: Some(name.into()),
+            app_bytes: memory,
+            cache_bytes: mib(40),
+            swap_bytes: swap,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn apps_show_their_totals_and_every_process_stays_reachable() {
+        let gone = Metric::Missing(Unavailable::ProcessExited);
+        let outside = Metric::Missing(Unavailable::Unsupported);
+        let make = |pid, name, exe, mib_, swap, cpu, app| {
+            let mut r = row(pid, name, exe, Some(mib_));
+            r.data.swap_bytes = mib(swap);
+            r.data.cpu_bps = Metric::Value(cpu);
+            r.data.app = app;
+            r
+        };
+        let mut rows = vec![
+            // One app with two programs, whose processes share memory.
+            make(1, "shell", "/usr/bin/shell", 300, 1, 100, Metric::Value(0)),
+            make(2, "tool", "/usr/bin/tool", 290, 2, 250, Metric::Value(0)),
+            // The same program in an app of its own.
+            make(3, "tool", "/usr/bin/tool", 50, 9, 5, Metric::Value(1)),
+            // A program outside every app, also after an upgrade.
+            make(4, "panel", "/usr/bin/panel", 100, 3, 7, outside),
+            make(5, "panel", "/usr/bin/panel (deleted)", 200, 4, 8, outside),
+            make(6, "single", "/usr/bin/single", 20, 0, 0, outside),
+            // Its app ended or was over the limit. The program is the same.
+            make(7, "panel", "/usr/bin/panel", 1, 0, 0, gone),
+            make(8, "kernel", "/", 0, 0, 0, outside),
+        ];
+        rows[7].data.executable = Metric::Missing(Unavailable::PermissionDenied);
+        rows[7].data.resident_bytes = Metric::Missing(Unavailable::Unsupported);
+        let mut apps = AppList {
+            apps: vec![
+                unit("app-shell.scope", mib(310), mib(5)),
+                unit(
+                    "app-tool.scope",
+                    mib(400),
+                    Metric::Missing(Unavailable::Unsupported),
+                ),
+            ],
+            ..Default::default()
+        };
+        apps.finish(&mut rows);
+        let c = Context {
+            policy: &Policy::default(),
+            budgets: &[],
+            findings: &[],
+        };
+        let mut v = View {
+            group: true,
+            ..Default::default()
+        };
+        // Each line as a group with its name and size, or as a process.
+        let show = |v: &View| -> Vec<String> {
+            build(&rows, &apps, &c, v)
+                .iter()
+                .map(|l| match l {
+                    Line::Group(g) => format!("{} {}", g.name, app_size(g.memory, g.estimate)),
+                    Line::Row { index, .. } => rows[*index].data.pid.to_string(),
+                })
+                .collect()
+        };
+        let [tool, shell, panel] = ["tool 400.0 MiB", "shell 310.0 MiB", "panel ~301.0 MiB"];
+        assert_eq!(show(&v), [tool, shell, panel, "6", "8"]);
+        let lines = build(&rows, &apps, &c, &v);
+        let Line::Group(g) = &lines[1] else { panic!() };
+        assert_eq!((g.count, g.cpu, g.swap), (2, Some(350), Some(5 << 20)));
+        assert_eq!((g.cache, g.estimate), (Some(40 << 20), false));
+        let Line::Group(g) = &lines[2] else { panic!() };
+        assert_eq!((g.count, g.swap, g.cache), (3, Some(7 << 20), None));
+
+        v.sort = Sort::Swap;
+        assert_eq!(show(&v), [panel, shell, "6", "8", tool], "missing last");
+        v.sort = Sort::Cpu;
+        assert_eq!(show(&v), [shell, panel, tool, "6", "8"]);
+        v.sort = Sort::Name;
+        v.ascending = true;
+        assert_eq!(show(&v), ["8", panel, shell, "6", tool], "A to Z");
+        v.group = false;
+        assert_eq!(show(&v), ["8", "4", "5", "7", "1", "6", "2", "3"]);
+        v.sort = Sort::Swap;
+        v.ascending = false;
+        assert_eq!(show(&v), ["3", "5", "4", "2", "1", "6", "7", "8"]);
+
+        // Every process appears once when all groups are open.
+        v.group = true;
+        v.expanded = build(&rows, &apps, &c, &v)
+            .into_iter()
+            .filter_map(|l| match l {
+                Line::Group(g) => Some(g.key),
+                _ => None,
+            })
+            .collect();
+        let mut all = indices(&build(&rows, &apps, &c, &v));
+        all.sort();
+        assert_eq!(all, (0..8).collect::<Vec<_>>());
+        // A search shows the matching processes with the total of the app.
+        v.query = "shell".into();
+        assert_eq!(show(&v), [shell, "1"]);
+        let Line::Group(g) = &build(&rows, &apps, &c, &v)[0] else {
+            panic!()
+        };
+        assert_eq!((g.shown, g.count), (1, 2));
+    }
+
+    /// As many processes as in a large scan, most of them programs of their
+    /// own, which is the most work for the groups.
+    #[test]
+    fn building_the_list_of_4096_rows_is_fast() {
+        const ROWS: u32 = 4096;
+        let mut apps = AppList {
+            apps: (0..400)
+                .map(|i| unit(&format!("app-{i}.scope"), mib(i), mib(i)))
+                .collect(),
+            ..Default::default()
+        };
+        let mut rows: Vec<_> = (0..ROWS)
+            .map(|i| {
+                let exe = format!("/usr/lib/programs/some-long-folder/program-{i}");
+                let mut r = row(i + 1, &format!("Program {i}"), &exe, Some(i as u64 % 700));
+                r.data.app = if i < 800 {
+                    Metric::Value(i % 400)
+                } else {
+                    Metric::Missing(Unavailable::Unsupported)
+                };
+                r
+            })
+            .collect();
+        apps.finish(&mut rows);
+        let c = Context {
+            policy: &Policy::default(),
+            budgets: &[],
+            findings: &[],
+        };
+        for group in [false, true] {
+            for sort in [Sort::Memory, Sort::Name] {
+                let v = View {
+                    group,
+                    sort,
+                    query: "program".into(),
+                    ..Default::default()
+                };
+                let mut lines = 0;
+                // The fastest of several runs, because other tests also run.
+                let time = (0..5)
+                    .map(|_| {
+                        let start = std::time::Instant::now();
+                        lines = build(&rows, &apps, &c, &v).len();
+                        start.elapsed()
+                    })
+                    .min()
+                    .unwrap();
+                eprintln!("4,096 rows, grouped {group}, by {sort:?}: {time:?}");
+                assert_eq!(lines, if group { 400 + 4096 - 800 } else { 4096 });
+                // A search through all groups for each row takes far longer.
+                let limit = if cfg!(debug_assertions) { 250 } else { 100 };
+                assert!(time < Duration::from_millis(limit), "{time:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_longest_figures_are_not_cut() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            for (column, text) in [
+                (1, "4194304".to_owned()),
+                (2, app_size(Some((1 << 30) - 1), true)),
+                (2, app_size(Some(1023 << 30), true)),
+                (3, percent(Some(1), Some(1))),
+                (4, app_size(Some((1 << 30) - 1), true)),
+                (6, cpu(Some(32_000))),
+            ] {
+                let font = egui::FontId::proportional(13.5);
+                let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text, font, Color::WHITE));
+                let room = COLUMNS[column].2 - 10.;
+                assert!(galley.size().x <= room, "{} of {room}", galley.size().x);
+            }
+        });
+    }
+
     #[test]
     fn narrow_tables_drop_columns() {
-        assert_eq!(layout(1200.).len(), 8);
+        let shown = |width| -> Vec<usize> { layout(width).iter().map(|c| c.0).collect() };
+        assert_eq!(shown(1200.), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        // The table in a window of the default size.
+        assert_eq!(shown(878.), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(COLUMNS[4].0, "Swap");
+        assert_eq!(shown(850.), [0, 1, 2, 3, 5, 6, 7, 8], "swap goes first");
+        assert_eq!(shown(700.), [0, 1, 2, 3, 5, 6, 8], "then the budget");
+        assert_eq!(shown(300.), [0, 1, 2]);
         let narrow = layout(500.);
-        assert!(narrow.len() < 8 && narrow[0].0 == 0);
-        assert!(
-            narrow
-                .iter()
-                .all(|c| c.1 + c.2 <= 500f32.max(120. + 64. + 92. + 60.))
-        );
+        assert!(narrow.iter().all(|c| c.1 + c.2 <= 500.));
     }
 }
