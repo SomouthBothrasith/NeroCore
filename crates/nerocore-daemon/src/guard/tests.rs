@@ -42,6 +42,8 @@ enum Answer {
     Closes(Duration),
     /// Ignores SIGTERM.
     Ignores,
+    /// Outlives even SIGKILL, as in an uninterruptible wait.
+    Survives,
 }
 
 #[derive(Default)]
@@ -82,6 +84,7 @@ impl World {
         self.signalled.get_or_insert_with(Instant::now);
         self.signals.push((now, pid, kill));
         let at = match (kill, self.answers.get(&pid).copied()) {
+            (_, Some(Answer::Survives)) => None,
             (true, _) => Some(now + Duration::from_millis(50)),
             (false, Some(Answer::Closes(after))) => Some(now + after),
             (false, _) => None,
@@ -645,7 +648,7 @@ fn the_allowance_and_too_little_freed_memory_stop_further_actions() {
     let mock = shortage(300 * MIB, Answer::Closes(Duration::ZERO), 10 * MIB);
     let mut engine = Engine::new(mock.clone());
     let report = engine.evaluate(&plan(), Level::Emergency, YES);
-    assert_eq!(report.stopped.as_deref(), Some(HALTED));
+    assert_eq!(report.stopped.as_deref(), Some(NO_GAIN));
     assert!(report.notice.unwrap().contains("tmpfs"));
     for _ in 0..3 {
         assert_eq!(
@@ -653,7 +656,7 @@ fn the_allowance_and_too_little_freed_memory_stop_further_actions() {
                 .evaluate(&plan(), Level::Emergency, YES)
                 .stopped
                 .as_deref(),
-            Some(HALTED)
+            Some(NO_GAIN)
         );
     }
     assert_eq!(mock.world().signals.len(), 1);
@@ -666,6 +669,137 @@ fn the_allowance_and_too_little_freed_memory_stop_further_actions() {
     mock.world().available = 300 * MIB;
     engine.evaluate(&plan(), Level::Emergency, YES);
     assert_eq!(mock.world().signals.len(), 2);
+}
+
+/// The processes signalled so far, without repeats.
+fn targets(mock: &Mock) -> Vec<u32> {
+    let mut pids: Vec<u32> = mock.world().signals.iter().map(|s| s.1).collect();
+    pids.dedup();
+    pids
+}
+
+#[test]
+fn a_helpful_action_that_leaves_memory_low_allows_another() {
+    // 300 MiB rises to 600, still below the 655 MiB close threshold.
+    let mock = shortage(300 * MIB, Answer::Ignores, 300 * MIB);
+    mock.world().frees.insert(100, GIB);
+    let mut engine = Engine::new(mock.clone());
+    let first = engine.evaluate(&plan(), Level::Emergency, YES);
+    assert_eq!(first.stopped, None);
+    let notice = first.notice.unwrap();
+    assert!(notice.contains("300 MiB before, 600 MiB now"), "{notice}");
+    assert!(
+        notice.ends_with("Memory is still low, so the guard may end another application."),
+        "{notice}"
+    );
+    assert_eq!(targets(&mock), [200]);
+
+    let second = engine.evaluate(&plan(), Level::Emergency, YES);
+    assert_eq!(targets(&mock), [200, 100]);
+    assert_eq!(second.stopped, None);
+    // Memory recovered, so nothing more is announced.
+    let notice = second.notice.unwrap();
+    assert!(notice.ends_with("1624 MiB now."), "{notice}");
+}
+
+#[test]
+fn a_pause_after_a_helpful_action_prevents_the_next() {
+    let mock = shortage(300 * MIB, Answer::Ignores, 300 * MIB);
+    let mut engine = Engine::new(mock.clone());
+    engine.evaluate(&plan(), Level::Emergency, YES);
+    // The pause arrives after the target was chosen, before the signal.
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let armed = || calls.fetch_add(1, Ordering::Relaxed) < 1;
+    assert_eq!(
+        engine.evaluate(&plan(), Level::Emergency, &armed),
+        Report::default()
+    );
+    let paused = Plan {
+        paused: true,
+        ..plan()
+    };
+    assert_eq!(
+        engine.evaluate(&paused, Level::Emergency, YES),
+        Report::default()
+    );
+    assert_eq!(targets(&mock), [200]);
+    engine.evaluate(&plan(), Level::Emergency, YES);
+    assert_eq!(targets(&mock), [200, 100], "only the pause held it back");
+}
+
+#[test]
+fn the_allowance_stops_a_chain_of_helpful_actions() {
+    let mut p = plan();
+    p.guard.max_actions = 2;
+    let mock = shortage(100 * MIB, Answer::Ignores, 100 * MIB);
+    {
+        let mut w = mock.world();
+        w.candidates.push(app(300, "/usr/bin/third", 100, 100));
+        w.frees.insert(100, 100 * MIB);
+        w.frees.insert(300, GIB);
+    }
+    let mut engine = Engine::new(mock.clone());
+    let first = engine.evaluate(&p, Level::Emergency, YES);
+    assert!(first.notice.unwrap().contains("may end another"));
+    let second = engine.evaluate(&p, Level::Emergency, YES);
+    assert_eq!(second.stopped, None);
+    // The allowance is used up: do not announce another action.
+    let notice = second.notice.unwrap();
+    assert!(notice.ends_with("Memory is still low."), "{notice}");
+    for _ in 0..3 {
+        let held = engine.evaluate(&p, Level::Emergency, YES);
+        assert!(held.stopped.unwrap().contains("limit of 2 actions"));
+    }
+    assert_eq!(targets(&mock), [200, 100]);
+}
+
+#[test]
+fn a_target_that_does_not_end_halts_the_guard() {
+    let mock = shortage(300 * MIB, Answer::Survives, GIB);
+    let mut engine = Engine::new(mock.clone());
+    let report = engine.evaluate(&plan(), Level::Emergency, YES);
+    assert_eq!(
+        outcomes(&report),
+        [(true, Outcome::Attempt), (true, Outcome::Failed)]
+    );
+    assert_eq!(report.stopped.as_deref(), Some(STILL_RUNNING));
+    let notice = report.notice.unwrap();
+    assert!(notice.contains("could not kill big (PID 200)"), "{notice}");
+    assert!(notice.ends_with(STILL_RUNNING), "{notice}");
+    // It halts even if memory rose meanwhile for another reason.
+    mock.world().available = 500 * MIB;
+    let held = engine.evaluate(&plan(), Level::Emergency, YES);
+    assert_eq!(held.stopped.as_deref(), Some(STILL_RUNNING));
+    assert_eq!(targets(&mock), [200]);
+}
+
+#[test]
+fn only_a_net_rise_counts_as_help() {
+    let halted = |frees: u64| {
+        let mock = shortage(300 * MIB, Answer::Ignores, frees);
+        Engine::new(mock)
+            .evaluate(&plan(), Level::Emergency, YES)
+            .stopped
+    };
+    assert_eq!(halted(HELPED_BYTES - 1).as_deref(), Some(NO_GAIN));
+    assert_eq!(halted(HELPED_BYTES), None);
+
+    // The target frees 300 MiB, but others take 280 MiB in the meantime.
+    let mock = shortage(300 * MIB, Answer::Ignores, 300 * MIB);
+    let world = mock.clone();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let armed = || {
+        // Asked for the second time after the last reading before the signal.
+        if calls.fetch_add(1, Ordering::Relaxed) == 1 {
+            world.world().available = 20 * MIB;
+        }
+        true
+    };
+    let mut engine = Engine::new(mock.clone());
+    let report = engine.evaluate(&plan(), Level::Emergency, &armed);
+    assert_eq!(report.stopped.as_deref(), Some(NO_GAIN));
+    engine.evaluate(&plan(), Level::Emergency, YES);
+    assert_eq!(targets(&mock), [200]);
 }
 
 #[test]

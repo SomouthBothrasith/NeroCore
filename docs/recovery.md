@@ -50,7 +50,14 @@ The guard runs in its own thread in the daemon. It checks memory every second, a
 4. Waits up to `term_wait_seconds`, checking every 100 ms. If memory recovers while the application closes, it stops waiting. If memory falls below the kill threshold, or the application is still running when the wait ends, it sends SIGKILL, to a whole scope through `cgroup.kill`. It then asks the kernel to free the killed processes' memory at once (`process_mrelease`, Linux 5.15 and later). A pause during the wait prevents the kill.
 5. Waits up to one second for the memory to return. It then writes the target, signals, outcome and available memory before and after to the recovery audit (`nerocore audit`), and sends a desktop notification if notifications are on.
 
-If memory is still below the close threshold after the process ended, the guard ends nothing more until memory recovers. Memory held by temporary files in RAM (tmpfs) or shared memory is not freed by ending a process. The guard ends at most `max_actions` processes per `window_seconds`. `nerocore guard show`, `doctor` and the dashboard show why it is holding back.
+If memory is still low after that, the next step depends on whether the action helped. It helped if the application ended and available memory rose by at least 64 MiB, measured from just before the signal to the end of step 5.
+
+- **It helped.** The guard stays ready. Its next check can end another application, after the same steps and checks.
+- **It did not help.** The guard ends nothing more until memory recovers. Memory held by temporary files in RAM (tmpfs) or shared memory is not freed by ending a process.
+
+The guard sees only the net change. If other applications take the memory as fast as it is freed, the guard counts that as no help and stops, although the action did free memory. This avoids ending one application after another without a visible gain, but it can leave a fast shortage to the kernel's OOM killer. Memory freed by something else at the same time can also make an action look helpful.
+
+In every case the guard acts at most `max_actions` times per `window_seconds`. `nerocore guard show`, `doctor` and the dashboard show why it is holding back.
 
 These rules always apply, whether or not the guard is on:
 
