@@ -462,8 +462,10 @@ impl App {
             }
             ui.separator();
         }
+        // Rules and protection name the installed program, even if this copy
+        // was replaced while running.
         let exe = match &row.executable {
-            Metric::Value(p) => Some(p.clone()),
+            Metric::Value(p) => Some(installed_path(p).to_owned()),
             _ => None,
         };
         let protected = exe

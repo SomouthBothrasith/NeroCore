@@ -4,7 +4,7 @@
 
 - Fixed protection being lost when a protected program is upgraded while it runs. The freeze guard could end it, and rule-based recovery could act on its children despite `track_children`. Budgets now count such a program too.
 - Fixed a long memory shortage filling the recovery audit with a repeated decision every second, which pushed out records of real actions.
-- Fixed the desktop app listing a program that was upgraded while it runs as a second application and hiding its budget rule. It no longer offers to close or terminate such a program, because the daemon always refuses.
+- Fixed the desktop app listing a program that was upgraded while it runs as a second application and hiding its budget rule. It no longer offers to close or terminate such a program, because the daemon always refuses. Protecting it or creating a rule for it now works.
 - Fixed the experimental macOS daemon failing requests that had not fully arrived when it accepted the connection.
 
 ## 0.1.0 — 2026-12-21
