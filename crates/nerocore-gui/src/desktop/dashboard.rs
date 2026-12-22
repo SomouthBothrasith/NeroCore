@@ -324,6 +324,8 @@ impl App {
             }
         }
         self.health(ui);
+        self.ram(ui);
+        let s = self.status.as_deref();
         let top = |ui: &mut Ui| {
             p.card().show(ui, |ui| {
                 ui.set_width(ui.available_width());

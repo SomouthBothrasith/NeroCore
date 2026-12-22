@@ -27,6 +27,11 @@ fn signature(h: &HistoryPage) -> Signature {
 pub enum Job {
     Action(Operation),
     Refresh,
+    /// Ask where all RAM is. Without `soon`, the answer comes with the next
+    /// poll, which usually draws a frame anyway.
+    Memory {
+        soon: bool,
+    },
     Stop,
     Start,
 }
@@ -38,6 +43,11 @@ pub enum Message {
     Scan(ProcessList),
     Budget(nerocore_ipc::Target, nerocore_engine::budget::Report),
     Result(Result<Response, String>),
+    /// When the answer arrived. `None` means that the daemon did not answer.
+    Memory(
+        Instant,
+        Option<Metric<Box<nerocore_engine::breakdown::Report>>>,
+    ),
     Offline(String),
     Notice(String),
 }
@@ -77,6 +87,7 @@ impl Client {
             let mut scan = Instant::now();
             let mut history = scan;
             let mut low = false;
+            let mut memory = false;
             let (mut config, mut journal, mut audit) = (None, None, None);
             loop {
                 match query(&dir, Request::Status) {
@@ -133,11 +144,28 @@ impl Client {
                         refresh = false;
                     }
                 }
+                if std::mem::take(&mut memory) {
+                    // Without a daemon, `last` is empty.
+                    let answer = match last.map(|_| query(&dir, Request::Memory)) {
+                        Some(Ok(Response::Memory(m))) => Some(m),
+                        _ => None,
+                    };
+                    if !send(Message::Memory(Instant::now(), answer)) {
+                        return;
+                    }
+                }
                 if dirty.replace(false) {
                     ctx.request_repaint();
                 }
                 let delay = Duration::from_secs(if low { 5 } else { 2 });
-                let reply = match rx.recv_timeout(delay) {
+                let until = Instant::now() + delay;
+                let job = loop {
+                    match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                        Ok(Job::Memory { soon: false }) => memory = true,
+                        job => break job,
+                    }
+                };
+                let reply = match job {
                     Ok(Job::Action(Operation::Budget { target })) => match call(Operation::Budget {
                         target: target.clone(),
                     }) {
@@ -156,6 +184,10 @@ impl Client {
                         }
                         Err(e) => Message::Result(Err(e)),
                     },
+                    Ok(Job::Memory { .. }) => {
+                        memory = true;
+                        continue;
+                    }
                     Ok(Job::Refresh) => {
                         refresh = true;
                         continue;

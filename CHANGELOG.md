@@ -9,6 +9,7 @@ Stop the running daemon before updating. Settings and history are kept.
 - `nerocore doctor` and the Automation page now show whether systemd-oomd, earlyoom or nohang also runs, and how many processes Linux itself ended because memory ran out. When Linux ends more, NeroCore records the number and sends a notification, at most one per warning cooldown. See [other out-of-memory killers](docs/recovery.md#other-out-of-memory-killers).
 - The CSV export has a new last column, `processes`.
 - `nerocore processes --json` and `nerocore top --json` now include each process's swap and app, and the list of apps.
+- Added **Where did my RAM go?** to the Dashboard. A bar and a list show the same groups as `nerocore memory`. Select a group for a plain explanation, and for files in RAM also the largest folders.
 
 ## 0.1.1 — 2026-12-22
 
