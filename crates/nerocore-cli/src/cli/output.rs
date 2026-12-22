@@ -1,6 +1,7 @@
 use nerocore_engine::{
+    apps::App,
     breakdown::{Kind, Report},
-    metrics::Metric,
+    metrics::{Metric, Unavailable},
 };
 use nerocore_ipc::{Event, GuardStatus, ProcessList, Status};
 use std::{
@@ -290,6 +291,129 @@ pub fn processes(mut list: ProcessList, limit: Option<usize>, as_json: bool) -> 
     Ok(())
 }
 
+/// The largest applications of one scan, without its process rows.
+#[derive(serde::Serialize)]
+pub struct Apps {
+    apps: Vec<App>,
+    /// Applications in the scan, before the limit.
+    found: usize,
+    /// The daemon's own limit was reached, so `found` is too low.
+    truncated: bool,
+    /// Why every total is an estimate, if this system reports no units.
+    units_unavailable: Option<Unavailable>,
+    age: Option<Duration>,
+    scan_truncated: bool,
+    scan_error: Option<Unavailable>,
+}
+
+impl Apps {
+    pub fn new(list: ProcessList, limit: usize) -> Self {
+        let mut apps = list.apps.apps;
+        let found = apps.len();
+        apps.sort_by_key(|a| {
+            Reverse(match a.app_bytes {
+                Metric::Value(n) => Some(n),
+                Metric::Missing(_) => None,
+            })
+        });
+        apps.truncate(limit);
+        Self {
+            apps,
+            found,
+            truncated: list.apps.truncated,
+            units_unavailable: list.apps.unavailable,
+            age: list.age,
+            scan_truncated: list.truncated,
+            scan_error: list.error,
+        }
+    }
+}
+
+pub fn apps(list: &Apps, out: &mut impl Write) -> io::Result<()> {
+    let Some(age) = list.age else {
+        return writeln!(out, "Waiting for the first process scan");
+    };
+    writeln!(
+        out,
+        "Scan age {:.1}s · {} of {} apps",
+        age.as_secs_f64(),
+        list.apps.len(),
+        list.found
+    )?;
+    if let Some(e) = list.scan_error {
+        writeln!(out, "Scan incomplete: {e:?}")?;
+    }
+    if list.scan_truncated || list.truncated {
+        writeln!(
+            out,
+            "Too many processes or apps. Some are missing, and process counts can be too low."
+        )?;
+    }
+    writeln!(
+        out,
+        "{:>14}  {:>14}  {:>14}  {:>9}  APP",
+        "APP MEMORY", "FILE CACHE", "SWAP", "PROCESSES"
+    )?;
+    // A dash keeps the columns readable. JSON has the reason.
+    let size = |value: Metric<u64>, estimate: bool| match value {
+        Metric::Value(_) if estimate => format!("~{}", bytes(value)),
+        Metric::Value(_) => bytes(value),
+        Metric::Missing(_) => "—".into(),
+    };
+    for a in &list.apps {
+        write!(
+            out,
+            "{:>14}  {:>14}  {:>14}  {:>9}  ",
+            size(a.app_bytes, a.estimate),
+            size(a.cache_bytes, false),
+            size(a.swap_bytes, a.estimate),
+            a.processes
+        )?;
+        match &a.name {
+            Metric::Value(n) => write!(out, "{}", printable(n))?,
+            Metric::Missing(_) => write!(out, "—")?,
+        }
+        match &a.unit {
+            Some(unit) => writeln!(out, "  ({})", printable(unit))?,
+            None => writeln!(out)?,
+        }
+    }
+    if list.apps.iter().any(|a| !a.estimate) {
+        writeln!(
+            out,
+            "\nApp memory is what the programs need, with shared memory counted once. Linux can free file cache.\nAn app is named after its largest program. A terminal also contains everything started in it."
+        )?;
+    }
+    if list.apps.iter().any(|a| a.estimate) {
+        writeln!(
+            out,
+            "\n~ Estimate: the memory of all processes added up. Memory they share counts more than once."
+        )?;
+    }
+    if list.units_unavailable.is_some() {
+        writeln!(
+            out,
+            "This system does not measure memory for each app, so all totals are estimates."
+        )?;
+    }
+    Ok(())
+}
+
+/// Names come from other programs. Control characters could change the
+/// terminal. A backslash stays, because systemd uses it in unit names.
+fn printable(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        // Quotes and backslashes escape to two characters, unprintable ones to more.
+        if c.is_control() || c.escape_debug().len() > 2 {
+            out.extend(c.escape_debug());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 pub fn pressure(s: &Status, as_json: bool) -> io::Result<()> {
     if as_json {
         return json(&serde_json::json!({
@@ -499,10 +623,7 @@ fn ram_folders(r: &Report, out: &mut impl Write) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nerocore_engine::{
-        breakdown::{Figures, RamFolder, RamFolders, breakdown},
-        metrics::Unavailable,
-    };
+    use nerocore_engine::breakdown::{Figures, RamFolder, RamFolders, breakdown};
 
     fn shown(shmem_mib: u64, folders: Metric<RamFolders>) -> String {
         let v = |mib: u64| Metric::Value(mib << 20);
@@ -519,6 +640,67 @@ mod tests {
         let mut out = Vec::new();
         super::memory(&Report { memory, folders }, &mut out).unwrap();
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn apps_are_sorted_limited_and_estimates_are_marked() {
+        let app = |name: &str, unit: Option<&str>, mib: Metric<u64>, estimate| App {
+            name: Metric::Value(name.into()),
+            unit: unit.map(Into::into),
+            processes: 3,
+            app_bytes: mib.map(|n| n << 20),
+            cache_bytes: Metric::Missing(Unavailable::Unsupported),
+            swap_bytes: Metric::Value(1 << 20),
+            estimate,
+            ..Default::default()
+        };
+        let unknown = Metric::Missing(Unavailable::Io);
+        let list = |unavailable| ProcessList {
+            budgets: vec![],
+            findings: vec![],
+            rows: vec![],
+            apps: nerocore_engine::apps::AppList {
+                apps: vec![
+                    app("lost", Some("lost.scope"), unknown, false),
+                    app("small", None, Metric::Value(5), true),
+                    app(
+                        "bad\u{1b}[2J",
+                        Some(r"app-x\x2dy-1.scope"),
+                        Metric::Value(900),
+                        false,
+                    ),
+                ],
+                truncated: false,
+                unavailable,
+            },
+            age: Some(Duration::ZERO),
+            truncated: false,
+            error: None,
+        };
+        let shown = |limit, unavailable| {
+            let mut out = Vec::new();
+            super::apps(&Apps::new(list(unavailable), limit), &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let text = shown(10, None);
+        let order = [
+            "bad\\u{1b}[2J  (app-x\\x2dy-1.scope)",
+            "small\n",
+            "lost  (lost.scope)",
+        ]
+        .map(|s| text.find(s).unwrap_or_else(|| panic!("{s}: {text}")));
+        assert!(order.is_sorted(), "{text}");
+        assert!(text.contains("     900.0 MiB               —         1.0 MiB          3  bad"));
+        assert!(text.contains("~5.0 MiB"), "{text}");
+        assert!(text.contains("counts more than once"), "{text}");
+        let text = shown(1, None);
+        assert!(
+            text.contains("1 of 3 apps") && !text.contains("small"),
+            "{text}"
+        );
+        assert!(!text.contains("Estimate"), "{text}");
+        let text = shown(10, Some(Unavailable::Unsupported));
+        assert!(text.contains("all totals are estimates"), "{text}");
     }
 
     #[test]

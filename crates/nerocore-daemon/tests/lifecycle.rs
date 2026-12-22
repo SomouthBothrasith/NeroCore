@@ -93,7 +93,14 @@ fn isolated_restart_stalled_reader_and_disconnect() {
                 panic!()
             };
             if batch.age.is_some() {
-                assert!(batch.rows.iter().any(|r| r.data.pid == child.0.id()));
+                let own = batch.rows.iter().find(|r| r.data.pid == child.0.id());
+                // In a unit or grouped by path, depending on where tests run.
+                let Metric::Value(app) = own.unwrap().data.app else {
+                    panic!("{own:?}")
+                };
+                let app = &batch.apps.apps[app as usize];
+                assert!(app.processes > 0);
+                assert!(matches!(app.app_bytes, Metric::Value(1..)), "{app:?}");
                 break;
             }
             wait();

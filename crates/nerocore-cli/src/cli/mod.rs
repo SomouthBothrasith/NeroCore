@@ -52,6 +52,11 @@ enum Command {
         #[arg(long,default_value_t=10,value_parser=clap::value_parser!(u32).range(1..=4096))]
         limit: u32,
     },
+    /// Show how much RAM each application really uses.
+    Apps {
+        #[arg(long,default_value_t=10,value_parser=clap::value_parser!(u32).range(1..=512))]
+        limit: u32,
+    },
     /// Manage the per-user daemon.
     #[command(subcommand)]
     Daemon(Lifecycle),
@@ -151,6 +156,18 @@ fn run(args: Args) -> io::Result<()> {
                 _ => None,
             };
             output::processes(list, limit, json)
+        }
+        Command::Apps { limit } => {
+            let Response::Processes(list) = query(dir, Request::Processes).map_err(live_error)?
+            else {
+                return Err(io::Error::other("invalid scan response"));
+            };
+            let apps = output::Apps::new(list, limit as usize);
+            if json {
+                output::json(&apps)
+            } else {
+                output::apps(&apps, &mut io::stdout().lock())
+            }
         }
         Command::Config(mode) => {
             let config = load(&paths.config).map_err(|e| {

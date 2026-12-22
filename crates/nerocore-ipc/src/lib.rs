@@ -155,6 +155,8 @@ pub struct ProcessList {
     pub budgets: Vec<nerocore_engine::budget::Usage>,
     pub findings: Vec<nerocore_engine::growth::GrowthFinding>,
     pub rows: Vec<ProcessSnapshot>,
+    /// The applications the rows belong to.
+    pub apps: nerocore_engine::apps::AppList,
     pub age: Option<Duration>,
     pub truncated: bool,
     pub error: Option<Unavailable>,
@@ -349,5 +351,76 @@ mod tests {
         let mut data = Vec::new();
         send_response(&mut data, &Response::Stopping).unwrap();
         assert_eq!(read_response(&data[..]).unwrap(), Response::Stopping);
+    }
+
+    /// The largest rows and apps a scan can hold, with long program paths.
+    #[test]
+    fn a_full_process_list_fits_in_one_response() {
+        use nerocore_engine::{
+            apps::{App, AppList, MAX_APPS},
+            growth::GrowthFinding,
+            metrics::Sample,
+            snapshot::{ProcessMetrics, Protection},
+        };
+        let big = Metric::Value(u64::MAX);
+        // JSON writes a control character as six bytes. Linux names have 15.
+        let name = Metric::Value("\u{1}".repeat(15));
+        let mut row = ProcessMetrics::new(u32::MAX);
+        row.start_ticks = big;
+        row.name = name.clone();
+        row.executable = Metric::Value(format!("/{}", "x".repeat(799)).into());
+        row.resident_bytes = big;
+        row.private_bytes = big;
+        row.virtual_bytes = big;
+        row.swap_bytes = big;
+        row.app = Metric::Value(MAX_APPS as u32 - 1);
+        row.growth_bytes_per_second = Metric::Value(i64::MIN);
+        row.cpu_bps = Metric::Value(u32::MAX);
+        row.parent_pid = Metric::Value(u32::MAX);
+        row.owner_id = Metric::Value(u32::MAX.to_string());
+        row.protection = Metric::Value(Protection::UserProtected);
+        let identity = row.identity().unwrap();
+        let time = Duration::new(u32::MAX.into(), 999_999_999);
+        let app = App {
+            name,
+            // A folder name has at most 255 bytes, and systemd uses backslashes.
+            unit: Some("\\".repeat(255)),
+            processes: u32::MAX,
+            app_bytes: big,
+            cache_bytes: big,
+            swap_bytes: big,
+            total_bytes: big,
+            estimate: false,
+        };
+        let finding = GrowthFinding {
+            identity,
+            score: 100,
+            from_bytes: u64::MAX,
+            to_bytes: u64::MAX,
+            elapsed_ms: u64::MAX,
+            explanation: "x".repeat(200),
+        };
+        let list = Response::Processes(ProcessList {
+            budgets: vec![],
+            findings: vec![finding; 4096],
+            rows: vec![
+                Sample {
+                    collected_at: time,
+                    data: row,
+                };
+                4096
+            ],
+            apps: AppList {
+                apps: vec![app; MAX_APPS],
+                truncated: true,
+                unavailable: None,
+            },
+            age: Some(time),
+            truncated: true,
+            error: None,
+        });
+        let mut data = Vec::new();
+        send_response(&mut data, &list).unwrap();
+        assert_eq!(read_response(&data[..]).unwrap(), list);
     }
 }

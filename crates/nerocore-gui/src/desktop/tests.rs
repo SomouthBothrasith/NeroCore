@@ -75,6 +75,7 @@ fn scan(n: usize) -> ProcessList {
             explanation: "Grew steadily for 10 minutes".into(),
         }],
         rows,
+        apps: Default::default(),
         age: Some(Duration::from_secs(1)),
         truncated: false,
         error: None,

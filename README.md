@@ -66,6 +66,7 @@ cargo build --workspace --release --locked
 ./target/release/nerocore status
 ./target/release/nerocore pressure
 ./target/release/nerocore memory
+./target/release/nerocore apps
 ./target/release/nerocore history
 ./target/release/nerocore top --limit 10
 ./target/release/nerocore doctor

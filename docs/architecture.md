@@ -47,14 +47,14 @@ The daemon manages up to 13 threads on Linux and 12 elsewhere, including the mai
 | Thread | Work | Bound |
 | --- | --- | --- |
 | main | Samples system memory, classifies pressure, forecasts and publishes the snapshot | Never blocks on a lock. A busy reader causes one skipped publish. |
-| `process-scan` | Scans processes, scores growth, sums budgets | One pending scan request. Up to 4096 rows per batch. |
+| `process-scan` | Scans processes, measures apps, scores growth, sums budgets | One pending scan request. Up to 4096 rows and 512 apps per batch. |
 | `recovery` | Plans and authorizes recovery and dispatches approved actions | Woken immediately on a rise to Critical or Emergency, otherwise once a second. |
 | `freeze-guard` | Checks severe shortages independently on Linux | Off by default. When armed, a busy guard plan makes the sampler retry at the fastest interval (100 ms) without waiting for the lock. |
 | `desktop-warning` | Delivers desktop warnings | One queued and one in-flight warning. A two-second D-Bus timeout. |
 | `history` | Writes the history and audit journals | 64-record queue. Overflow is counted and dropped. |
 | `local-ipc` | Accepts client connections | Up to 6 concurrent client threads, including up to 4 subscriptions. |
 
-Disk writes, notification delivery and client I/O never run on the sampling thread. The critical path reuses an 8 KiB read buffer for procfs. Each classification formats two short explanation strings. Collections are bounded: 256 system samples or five minutes, 4096 process rows, 80 points for each of up to 4096 growth series, and 64 planner records.
+Disk writes, notification delivery and client I/O never run on the sampling thread. The critical path reuses an 8 KiB read buffer for procfs. Each classification formats two short explanation strings. Collections are bounded: 256 system samples or five minutes, 4096 process rows, 512 apps, 80 points for each of up to 4096 growth series, and 64 planner records.
 
 ## Emergency path
 
@@ -111,6 +111,34 @@ These figures are left in Other on purpose:
 `meminfo` is not read at one instant, and the other files are read just after it. Memory that moves in between can be counted twice. If the groups exceed `MemTotal`, the excess is taken off Free first, then file cache, reclaimable kernel memory, compressed swap, shared memory, apps and kernel. `excess_bytes` reports it, and Other is zero, never negative. A figure the kernel does not report is listed in `missing` with a reason, and its memory is part of Other. A group with no figures at all has a reason instead of a size. Without `Shmem`, the file cache has no size either.
 
 The answer also lists up to 16 of the largest tmpfs mounts from `/proc/self/mountinfo`. A mount is queried only if its path crosses local file systems and nothing covers it, because a dead network mount can hang the caller. A file system mounted in several places is listed once and empty ones are left out. Mounts that are covered, unsafe to query, without a size limit or inaccessible are counted in `unchecked`. Mounts inside containers and other private mount namespaces are not visible at all. Files in a tmpfs can be partly in swap, so mounts can add up to more than the group. Mount paths can contain user names. They go only to the client that asked and never to history or logs.
+
+## Memory per app
+
+Adding up the resident memory of an app's processes counts the memory they share once for each process. On Linux, a desktop that uses systemd starts each app in its own scope or service, and the kernel counts every page of that unit once. The process scan uses those figures. `nerocore apps` prints them, and the `processes` answer carries them in `apps`. The reading is in [`linux/apps.rs`](../crates/nerocore-platform/src/linux/apps.rs), the grouping in [`apps.rs`](../crates/nerocore-engine/src/apps.rs).
+
+| Figure | Source in the unit's cgroup folder |
+| --- | --- |
+| App memory, `app_bytes` | `anon + shmem` of `memory.stat` |
+| File cache, `cache_bytes` | `file - shmem` of `memory.stat`, because `file` includes `shmem` |
+| Swap, `swap_bytes` | `memory.swap.current` |
+| Total, `total_bytes` | `memory.current`, which adds file cache and kernel memory. It makes apps look too big, so it is only in the JSON output. |
+
+**Finding apps.** The scan reads `/proc/PID/cgroup` of each process and takes the first `.scope` or `.service` below the user's `app.slice`. Slices in between are followed, because systemd nests them: GNOME Terminal and programs started over D-Bus get a slice of their own, such as `app-NAME.slice/NAME.service`. Groups that an app creates inside its own unit belong to the app. A unit is read once per scan, when its first process is seen, so a unit without processes is not listed. The list holds 512 apps, and `truncated` says when there were more. Which apps are left out does not depend on their size.
+
+**Names.** Units are often named after the launcher. An app opened from fuzzel runs in `app-niri-fuzzel-PID.scope`. NeroCore therefore finds the largest process in the unit and uses the name of the process that first ran the same program. The unit is shown as a detail, written as systemd writes it, with `\x2d` for a hyphen. The name can change between scans when another program becomes the largest. The unit does not change while the app runs.
+
+**Estimates.** Programs outside `app.slice`, such as the compositor, are grouped by installed program path, if the path is readable. That excludes most system services. Their app memory is the added resident memory and is marked with `estimate`. It counts shared memory more than once and includes mapped program files, so it is not comparable with a measured app. A unit without figures, for example without the memory controller, is estimated in the same way. Without cgroup v2, and on Windows and macOS, every app is an estimate and `unavailable` has the reason.
+
+Limits of the measured figures:
+
+- A terminal's unit contains everything started in that terminal, including builds. It is one app here.
+- Memory is charged to the unit that touched it first. Shared memory and cached files that several apps use appear in only one of them.
+- Memory stays charged to a unit after the process that used it has ended, until it is freed or the unit ends. Files in a tmpfs such as `/tmp` can keep app memory high.
+- App memory does not match the [memory breakdown](#memory-breakdown). `anon` is part of Apps there and `shmem` is part of Files in RAM and shared memory. The breakdown also covers the whole system.
+- Memory that graphics drivers take for an app may not be charged to it.
+- Swap of one process is `VmSwap`, which leaves out shared memory. The swap of a unit includes it.
+
+App and unit names go only to clients of the same user, never to history or logs.
 
 The dashboard and the tray agent each hold a lock file and a private socket (`dashboard.sock`, `agent.sock`) in the same runtime directory. These accept one short text command per connection from the same user, such as `focus`, `page:3` or `quit`.
 

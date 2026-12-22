@@ -26,6 +26,8 @@ fn config_and_failure_codes_without_any_daemon() {
         (&["top", "--limit", "0"][..], 2),
         (&["status"], 3),
         (&["memory"], 3),
+        (&["apps", "--limit", "513"], 2),
+        (&["apps"], 3),
         (&["daemon", "stop"], 4),
     ] {
         assert!(run(args, code)["error"].is_string());

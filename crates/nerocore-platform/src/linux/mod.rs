@@ -1,4 +1,5 @@
 //! Linux measurement and process-control adapters. No cmdline or environ reads.
+mod apps;
 mod breakdown;
 mod budget;
 pub mod control;

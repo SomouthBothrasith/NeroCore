@@ -13,6 +13,7 @@ pub struct Processes {
     previous: CpuMap,
     next: CpuMap,
     private_offset: usize,
+    units: apps::Units,
 }
 
 #[derive(Default)]
@@ -73,7 +74,7 @@ fn private(text: Result<&str, Unavailable>) -> Metric<u64> {
     }))
 }
 
-fn stat_error(e: io::Error) -> Unavailable {
+pub(super) fn stat_error(e: io::Error) -> Unavailable {
     if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) {
         Unavailable::ProcessExited
     } else {
@@ -101,20 +102,33 @@ fn scan_stat(file: &File, pid: u32) -> Result<(ProcessMetrics, u64), Unavailable
     stat(pid, &String::from_utf8_lossy(&buf[..n]))
 }
 
-fn owner(path: &Path) -> Result<String, Unavailable> {
-    // Only the real UID is needed. Ignore a partial last line and fall back
-    // to the complete record if a kernel places Uid further down.
-    let mut buf = [0; 1024];
-    let n = File::open(path)
-        .and_then(|f| f.read_at(&mut buf, 0))
-        .map_err(reason)?;
-    if let Some(end) = buf[..n].iter().rposition(|&b| b == b'\n')
-        && let Ok(prefix) = std::str::from_utf8(&buf[..end])
-        && let Ok(uid) = field(prefix, "Uid:")
-    {
-        return Ok(uid.to_string());
+/// The real UID and the private memory in swap.
+fn status(path: &Path) -> (Metric<String>, Metric<u64>) {
+    fn fields(bytes: &[u8]) -> (Metric<String>, Metric<u64>) {
+        let text = String::from_utf8_lossy(bytes);
+        (
+            metric(field(&text, "Uid:").map(|v| v.to_string())),
+            metric(kib(&text, "VmSwap:")),
+        )
     }
-    field(&read(path)?, "Uid:").map(|v| v.to_string())
+    // The kernel formats the whole record for any read. It is about 1.5 KiB,
+    // unless the user is in very many groups.
+    let mut buf = [0; 4096];
+    let read = File::open(path).and_then(|f| f.read_at(&mut buf, 0));
+    match read {
+        Ok(n) if n < buf.len() => fields(&buf[..n]),
+        Ok(_) => match fs::read(path) {
+            Ok(all) => fields(&all),
+            Err(e) => {
+                let e = reason(e);
+                (Metric::Missing(e), Metric::Missing(e))
+            }
+        },
+        Err(e) => {
+            let e = reason(e);
+            (Metric::Missing(e), Metric::Missing(e))
+        }
+    }
 }
 
 fn usage(old: Option<&(Duration, u64)>, at: Duration, ticks: u64) -> Result<u32, Unavailable> {
@@ -132,6 +146,12 @@ fn usage(old: Option<&(Duration, u64)>, at: Duration, ticks: u64) -> Result<u32,
 }
 
 impl Processes {
+    /// The application units found by the last scan. Pass its rows to
+    /// [`AppList::finish`](nerocore_engine::apps::AppList::finish).
+    pub fn apps(&mut self) -> nerocore_engine::apps::AppList {
+        self.units.take()
+    }
+
     fn collect(
         &mut self,
         path: &Path,
@@ -142,7 +162,7 @@ impl Processes {
         let file = File::open(path.join("stat")).map_err(stat_error)?;
         let (mut row, ticks) = scan_stat(&file, pid)?;
         let id = row.identity()?;
-        row.owner_id = metric(owner(&path.join("status")));
+        (row.owner_id, row.swap_bytes) = status(&path.join("status"));
         row.executable = metric(
             fs::read_link(path.join("exe"))
                 .map_err(reason)
@@ -153,6 +173,10 @@ impl Processes {
         );
         if matches!(row.virtual_bytes, Metric::Value(1..)) {
             row.private_bytes = budget.measure(|| read(path.join("smaps_rollup")));
+            row.app = self.units.locate(path);
+        } else {
+            // Kernel threads and zombies belong to no application.
+            row.app = Metric::Missing(Unavailable::Unsupported);
         }
         if scan_stat(&file, pid)?.0.identity()? != id {
             return Err(Unavailable::ProcessExited);
@@ -184,6 +208,7 @@ impl ProcessScanner for Processes {
         visit: &mut dyn FnMut(ProcessSnapshot),
     ) -> Result<(), Unavailable> {
         self.next.clear();
+        self.units.begin();
         let mut budget = PrivateBudget {
             skip: self.private_offset,
             ..Default::default()
@@ -234,16 +259,23 @@ mod tests {
     }
 
     #[test]
-    fn owner_requires_a_complete_uid_field() {
+    fn owner_and_swap_are_read_whole_or_reported_missing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("status");
-        for padding in [0, 1012, 2048] {
-            let text = format!("{}\nUid:\t12345678\t42\t42\t42\n", " ".repeat(padding));
+        // Long group lists can push a field past the first read, or cut it.
+        for padding in [0, 4070, 4090, 9000] {
+            let groups = " ".repeat(padding);
+            let text = format!("Groups:{groups}\nUid:\t12345678\t42\nVmSwap:\t  120 kB\n");
             fs::write(&path, text).unwrap();
-            assert_eq!(owner(&path).unwrap(), "12345678");
+            let expected = (Metric::Value("12345678".into()), Metric::Value(120 << 10));
+            assert_eq!(status(&path), expected);
         }
+        // Kernel threads have no VmSwap.
+        fs::write(&path, b"Name:\t\xff\nUid:\t0\t0\n").unwrap();
+        let unsupported = Metric::Missing(Unavailable::Unsupported);
+        assert_eq!(status(&path), (Metric::Value("0".into()), unsupported));
         fs::write(&path, "Name: example\n").unwrap();
-        assert_eq!(owner(&path), Err(Unavailable::Unsupported));
+        assert_eq!(status(&path).0, Metric::Missing(Unavailable::Unsupported));
     }
 
     #[test]

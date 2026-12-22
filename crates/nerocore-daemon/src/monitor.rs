@@ -70,6 +70,7 @@ pub struct Batch {
     pub findings: Vec<GrowthFinding>,
     pub at: Option<Duration>,
     pub rows: Vec<ProcessSnapshot>,
+    pub apps: nerocore_engine::apps::AppList,
     pub truncated: bool,
     pub error: Option<Unavailable>,
 }
@@ -229,6 +230,8 @@ fn scan_loop(
                 }
             })
             .err();
+        batch.apps = scanner.apps();
+        batch.apps.finish(&mut batch.rows);
         batch.findings = tracker.scan(
             &mut batch.rows,
             batch.error.is_none() && !batch.truncated,

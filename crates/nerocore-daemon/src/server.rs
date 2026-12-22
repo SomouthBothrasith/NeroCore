@@ -151,6 +151,7 @@ impl Service {
                 let list = ProcessList {
                     budgets: batch.budgets.clone(),
                     rows: batch.rows.clone(),
+                    apps: batch.apps.clone(),
                     findings: batch.findings.clone(),
                     age: batch.at.map(|at| now().saturating_sub(at)),
                     truncated: batch.truncated,

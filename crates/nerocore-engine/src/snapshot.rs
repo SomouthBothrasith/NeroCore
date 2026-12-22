@@ -72,6 +72,10 @@ pub struct ProcessMetrics {
     pub resident_bytes: Metric<u64>,
     pub private_bytes: Metric<u64>,
     pub virtual_bytes: Metric<u64>,
+    /// Private memory in swap. Shared memory in swap is not included.
+    pub swap_bytes: Metric<u64>,
+    /// Position in the [`AppList`](crate::apps::AppList) of the same scan.
+    pub app: Metric<u32>,
     pub growth_bytes_per_second: Metric<i64>,
     /// 10,000 basis points per logical core. May exceed 100%.
     pub cpu_bps: Metric<u32>,
@@ -93,6 +97,8 @@ impl ProcessMetrics {
             resident_bytes: Metric::default(),
             private_bytes: Metric::default(),
             virtual_bytes: Metric::default(),
+            swap_bytes: Metric::default(),
+            app: Metric::default(),
             growth_bytes_per_second: Metric::default(),
             cpu_bps: Metric::default(),
             parent_pid: Metric::default(),

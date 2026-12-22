@@ -64,6 +64,15 @@ impl SystemSampler for System {
 pub struct Processes {
     previous: HashMap<ProcessIdentity, (Duration, u64)>,
 }
+impl Processes {
+    /// This system has no application units. Programs are grouped by path.
+    pub fn apps(&mut self) -> nerocore_engine::apps::AppList {
+        nerocore_engine::apps::AppList {
+            unavailable: Some(Unavailable::Unsupported),
+            ..Default::default()
+        }
+    }
+}
 impl ProcessScanner for Processes {
     fn scan_processes(
         &mut self,
