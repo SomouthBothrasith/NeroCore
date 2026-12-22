@@ -101,4 +101,4 @@ nerocore doctor --report
 | Architecture, storage and privacy | [docs/architecture.md](docs/architecture.md) |
 | Measurements and tests | [docs/validation.md](docs/validation.md) |
 
-To work on NeroCore, read the [contribution guide](CONTRIBUTING.md). NeroCore is licensed under [MIT](LICENSE).
+To help with testing, follow the 15-minute [testing checklist](docs/testing-checklist.md). To work on NeroCore, read the [contribution guide](CONTRIBUTING.md). NeroCore is licensed under [MIT](LICENSE).
