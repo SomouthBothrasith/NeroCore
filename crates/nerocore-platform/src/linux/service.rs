@@ -38,6 +38,22 @@ struct State {
     program: Option<PathBuf>,
 }
 
+/// The session bus, if the runtime folder is the one of this user's login.
+fn bus(uid: u32, env: impl Fn(&str) -> Option<OsString>) -> Result<OsString, String> {
+    let runtime = format!("/run/user/{uid}");
+    if env("XDG_RUNTIME_DIR").is_none_or(|p| Path::new(&p) != Path::new(&runtime)) {
+        return Err(format!("XDG_RUNTIME_DIR is not {runtime}"));
+    }
+    let bus = env("DBUS_SESSION_BUS_ADDRESS")
+        .filter(|a| !a.is_empty())
+        .unwrap_or_else(|| format!("unix:path=/run/user/{uid}/bus").into());
+    // A trailing GUID identifies the bus instance, not another address.
+    Ok(match bus.to_str().and_then(|b| b.split_once(",guid=")) {
+        Some((address, _)) => address.into(),
+        None => bus,
+    })
+}
+
 /// Home folder and session bus, if every other path is at its default.
 /// Otherwise the service and this client could mean different daemons.
 fn session(
@@ -47,24 +63,72 @@ fn session(
     // The same rule as the `directories` crate: relative paths do not count.
     let path = |name| env(name).map(PathBuf::from).filter(|p| p.is_absolute());
     let home = path("HOME").ok_or("HOME is not set")?;
-    let runtime = PathBuf::from(format!("/run/user/{uid}"));
-    if path("XDG_RUNTIME_DIR").as_ref() != Some(&runtime) {
-        return Err(format!("XDG_RUNTIME_DIR is not {}", runtime.display()));
-    }
+    let bus = bus(uid, &env)?;
     for (name, default) in FOLDERS {
         if path(name).is_some_and(|p| p != home.join(default)) {
             return Err(format!("{name} is not the default"));
         }
     }
-    let bus = env("DBUS_SESSION_BUS_ADDRESS")
-        .filter(|a| !a.is_empty())
-        .unwrap_or_else(|| format!("unix:path=/run/user/{uid}/bus").into());
-    // A trailing GUID identifies the bus instance, not another address.
-    let bus = match bus.to_str().and_then(|b| b.split_once(",guid=")) {
-        Some((address, _)) => address.into(),
-        None => bus,
-    };
     Ok((home, bus))
+}
+
+/// Check that `systemctl` reaches the user manager of this session.
+pub(super) fn same_manager(
+    systemctl: &[OsString],
+    uid: u32,
+    env: impl Fn(&str) -> Option<OsString>,
+) -> Result<(), String> {
+    let ours = bus(uid, env)?;
+    let theirs = manager_environment(systemctl)?;
+    let theirs = bus(uid, |name| variable(&theirs, name))
+        .map_err(|e| format!("in the systemd user manager, {e}"))?;
+    if ours != theirs {
+        return Err("the systemd user manager has a different session bus".into());
+    }
+    Ok(())
+}
+
+fn manager_environment(systemctl: &[OsString]) -> Result<String, String> {
+    user(systemctl, &["show-environment"])
+        .map_err(|e| format!("the systemd user manager is not available: {e}"))
+}
+
+fn variable(environment: &str, name: &str) -> Option<OsString> {
+    environment.lines().find_map(|l| {
+        let value = l.strip_prefix(name)?.strip_prefix('=')?;
+        Some(value.into())
+    })
+}
+
+/// Output of one `systemctl --user` call.
+pub(super) fn user(systemctl: &[OsString], args: &[&str]) -> Result<String, String> {
+    let options = ["--user", "--no-pager", "--no-ask-password"];
+    call(systemctl, "systemctl", &[&options, args].concat())
+}
+
+/// Output of one systemd tool. It has its own timeouts, but a client must not
+/// wait that long for a user manager that hangs.
+pub(super) fn call(program: &[OsString], name: &str, args: &[&str]) -> Result<String, String> {
+    let child = Command::new(&program[0])
+        .args(&program[1..])
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not run {name} ({e})"))?;
+    let (done, result) = mpsc::sync_channel(1);
+    thread::spawn(move || done.send(child.wait_with_output()));
+    let output = result
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|_| format!("{name} did not answer"))?
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        let text = String::from_utf8_lossy(&output.stderr);
+        let line = text.lines().next().unwrap_or("it failed without a message");
+        return Err(line.trim().to_owned());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// The service, if it is safe to use for the daemon at `exe`. The error says
@@ -88,16 +152,9 @@ fn choose(
     // manager that has nothing to do with this client.
     let ours = session(uid, env)?;
     let service = Service { systemctl };
-    let theirs = service
-        .run(&["show-environment"])
-        .map_err(|e| format!("the systemd user manager is not available: {e}"))?;
-    let theirs = session(uid, |name| {
-        theirs.lines().find_map(|l| {
-            let value = l.strip_prefix(name)?.strip_prefix('=')?;
-            Some(value.into())
-        })
-    })
-    .map_err(|e| format!("in the systemd user manager, {e}"))?;
+    let theirs = manager_environment(&service.systemctl)?;
+    let theirs = session(uid, |name| variable(&theirs, name))
+        .map_err(|e| format!("in the systemd user manager, {e}"))?;
     if ours != theirs {
         return Err("the systemd user manager has a different HOME or session bus".into());
     }
@@ -128,30 +185,8 @@ fn in_service(cgroup: &str) -> bool {
 }
 
 impl Service {
-    /// Output of one systemctl call. It has its own timeouts, but a client
-    /// must not wait that long for a user manager that hangs.
     fn run(&self, args: &[&str]) -> Result<String, String> {
-        let child = Command::new(&self.systemctl[0])
-            .args(&self.systemctl[1..])
-            .args(["--user", "--no-pager", "--no-ask-password"])
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("could not run systemctl ({e})"))?;
-        let (done, result) = mpsc::sync_channel(1);
-        thread::spawn(move || done.send(child.wait_with_output()));
-        let output = result
-            .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| "systemctl did not answer")?
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            let text = String::from_utf8_lossy(&output.stderr);
-            let line = text.lines().next().unwrap_or("systemctl failed");
-            return Err(line.trim().to_owned());
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        user(&self.systemctl, args)
     }
 
     fn show(&self) -> Result<State, String> {

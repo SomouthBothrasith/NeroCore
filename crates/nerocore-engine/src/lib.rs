@@ -7,6 +7,7 @@ pub mod budget;
 pub mod config;
 pub mod growth;
 pub mod killers;
+pub mod limit;
 pub mod metrics;
 pub mod prediction;
 pub mod pressure;

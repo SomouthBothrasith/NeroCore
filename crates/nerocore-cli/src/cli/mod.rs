@@ -1,6 +1,7 @@
 mod control;
 mod lifecycle;
 mod output;
+mod run;
 
 use clap::{Parser, Subcommand};
 use nerocore_engine::metrics::{Metric, Unavailable};
@@ -12,6 +13,7 @@ use nerocore_ipc::{
 use nerocore_platform::storage::{Paths, load};
 use serde_json::json;
 use std::{
+    ffi::OsString,
     io::{self, Write},
     path::Path,
     process::ExitCode,
@@ -65,6 +67,13 @@ enum Command {
     Config(ConfigCommand),
     /// Diagnose configuration, IPC and collection health.
     Doctor,
+    /// Run a command with a memory limit, so that a big job cannot use all of
+    /// the RAM. Linux only.
+    ///
+    /// Returns the command's exit code, or 128 plus the signal that ended it.
+    /// 125 means that NeroCore could not start it with the limit, 126 that
+    /// the command cannot be run and 127 that it was not found.
+    Run(run::Run),
 }
 
 #[derive(Subcommand)]
@@ -102,11 +111,11 @@ fn live_error(e: io::Error) -> io::Error {
     )
 }
 
-fn run(args: Args) -> io::Result<()> {
+fn run(command: Command, json: bool) -> io::Result<()> {
     let paths = Paths::discover()?;
     let dir = &paths.runtime;
-    let json = args.json;
-    match args.command {
+    match command {
+        Command::Run(_) => unreachable!("handled in main"),
         Command::Control(cmd) => control::run(dir, cmd, json),
         Command::History => {
             let Response::History(page) = query(dir, Request::History).map_err(live_error)? else {
@@ -151,7 +160,7 @@ fn run(args: Args) -> io::Result<()> {
             else {
                 return Err(io::Error::other("invalid scan response"));
             };
-            let limit = match args.command {
+            let limit = match command {
                 Command::Top { limit } => Some(limit as usize),
                 _ => None,
             };
@@ -268,25 +277,51 @@ fn run(args: Args) -> io::Result<()> {
     }
 }
 
+fn report_error(message: &str, json: bool) {
+    if json {
+        eprintln!("{}", json!({"error":message}));
+    } else {
+        eprintln!("nerocore: {message}");
+    }
+}
+
+/// Exit code for wrong arguments. `run` keeps 2 for its command.
+fn usage_code(mut own: impl Iterator<Item = OsString>) -> u8 {
+    // The options before a subcommand take no values.
+    match own.find(|a| !a.as_encoded_bytes().starts_with(b"-")) {
+        Some(command) if command == "run" => run::FAILED,
+        _ => 2,
+    }
+}
+
 pub fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    if let Some(code) = nerocore_platform::linux::limit::gate() {
+        return code;
+    }
     let args = match Args::try_parse() {
         Ok(args) => args,
-        Err(e) if e.use_stderr() && std::env::args_os().any(|a| a == "--json") => {
-            eprintln!("{}", json!({"error":e.to_string()}));
-            return ExitCode::from(2);
+        Err(e) if e.use_stderr() => {
+            // Arguments after `--` belong to the command of `run`.
+            let own = || std::env::args_os().skip(1).take_while(|a| a != "--");
+            if own().any(|a| a == "--json") {
+                report_error(&e.to_string(), true);
+            } else {
+                let _ = e.print();
+            }
+            return ExitCode::from(usage_code(own()));
         }
         Err(e) => e.exit(),
     };
     let json = args.json;
-    match run(args) {
+    if let Command::Run(args) = args.command {
+        return run::run(args, json);
+    }
+    match run(args.command, json) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => {
-            if json {
-                eprintln!("{}", json!({"error":e.to_string()}));
-            } else {
-                eprintln!("nerocore: {e}");
-            }
+            report_error(&e.to_string(), json);
             ExitCode::from(match e.kind() {
                 io::ErrorKind::NotConnected => 3,
                 io::ErrorKind::Interrupted => 4,

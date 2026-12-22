@@ -414,7 +414,7 @@ impl App {
             ui,
             p,
             "Processes ended by Linux",
-            "Linux ends processes itself when memory runs out on the whole computer or in one app or container with a limit. NeroCore did not do this and does not know which processes they were.",
+            "Linux ends processes itself when memory runs out on the whole computer or in one app or container with a limit, also a limit set with NeroCore. Linux chose what to end, and NeroCore does not know which processes they were.",
             |ui| {
                 let kills = self.history.events.iter().rev();
                 let kills = kills.filter_map(|r| match r.event {

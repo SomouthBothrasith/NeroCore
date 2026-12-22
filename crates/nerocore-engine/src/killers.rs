@@ -156,9 +156,9 @@ fn processes(n: u64) -> String {
     format!("{n} process{}", if n == 1 { "" } else { "es" })
 }
 
-/// Which limit was reached is not known from the counter.
-const WHICH_MEMORY: &str =
-    "This can be the memory of the whole computer, or the limit of one app or container.";
+/// Which limit was reached is not known from the counter. It can be one that
+/// the user set with `nerocore run` or the `enforce` step.
+const WHICH_MEMORY: &str = "This can be the memory of the whole computer, or the limit of one app or container, also a limit set with NeroCore. Linux chose what to end, not NeroCore.";
 
 /// The kernel's kills: `total` since the computer started, `seen` of them since
 /// the daemon started. `None` if the system does not report them.
@@ -178,7 +178,7 @@ pub fn kernel_text(total: Metric<u64>, seen: Metric<u64>) -> Option<String> {
         n => format!("{n} of them while NeroCore was running"),
     };
     Some(format!(
-        "Since the computer started, Linux ended {} because memory ran out, {when}. {WHICH_MEMORY} NeroCore did not do this.",
+        "Since the computer started, Linux ended {} because memory ran out, {when}. {WHICH_MEMORY}",
         processes(total)
     ))
 }
@@ -188,7 +188,7 @@ pub fn kernel_notice(count: u64) -> (&'static str, String) {
     (
         "Linux ended a program",
         format!(
-            "Linux ended {} because memory ran out. {WHICH_MEMORY} NeroCore did not do this.",
+            "Linux ended {} because memory ran out. {WHICH_MEMORY}",
             processes(count)
         ),
     )
@@ -363,7 +363,7 @@ mod tests {
         assert!(one.contains("ended 1 process because"));
         assert!(two.contains("ended 2 processes because"));
         for text in [&one, &two] {
-            assert!(text.contains("one app or container") && text.contains("NeroCore did not"));
+            assert!(text.contains("one app or container"));
         }
         let v = Metric::Value;
         let kernel = |total, seen| kernel_text(v(total), v(seen)).unwrap();
@@ -373,6 +373,12 @@ mod tests {
         assert!(kernel(2, 2).contains(", all while NeroCore was running"));
         assert!(kernel(1, 0).contains("1 process because memory ran out, before"));
         assert!(kernel(1, 1).contains(", while NeroCore was running"));
+        // A limit set with NeroCore can be the reason, so do not deny it.
+        for text in [&one, &two, &kernel(3, 1)] {
+            assert!(text.contains("also a limit set with NeroCore"), "{text}");
+            assert!(text.ends_with("Linux chose what to end, not NeroCore."));
+            assert!(!text.contains("did not do this"), "{text}");
+        }
         assert_eq!(kernel_text(v(3), Metric::default()), None);
         assert_eq!(
             kernel_text(Metric::Missing(Unavailable::Unsupported), v(0)),
