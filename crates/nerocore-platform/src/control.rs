@@ -49,6 +49,14 @@ pub struct GuardCandidate {
     pub scope: Option<String>,
 }
 
+/// A process between a candidate and the program that started everything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuardAncestor {
+    pub executable: PathBuf,
+    pub parent_pid: u32,
+    pub start_ticks: u64,
+}
+
 /// What the freeze guard needs from the system. Tests replace the clock.
 pub trait GuardSystem: Send {
     fn now(&self) -> Duration;
@@ -62,6 +70,10 @@ pub trait GuardSystem: Send {
     /// application scopes. NeroCore, session services and system processes
     /// are never listed.
     fn candidates(&mut self, out: &mut Vec<GuardCandidate>) -> Result<(), String>;
+    /// One of the user's processes, whether or not it is a candidate. `None`
+    /// where the user's own programs end: at another user's process, the
+    /// systemd user manager or the first process. An error means unknown.
+    fn ancestor(&mut self, pid: u32) -> Result<Option<GuardAncestor>, String>;
     /// Keep the guard's code, the calling thread's working stack and the
     /// guard's buffers in RAM, within the user's lock limit. Returns the
     /// bytes locked, or why nothing was.

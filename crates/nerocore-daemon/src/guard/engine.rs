@@ -211,6 +211,43 @@ impl<S: GuardSystem> Engine<S> {
         }
     }
 
+    /// Take descendants of a protected rule that tracks children off the list.
+    /// Their protected ancestor may not be a candidate itself, for example a
+    /// service or a program of a text login. One whose ancestors are unknown
+    /// goes, too.
+    fn drop_tracked(&mut self, policy: &Policy) {
+        let tracked: Vec<&Path> = policy
+            .rules
+            .iter()
+            .filter(|r| r.protected && r.track_children)
+            .flat_map(|r| r.executables.iter().map(|p| p.as_path()))
+            .collect();
+        if tracked.is_empty() {
+            return;
+        }
+        let mut known = HashMap::new();
+        let mut shielded = |system: &mut S, c: &GuardCandidate| {
+            let (mut parent, mut born) = (c.parent_pid, c.identity.start_ticks);
+            for _ in 0..32 {
+                let Some(pid) = parent else { return true };
+                match known.entry(pid).or_insert_with(|| system.ancestor(pid)) {
+                    Ok(None) => return false,
+                    // A parent is never younger, unless its PID was reused.
+                    Ok(Some(p)) if p.start_ticks <= born => {
+                        if tracked.contains(&installed_path(&p.executable)) {
+                            return true;
+                        }
+                        (parent, born) = (Some(p.parent_pid), p.start_ticks);
+                    }
+                    _ => return true,
+                }
+            }
+            true
+        };
+        let system = &mut self.system;
+        self.list.retain(|c| !shielded(system, c));
+    }
+
     /// The figures with free memory that is not counted as available yet.
     fn usable(&mut self, m: GuardMemory) -> GuardMemory {
         GuardMemory {
@@ -283,6 +320,7 @@ impl<S: GuardSystem> Engine<S> {
         if self.system.candidates(&mut self.list).is_err() {
             return report;
         }
+        self.drop_tracked(&plan.policy);
         let Some(target) = choose(&self.list, &plan.policy).cloned() else {
             self.hold(
                 &mut report,

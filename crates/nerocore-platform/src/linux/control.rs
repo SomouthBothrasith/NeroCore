@@ -18,7 +18,9 @@ use std::{
     time::Duration,
 };
 
-pub use crate::control::{Backend, GuardCandidate, GuardMemory, GuardSystem, Inspection};
+pub use crate::control::{
+    Backend, GuardAncestor, GuardCandidate, GuardMemory, GuardSystem, Inspection,
+};
 pub struct Linux {
     pub runtime: PathBuf,
 }
@@ -462,6 +464,33 @@ impl GuardSystem for Guard {
             });
         }
         Ok(())
+    }
+    fn ancestor(&mut self, pid: u32) -> Result<Option<GuardAncestor>, String> {
+        if pid <= 1 {
+            return Ok(None);
+        }
+        let (row, _) = process_row(pid)?;
+        if row.owner_id != Metric::Value(process::geteuid().as_raw().to_string()) {
+            return Ok(None);
+        }
+        let Metric::Value(executable) = row.executable else {
+            // The user manager has a capability, so its program is hidden.
+            let cgroup = fs::read_to_string(proc_dir(pid).join("cgroup")).unwrap_or_default();
+            let manager = self.scope_parent.replace("app.slice/", "init.scope");
+            return if unified_path(&cgroup) == Some(manager.as_str()) {
+                Ok(None)
+            } else {
+                Err("the program of a parent process is unknown".into())
+            };
+        };
+        match (row.parent_pid, row.start_ticks) {
+            (Metric::Value(parent_pid), Metric::Value(start_ticks)) => Ok(Some(GuardAncestor {
+                executable,
+                parent_pid,
+                start_ticks,
+            })),
+            _ => Err("a parent process is unknown".into()),
+        }
     }
     fn lock(&mut self) -> Result<u64, String> {
         self.unlock();
@@ -1142,6 +1171,17 @@ time.sleep(120)
         }
         child.wait().unwrap();
         assert!(!guard.running(target.identity));
+    }
+
+    #[test]
+    fn ancestors_are_found_whether_or_not_they_are_candidates() {
+        let mut guard = Guard::default();
+        assert_eq!(guard.ancestor(1), Ok(None));
+        let own = guard.ancestor(std::process::id()).unwrap().unwrap();
+        assert_eq!(own.executable, std::env::current_exe().unwrap());
+        assert_eq!(own.parent_pid, std::os::unix::process::parent_id());
+        // Above the kernel's PID limit.
+        assert!(guard.ancestor(4_194_305).is_err());
     }
 
     #[test]

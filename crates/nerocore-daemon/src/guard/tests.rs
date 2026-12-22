@@ -2,6 +2,7 @@
 use super::*;
 use crate::{monitor::Shared, warnings::GuardNotices};
 use nerocore_engine::{config::Guard, snapshot::ProcessIdentity};
+use nerocore_platform::control::GuardAncestor;
 use std::{
     sync::{Arc, Mutex, atomic::Ordering},
     time::Instant,
@@ -76,6 +77,8 @@ struct World {
     /// Processes in a scope that are not candidates, such as a session
     /// service.
     unlisted: Vec<(String, u32)>,
+    /// Processes that are not candidates, such as a service.
+    others: HashMap<u32, GuardAncestor>,
     /// The final check of a scope fails, as if a process in it changed.
     scope_refused: bool,
 }
@@ -168,6 +171,22 @@ impl GuardSystem for Mock {
         out.clone_from(&w.candidates);
         w.listings.push(out.capacity());
         Ok(())
+    }
+    fn ancestor(&mut self, pid: u32) -> Result<Option<GuardAncestor>, String> {
+        let w = self.world();
+        if pid <= 1 {
+            return Ok(None);
+        }
+        let listed = w.candidates.iter().find(|c| c.identity.pid == pid);
+        listed
+            .map(|c| GuardAncestor {
+                executable: c.executable.clone(),
+                parent_pid: c.parent_pid.unwrap_or(1),
+                start_ticks: c.identity.start_ticks,
+            })
+            .or_else(|| w.others.get(&pid).cloned())
+            .map(Some)
+            .ok_or("unknown".into())
     }
     fn lock(&mut self) -> Result<u64, String> {
         let mut w = self.world();
@@ -539,6 +558,43 @@ fn targets_follow_rules_scores_and_protection() {
     policy.protected.clear();
     assert_eq!(choose(&list, &policy).unwrap().identity.pid, 10);
     assert!(choose(&[], &policy).is_none());
+}
+
+#[test]
+fn children_stay_protected_when_their_parent_is_not_a_candidate() {
+    let mut plan = plan();
+    plan.policy = serde_json::from_value(serde_json::json!({"rules": [{
+        "name": "ide", "executables": ["/usr/bin/ide"],
+        "protected": true, "track_children": true,
+    }]}))
+    .unwrap();
+    let service = |executable: &str, parent_pid, start_ticks| GuardAncestor {
+        executable: executable.into(),
+        parent_pid,
+        start_ticks,
+    };
+    let targets_with = |others: Vec<(u32, GuardAncestor)>| {
+        let mock = shortage(300 * MIB, Answer::Closes(Duration::ZERO), 4 * GIB);
+        mock.world().candidates[1].parent_pid = Some(150);
+        mock.world().others = others.into_iter().collect();
+        Engine::new(mock.clone()).evaluate(&plan, Level::Emergency, YES);
+        targets(&mock)
+    };
+    // The IDE runs as a service, and a shell of it started the large process.
+    let shell = (150, service("/usr/bin/sh", 140, 2));
+    let ide = |exe| (140, service(exe, 1, 1));
+    assert_eq!(
+        targets_with(vec![shell.clone(), ide("/usr/bin/ide")]),
+        [100]
+    );
+    let upgraded = ide("/usr/bin/ide (deleted)");
+    assert_eq!(targets_with(vec![shell.clone(), upgraded]), [100]);
+    // Unknown ancestors, or a PID that was used again, protect as well.
+    assert_eq!(targets_with(vec![shell.clone()]), [100]);
+    let reused = (150, service("/usr/bin/sh", 1, 9999));
+    assert_eq!(targets_with(vec![reused]), [100]);
+    // Another parent does not.
+    assert_eq!(targets_with(vec![shell, ide("/usr/bin/other")]), [200]);
 }
 
 #[test]
