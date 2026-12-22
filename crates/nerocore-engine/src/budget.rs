@@ -1,7 +1,7 @@
 //! Group RSS is advisory. It can double-count shared pages, and never authorizes control.
 use crate::{
     metrics::Metric,
-    rules::Policy,
+    rules::{Policy, installed_path},
     snapshot::{ProcessIdentity, ProcessSnapshot, Protection},
 };
 use serde::{Deserialize, Serialize};
@@ -62,11 +62,14 @@ impl Policy {
             let mut counted = [false; 128];
             for depth in 0..=32 {
                 if let Metric::Value(path) = &child.executable {
+                    let path = installed_path(path);
                     if depth == 0 && self.protected_path(path) {
                         protected = true;
                     }
                     for (index, r) in self.rules.iter().take(counted.len()).enumerate() {
-                        if (depth > 0 && !r.track_children) || !r.executables.contains(path) {
+                        if (depth > 0 && !r.track_children)
+                            || !r.executables.iter().any(|p| p == path)
+                        {
                             continue;
                         }
                         protected |= self.protected_path(path);
@@ -156,6 +159,16 @@ mod tests {
         let result = p.usage(&mut rows, "1", 0);
         assert_eq!(result[0].members, 3);
         assert!(result[0].exceeded);
+        assert_eq!(
+            rows[2].data.protection,
+            Metric::Value(Protection::UserProtected)
+        );
+        // Upgrading the program while it runs changes neither.
+        for row in &mut rows[..2] {
+            row.data.executable = Metric::Value("/app (deleted)".into());
+        }
+        rows[2].data.protection = Metric::default();
+        assert_eq!(p.usage(&mut rows, "1", 0), result);
         assert_eq!(
             rows[2].data.protection,
             Metric::Value(Protection::UserProtected)

@@ -10,7 +10,7 @@ The daemon checks every gate again immediately before dispatch, whether the requ
 
 1. **Switches.** `automation.enabled = true`, `dry_run = false` and not paused. A pause keeps monitoring and warnings active.
 2. **Evidence.** A fresh sample with confident High or worse pressure, available RAM inside the critical reserve, and an accepted desktop warning followed by `grace_seconds` (15 s). The warning must belong to the current incident. A sampling gap, as after sleep, starts a new incident and a new grace period. Disabling notifications therefore disables pressure-based recovery.
-3. **Target.** A rule must match the absolute executable, and the target must be identified by PID plus creation time. It must belong to the same user, sit in a user application scope on Linux, and be unprotected. Unknown identity, ownership or protection denies the action. NeroCore never acts on itself, on root or elevated processes, or on protected system processes. Child tracking never grants an action.
+3. **Target.** A rule must match the absolute executable, and the target must be identified by PID plus creation time. It must belong to the same user, sit in a user application scope on Linux, and be unprotected. Unknown identity, ownership or protection denies the action. A protected program stays protected when it is upgraded while running. An approval does not cover the replaced program until it restarts. NeroCore never acts on itself, on root or elevated processes, or on protected system processes. Child tracking never grants an action.
 4. **Budget.** If the rule sets `soft_mib` or `hard_mib`, the process must have reached it.
 5. **Limits.** At most `max_actions` (3) per `window_seconds` (300 s), a `cooldown_seconds` (60 s) wait between actions under the same rule, and a fresh sample after every attempt before another step. Failures count against the allowance and never unlock a later step.
 
@@ -34,7 +34,7 @@ Pausing can stall work without freeing memory. Termination can corrupt files. A 
 
 ## Evidence after an action
 
-A successful dispatch means only that the request reached the process. Each attempt, outcome and the next sample's available memory are written to the recovery audit (`nerocore audit`, 256 KiB and 30 days). NeroCore does not claim an action freed memory or prevented a freeze.
+A successful dispatch means only that the request reached the process. Each attempt, outcome and the next sample's available memory are written to the recovery audit (`nerocore audit`, 256 KiB and 30 days). Automatic recovery decides every second. While it holds back or runs dry, it records a target again only when the decision changes or a new shortage begins. Every manual request is recorded. NeroCore does not claim an action freed memory or prevented a freeze.
 
 ## Freeze guard
 

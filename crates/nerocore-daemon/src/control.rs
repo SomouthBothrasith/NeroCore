@@ -7,6 +7,7 @@ use nerocore_engine::{
     config::Config,
     metrics::Metric,
     prediction::critical_reserve,
+    pressure::Level,
     recovery::{Candidate, Decision, Evidence, Intent, Planner},
     rules::{Action, Rule},
     snapshot::ProcessIdentity,
@@ -18,6 +19,7 @@ use nerocore_platform::{
     storage::{self, Paths},
 };
 use std::{
+    collections::HashMap,
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::Ordering},
@@ -38,6 +40,9 @@ pub struct Controller {
     journal: Journal,
     pending: Option<Record>,
     cursor: usize,
+    /// The last decision the automatic worker recorded for each target, so a
+    /// long shortage cannot push actions out of the capped audit.
+    noted: HashMap<ProcessIdentity, Event>,
     /// When the guard's system support was last checked, and why it is unavailable.
     guard_checked: Option<Duration>,
     guard_unavailable: Option<String>,
@@ -45,6 +50,8 @@ pub struct Controller {
 
 /// How often the freeze guard's system support is checked again.
 const GUARD_RECHECK: Duration = Duration::from_secs(60);
+/// The most targets whose last decision is remembered.
+const MAX_NOTED: usize = 4096;
 
 impl Controller {
     pub fn owner(&self) -> String {
@@ -77,6 +84,7 @@ impl Controller {
             journal,
             pending: None,
             cursor: 0,
+            noted: HashMap::new(),
             guard_checked: None,
             guard_unavailable: None,
         }
@@ -208,8 +216,23 @@ impl Controller {
         Ok(())
     }
 
-    fn log(&mut self, d: &Decision, outcome: Outcome) -> Result<(), String> {
-        let record = Record {
+    /// Record a decision not to act. The automatic worker decides every
+    /// second, so it records a target again only when the decision changes.
+    fn note(&mut self, id: ProcessIdentity, record: Record, automatic: bool) -> Result<(), String> {
+        if automatic {
+            if self.noted.get(&id) == Some(&record.event) {
+                return Ok(());
+            }
+            if self.noted.len() >= MAX_NOTED {
+                self.noted.clear();
+            }
+            self.noted.insert(id, record.event);
+        }
+        self.save_event(record)
+    }
+
+    fn record(d: &Decision, outcome: Outcome) -> Record {
+        Record {
             unix_seconds: timestamp(),
             event: Event::Recovery {
                 target: d.target,
@@ -220,7 +243,11 @@ impl Controller {
             before_bytes: d.available_bytes,
             available_bytes: None,
             utilization_bps: None,
-        };
+        }
+    }
+
+    fn log(&mut self, d: &Decision, outcome: Outcome) -> Result<(), String> {
+        let record = Self::record(d, outcome);
         if matches!(outcome, Outcome::Succeeded | Outcome::Failed) {
             self.pending = Some(record);
         }
@@ -295,7 +322,7 @@ impl Controller {
         Ok((decision, matched.ok().cloned()))
     }
 
-    /// Both clients and the automatic worker pass through the same final checks.
+    /// A client's request. Every one is recorded.
     fn request(
         &mut self,
         shared: &Shared,
@@ -303,6 +330,19 @@ impl Controller {
         path: &Path,
         requested: Option<Action>,
         preview: bool,
+    ) -> Result<Decision, String> {
+        self.submit(shared, id, path, requested, preview, false)
+    }
+
+    /// Both clients and the automatic worker pass through the same final checks.
+    fn submit(
+        &mut self,
+        shared: &Shared,
+        id: ProcessIdentity,
+        path: &Path,
+        requested: Option<Action>,
+        preview: bool,
+        automatic: bool,
     ) -> Result<Decision, String> {
         self.check_config()?;
         let intent = Intent {
@@ -314,7 +354,7 @@ impl Controller {
             Ok(result) => result,
             Err(error) => {
                 if let Ok(e) = self.evidence(shared) {
-                    self.save_event(Record {
+                    let record = Record {
                         unix_seconds: timestamp(),
                         event: Event::Recovery {
                             target: id,
@@ -325,24 +365,24 @@ impl Controller {
                         before_bytes: e.available,
                         available_bytes: None,
                         utilization_bps: None,
-                    })?;
+                    };
+                    self.note(id, record, automatic)?;
                 }
                 return Err(error);
             }
         };
         if !d.eligible || d.dry_run {
-            self.log(
-                &d,
-                if d.eligible {
-                    Outcome::Preview
-                } else {
-                    Outcome::Skipped
-                },
-            )?;
+            let outcome = if d.eligible {
+                Outcome::Preview
+            } else {
+                Outcome::Skipped
+            };
+            self.note(id, Self::record(&d, outcome), automatic)?;
             return Ok(d);
         }
         let action = d.action.ok_or("no action")?;
         let rule = rule.ok_or("no authorization")?;
+        self.noted.remove(&id);
         self.log(&d, Outcome::Attempt)?;
         let mut verify = || -> Result<(), String> {
             let (check, authorization) = self.assess(id, path, intent, shared)?;
@@ -563,10 +603,16 @@ impl Controller {
         self.audit_guard(shared);
         let a = &self.config.automation;
         if self.pending.is_none() && (!a.enabled || a.paused) {
+            self.noted.clear();
             return Ok(());
         }
         let evidence = self.evidence(shared)?;
         self.planner.observe(evidence);
+        // The next shortage records its decisions again. Levels fall slowly,
+        // so memory hovering at the reserve does not repeat them.
+        if evidence.fresh && evidence.level < Level::High {
+            self.noted.clear();
+        }
         if let Some(record) = self.pending {
             if !evidence.fresh || !self.planner.rechecked(evidence.sampled) {
                 return Ok(());
@@ -590,12 +636,17 @@ impl Controller {
         if !evidence.shortage() || !evidence.warned {
             return Ok(());
         }
-        self.pass(shared, evidence).map(|_| ())
+        self.pass(shared, evidence, true).map(|_| ())
     }
 
     /// Select the next running instance of an approved rule and submit it to
     /// the same admission path as every other request.
-    fn pass(&mut self, shared: &Shared, evidence: Evidence) -> Result<Option<Decision>, String> {
+    fn pass(
+        &mut self,
+        shared: &Shared,
+        evidence: Evidence,
+        automatic: bool,
+    ) -> Result<Option<Decision>, String> {
         let batch = shared
             .processes
             .lock()
@@ -621,7 +672,9 @@ impl Controller {
                 rule.executables.contains(path)
                     && rule.actions.iter().any(|a| *a != Action::Enforce)
             }) {
-                return self.request(shared, id, path, None, false).map(Some);
+                return self
+                    .submit(shared, id, path, None, false, automatic)
+                    .map(Some);
             }
         }
         Ok(None)
@@ -646,7 +699,7 @@ impl Controller {
         if !evidence.warned {
             return Err("Waiting for a delivered pressure warning and its grace period".into());
         }
-        match self.pass(shared, evidence)? {
+        match self.pass(shared, evidence, false)? {
             Some(d) => Ok(vec![d]),
             None => Err("No running application matches a rule with an approved action".into()),
         }
@@ -672,11 +725,14 @@ mod tests {
     use super::*;
     use nerocore_engine::{
         metrics::Sample,
-        pressure::{Assessment, Confidence, Level},
+        pressure::{Assessment, Confidence},
         snapshot::{ProcessMetrics, Protection, SystemMetrics},
     };
     use nerocore_platform::control::Inspection;
     use std::sync::atomic::AtomicUsize;
+
+    /// Records the audit view keeps.
+    const RECENT: usize = 256;
 
     const ID: ProcessIdentity = ProcessIdentity {
         pid: 42,
@@ -1263,6 +1319,75 @@ mod tests {
         };
         assert!(d[0].dry_run);
         assert_eq!(calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_long_shortage_cannot_push_actions_out_of_the_audit() {
+        for dry_run in [false, true] {
+            let (_tmp, mut c, shared, calls) = setup("ok");
+            c.config.automation.dry_run = dry_run;
+            storage::save(&c.config_path, &c.config).unwrap();
+            c.save_event(Record {
+                unix_seconds: timestamp(),
+                event: Event::Guard {
+                    target: ID,
+                    kill: true,
+                    outcome: Outcome::Succeeded,
+                    processes: 1,
+                },
+                level: Level::Emergency,
+                before_bytes: None,
+                available_bytes: None,
+                utilization_bps: None,
+            })
+            .unwrap();
+            let outcomes = |c: &Controller| -> Vec<Outcome> {
+                let page = c.audit.get().unwrap();
+                page.events
+                    .iter()
+                    .map(|r| match r.event {
+                        Event::Recovery { outcome, .. } | Event::Guard { outcome, .. } => outcome,
+                        _ => panic!("unexpected event"),
+                    })
+                    .collect()
+            };
+            // More seconds of shortage than the audit view has room for.
+            for _ in 0..RECENT + 10 {
+                sample(&shared, 10);
+                scanned(&shared);
+                c.tick(&shared).unwrap();
+            }
+            use Outcome::*;
+            let mut expected = if dry_run {
+                vec![Succeeded, Preview]
+            } else {
+                // Acts once, then waits out the cooldown.
+                vec![Succeeded, Attempt, Succeeded, Rechecked, Skipped]
+            };
+            assert_eq!(outcomes(&c), expected);
+            assert_eq!(calls.load(Ordering::Relaxed), usize::from(!dry_run));
+            // A new shortage is recorded again.
+            sample(&shared, 4096);
+            shared
+                .state
+                .lock()
+                .unwrap()
+                .pressure
+                .as_mut()
+                .unwrap()
+                .level = Level::Normal;
+            c.tick(&shared).unwrap();
+            sample(&shared, 10);
+            c.tick(&shared).unwrap();
+            expected.push(*expected.last().unwrap());
+            assert_eq!(outcomes(&c), expected);
+            // Every request from the user is recorded.
+            for _ in 0..2 {
+                let _ = c.handle(&shared, Operation::Run);
+                expected.push(*expected.last().unwrap());
+            }
+            assert_eq!(outcomes(&c), expected);
+        }
     }
 
     #[test]
