@@ -33,6 +33,7 @@ fn cli_round_trips_confirmed_actions_and_rejects_stale_or_cancelled_targets() {
         age: Some(Duration::ZERO),
         findings: vec![],
         budgets: vec![],
+        apps: Default::default(),
         error: None,
         truncated: false,
     };

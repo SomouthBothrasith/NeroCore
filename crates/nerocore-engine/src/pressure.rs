@@ -285,7 +285,7 @@ impl Classifier {
             }
         }
         let reason = if self.level != prior {
-            format!("{prior:?} → {target:?}. {why}.")
+            format!("{prior:?} to {target:?}. {why}.")
         } else if self.pending.is_some() {
             format!("Holding {prior:?} while checking {target:?}. {why}.")
         } else {

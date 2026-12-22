@@ -6,7 +6,8 @@ pub mod local;
 pub mod local;
 
 use nerocore_engine::{
-    metrics::Unavailable,
+    breakdown,
+    metrics::{Metric, Unavailable},
     snapshot::{ProcessSnapshot, SystemSnapshot},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -15,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-pub const VERSION: u16 = 7;
+pub const VERSION: u16 = 8;
 pub const MAX_REQUEST: usize = 65536;
 pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 
@@ -86,6 +87,8 @@ pub enum Request {
     Processes,
     Subscribe,
     History,
+    /// Where all RAM is. Measured on demand in the client's thread.
+    Memory,
     Stop,
 }
 
@@ -111,6 +114,21 @@ pub struct Status {
     pub interval_ms: u64,
     pub scan_interval_ms: u64,
     pub guard: GuardStatus,
+    pub killers: KillerStatus,
+}
+
+/// What else ends programs when memory runs low. The kernel's total since the
+/// computer started is `oom_kills_total` in the latest sample.
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct KillerStatus {
+    /// Tools that ran as system services during the last process scan.
+    pub tools: Metric<Vec<nerocore_engine::killers::Killer>>,
+    /// Processes the kernel ended since the daemon started. Missing until the
+    /// counter was read.
+    pub kernel_kills: Metric<u64>,
+    /// When the daemon last saw that count rise.
+    pub last_kernel_kill: Option<u64>,
 }
 
 /// The freeze guard's settings in effect, whether it can act here and what it
@@ -152,6 +170,8 @@ pub struct ProcessList {
     pub budgets: Vec<nerocore_engine::budget::Usage>,
     pub findings: Vec<nerocore_engine::growth::GrowthFinding>,
     pub rows: Vec<ProcessSnapshot>,
+    /// The applications the rows belong to.
+    pub apps: nerocore_engine::apps::AppList,
     pub age: Option<Duration>,
     pub truncated: bool,
     pub error: Option<Unavailable>,
@@ -171,6 +191,8 @@ pub enum Response {
     Processes(ProcessList),
     Stopping,
     History(HistoryPage),
+    /// `Missing(Unsupported)` where the system cannot provide it.
+    Memory(Metric<Box<breakdown::Report>>),
     Error(String),
 }
 
@@ -291,6 +313,12 @@ pub enum Event {
         #[serde(default = "one")]
         processes: u32,
     },
+    /// The kernel's out-of-memory killer ended `count` processes. They can
+    /// have reached the limit of one cgroup while the computer had free memory.
+    /// Which processes is not known. Kills in quick succession share a record.
+    KernelKills {
+        count: u64,
+    },
     WarningQueued,
     WarningDelivered,
     WarningFailed,
@@ -328,11 +356,11 @@ mod tests {
         assert_eq!(read_request(&data[..]).unwrap(), Request::Status);
         assert!(read_request(&data[..data.len() - 1]).is_err());
         for payload in [
-            r#"{"version":6,"message":"status"}"#,
-            r#"{"version":7,"message":"stop","extra":0}"#,
-            r#"{"version":7,"message":"other"}"#,
-            r#"{"version":7,"message":{"control":{"budget":{"target":{"identity":{"pid":3,"start_ticks":4,"other":true},"executable":"/app"}}}}}"#,
-            r#"{"version":7,"message":{"control":{"pause":{"paused":false,"confirmed":false,"confirmed":true}}}}"#,
+            r#"{"version":7,"message":"status"}"#,
+            r#"{"version":8,"message":"stop","extra":0}"#,
+            r#"{"version":8,"message":"other"}"#,
+            r#"{"version":8,"message":{"control":{"budget":{"target":{"identity":{"pid":3,"start_ticks":4,"other":true},"executable":"/app"}}}}}"#,
+            r#"{"version":8,"message":{"control":{"pause":{"paused":false,"confirmed":false,"confirmed":true}}}}"#,
             "{",
         ] {
             let mut data = (payload.len() as u32).to_be_bytes().to_vec();
@@ -344,5 +372,106 @@ mod tests {
         let mut data = Vec::new();
         send_response(&mut data, &Response::Stopping).unwrap();
         assert_eq!(read_response(&data[..]).unwrap(), Response::Stopping);
+    }
+
+    #[test]
+    fn records_of_earlier_versions_still_load() {
+        for (line, event) in [
+            (
+                r#"{"unix_seconds":5,"event":"WarningDelivered","level":"High","before_bytes":null,"available_bytes":9,"utilization_bps":7000}"#,
+                Event::WarningDelivered,
+            ),
+            // 0.1.0 had no process count.
+            (
+                r#"{"unix_seconds":5,"event":{"Guard":{"target":{"pid":4,"start_ticks":2},"kill":true,"outcome":"Succeeded"}},"level":"High","before_bytes":null,"available_bytes":9,"utilization_bps":null}"#,
+                Event::Guard {
+                    target: ProcessIdentity {
+                        pid: 4,
+                        start_ticks: 2,
+                    },
+                    kill: true,
+                    outcome: Outcome::Succeeded,
+                    processes: 1,
+                },
+            ),
+            (
+                r#"{"unix_seconds":5,"event":{"KernelKills":{"count":3}},"level":"High","before_bytes":null,"available_bytes":9,"utilization_bps":null}"#,
+                Event::KernelKills { count: 3 },
+            ),
+        ] {
+            let record: Record = serde_json::from_str(line).unwrap();
+            assert_eq!(record.event, event);
+        }
+    }
+
+    /// The largest rows and apps a scan can hold, with long program paths.
+    #[test]
+    fn a_full_process_list_fits_in_one_response() {
+        use nerocore_engine::{
+            apps::{App, AppList, MAX_APPS},
+            growth::GrowthFinding,
+            metrics::Sample,
+            snapshot::{ProcessMetrics, Protection},
+        };
+        let big = Metric::Value(u64::MAX);
+        // JSON writes a control character as six bytes. Linux names have 15.
+        let name = Metric::Value("\u{1}".repeat(15));
+        let mut row = ProcessMetrics::new(u32::MAX);
+        row.start_ticks = big;
+        row.name = name.clone();
+        row.executable = Metric::Value(format!("/{}", "x".repeat(799)).into());
+        row.resident_bytes = big;
+        row.private_bytes = big;
+        row.virtual_bytes = big;
+        row.swap_bytes = big;
+        row.app = Metric::Value(MAX_APPS as u32 - 1);
+        row.growth_bytes_per_second = Metric::Value(i64::MIN);
+        row.cpu_bps = Metric::Value(u32::MAX);
+        row.parent_pid = Metric::Value(u32::MAX);
+        row.owner_id = Metric::Value(u32::MAX.to_string());
+        row.protection = Metric::Value(Protection::UserProtected);
+        let identity = row.identity().unwrap();
+        let time = Duration::new(u32::MAX.into(), 999_999_999);
+        let app = App {
+            name,
+            // A folder name has at most 255 bytes, and systemd uses backslashes.
+            unit: Some("\\".repeat(255)),
+            processes: u32::MAX,
+            app_bytes: big,
+            cache_bytes: big,
+            swap_bytes: big,
+            total_bytes: big,
+            estimate: false,
+        };
+        let finding = GrowthFinding {
+            identity,
+            score: 100,
+            from_bytes: u64::MAX,
+            to_bytes: u64::MAX,
+            elapsed_ms: u64::MAX,
+            explanation: "x".repeat(200),
+        };
+        let list = Response::Processes(ProcessList {
+            budgets: vec![],
+            findings: vec![finding; 4096],
+            rows: vec![
+                Sample {
+                    collected_at: time,
+                    data: row,
+                };
+                4096
+            ],
+            apps: AppList {
+                apps: vec![app; MAX_APPS],
+                truncated: true,
+                unavailable: None,
+            },
+            age: Some(time),
+            truncated: true,
+            error: None,
+        });
+        let mut data = Vec::new();
+        send_response(&mut data, &list).unwrap();
+        assert_eq!(read_response(&data[..]).unwrap(), list);
     }
 }

@@ -763,6 +763,7 @@ mod linux {
         let mut scanner = Processes::default();
         let mut rows = 0;
         let mut identified = 0u64;
+        let mut apps = 0;
         const SCANS: u32 = 12;
         let start = cpu();
         for _ in 0..SCANS {
@@ -773,9 +774,12 @@ mod linux {
                     std::hint::black_box(row);
                 })
                 .unwrap();
+            apps = scanner.apps().apps.len();
         }
         let mean = (cpu() - start) / SCANS;
-        println!("{SCANS} scans, {identified}/{rows} rows identified, {mean:?} CPU per scan");
+        println!(
+            "{SCANS} scans, {identified}/{rows} rows identified, {apps} app units, {mean:?} CPU per scan"
+        );
     }
 
     pub fn run() {

@@ -1,4 +1,9 @@
-use nerocore_engine::metrics::Metric;
+use nerocore_engine::{
+    apps::App,
+    breakdown::{Kind, Report},
+    killers,
+    metrics::{Metric, Unavailable},
+};
 use nerocore_ipc::{Event, GuardStatus, ProcessList, Status};
 use std::{
     cmp::Reverse,
@@ -135,13 +140,10 @@ pub fn guard(g: &GuardStatus, out: &mut impl Write) -> io::Result<()> {
                 } => (target.pid, guard_step(kill, processes), outcome),
                 _ => return Ok(()),
             };
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
             write!(
                 out,
                 "  Last action  {}s ago · PID {pid} · {step} · {outcome:?}",
-                now.saturating_sub(r.unix_seconds)
+                seconds_since(r.unix_seconds)
             )?;
             if let (Some(before), Some(after)) = (r.before_bytes, r.available_bytes) {
                 write!(out, " · available {} to {}", mib(before), mib(after))?;
@@ -150,6 +152,36 @@ pub fn guard(g: &GuardStatus, out: &mut impl Write) -> io::Result<()> {
         }
         None => writeln!(out, "  Last action  none"),
     }
+}
+
+/// Other tools and the kernel, which can end programs without NeroCore. This
+/// is information, never a fault.
+pub fn killers(s: &Status, out: &mut impl Write) -> io::Result<()> {
+    let k = &s.killers;
+    let total = s
+        .latest
+        .map_or(Metric::default(), |m| m.data.oom_kills_total);
+    let kernel = killers::kernel_text(total, k.kernel_kills);
+    if k.tools == Metric::Missing(Unavailable::Unsupported) && kernel.is_none() {
+        return Ok(());
+    }
+    writeln!(out, "Other out-of-memory killers")?;
+    writeln!(out, "  {}", killers::tools_text(&k.tools))?;
+    match kernel {
+        Some(text) => writeln!(out, "  {text}")?,
+        None => writeln!(out, "  It is not known whether Linux ended any process.")?,
+    }
+    if let Some(at) = k.last_kernel_kill {
+        writeln!(out, "  Last seen  {}s ago", seconds_since(at))?;
+    }
+    Ok(())
+}
+
+fn seconds_since(unix_seconds: u64) -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        .saturating_sub(unix_seconds)
 }
 
 pub fn stale(s: &Status) -> bool {
@@ -287,6 +319,129 @@ pub fn processes(mut list: ProcessList, limit: Option<usize>, as_json: bool) -> 
     Ok(())
 }
 
+/// The largest applications of one scan, without its process rows.
+#[derive(serde::Serialize)]
+pub struct Apps {
+    apps: Vec<App>,
+    /// Applications in the scan, before the limit.
+    found: usize,
+    /// The daemon's own limit was reached, so `found` is too low.
+    truncated: bool,
+    /// Why every total is an estimate, if this system reports no units.
+    units_unavailable: Option<Unavailable>,
+    age: Option<Duration>,
+    scan_truncated: bool,
+    scan_error: Option<Unavailable>,
+}
+
+impl Apps {
+    pub fn new(list: ProcessList, limit: usize) -> Self {
+        let mut apps = list.apps.apps;
+        let found = apps.len();
+        apps.sort_by_key(|a| {
+            Reverse(match a.app_bytes {
+                Metric::Value(n) => Some(n),
+                Metric::Missing(_) => None,
+            })
+        });
+        apps.truncate(limit);
+        Self {
+            apps,
+            found,
+            truncated: list.apps.truncated,
+            units_unavailable: list.apps.unavailable,
+            age: list.age,
+            scan_truncated: list.truncated,
+            scan_error: list.error,
+        }
+    }
+}
+
+pub fn apps(list: &Apps, out: &mut impl Write) -> io::Result<()> {
+    let Some(age) = list.age else {
+        return writeln!(out, "Waiting for the first process scan");
+    };
+    writeln!(
+        out,
+        "Scan age {:.1}s · {} of {} apps",
+        age.as_secs_f64(),
+        list.apps.len(),
+        list.found
+    )?;
+    if let Some(e) = list.scan_error {
+        writeln!(out, "Scan incomplete: {e:?}")?;
+    }
+    if list.scan_truncated || list.truncated {
+        writeln!(
+            out,
+            "Too many processes or apps. Some are missing, and process counts can be too low."
+        )?;
+    }
+    writeln!(
+        out,
+        "{:>14}  {:>14}  {:>14}  {:>9}  APP",
+        "APP MEMORY", "FILE CACHE", "SWAP", "PROCESSES"
+    )?;
+    // A dash keeps the columns readable. JSON has the reason.
+    let size = |value: Metric<u64>, estimate: bool| match value {
+        Metric::Value(_) if estimate => format!("~{}", bytes(value)),
+        Metric::Value(_) => bytes(value),
+        Metric::Missing(_) => "—".into(),
+    };
+    for a in &list.apps {
+        write!(
+            out,
+            "{:>14}  {:>14}  {:>14}  {:>9}  ",
+            size(a.app_bytes, a.estimate),
+            size(a.cache_bytes, false),
+            size(a.swap_bytes, a.estimate),
+            a.processes
+        )?;
+        match &a.name {
+            Metric::Value(n) => write!(out, "{}", printable(n))?,
+            Metric::Missing(_) => write!(out, "—")?,
+        }
+        match &a.unit {
+            Some(unit) => writeln!(out, "  ({})", printable(unit))?,
+            None => writeln!(out)?,
+        }
+    }
+    if list.apps.iter().any(|a| !a.estimate) {
+        writeln!(
+            out,
+            "\nApp memory is what the programs need, with shared memory counted once. Linux can free file cache.\nAn app is named after its largest program. A terminal also contains everything started in it."
+        )?;
+    }
+    if list.apps.iter().any(|a| a.estimate) {
+        writeln!(
+            out,
+            "\n~ Estimate: the memory of all processes added up. Memory they share counts more than once."
+        )?;
+    }
+    if list.units_unavailable.is_some() {
+        writeln!(
+            out,
+            "This system does not measure memory for each app, so all totals are estimates."
+        )?;
+    }
+    Ok(())
+}
+
+/// Names come from other programs. Control characters could change the
+/// terminal. A backslash stays, because systemd uses it in unit names.
+fn printable(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        // Quotes and backslashes escape to two characters, unprintable ones to more.
+        if c.is_control() || c.escape_debug().len() > 2 {
+            out.extend(c.escape_debug());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 pub fn pressure(s: &Status, as_json: bool) -> io::Result<()> {
     if as_json {
         return json(&serde_json::json!({
@@ -340,8 +495,52 @@ pub fn pressure(s: &Status, as_json: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// What a history or audit record says, without its measurements.
+fn event_text(event: Event) -> String {
+    match event {
+        Event::Recovery {
+            target,
+            action,
+            outcome,
+        } => format!("PID {} · {action:?} · {outcome:?}", target.pid),
+        Event::BudgetWarning { target } => format!("Budget reached by PID {}", target.pid),
+        Event::Observation => "Observation".into(),
+        Event::Transition { from } => format!("Transition from {from:?}"),
+        Event::Growth {
+            identity,
+            score,
+            from_bytes,
+            to_bytes,
+            elapsed_ms,
+        } => format!(
+            "PID {} · growth score {score}/100 · {} to {} MiB over {:.1}s · leak unconfirmed",
+            identity.pid,
+            from_bytes >> 20,
+            to_bytes >> 20,
+            elapsed_ms as f64 / 1000.0
+        ),
+        Event::Guard {
+            target,
+            kill,
+            outcome,
+            processes,
+        } => format!(
+            "Freeze guard · PID {} · {} · {outcome:?}",
+            target.pid,
+            guard_step(kill, processes)
+        ),
+        Event::KernelKills { count } => format!(
+            "Linux ended {count} process{} because memory ran out, not NeroCore",
+            if count == 1 { "" } else { "es" }
+        ),
+        Event::WarningQueued => "Warning queued".into(),
+        Event::WarningDelivered => "Warning accepted by desktop service".into(),
+        Event::WarningFailed => "Warning delivery failed".into(),
+        Event::FollowUp => "Follow-up observation".into(),
+    }
+}
+
 pub fn history(page: nerocore_ipc::HistoryPage, as_json: bool) -> io::Result<()> {
-    use nerocore_ipc::Event;
     if as_json {
         return json(&page);
     }
@@ -364,43 +563,7 @@ pub fn history(page: nerocore_ipc::HistoryPage, as_json: bool) -> io::Result<()>
     }
     writeln!(out, "UNIX TIME    PRESSURE    EVENT / OBSERVED MEMORY")?;
     for r in page.events {
-        let description = match r.event {
-            Event::Recovery {
-                target,
-                action,
-                outcome,
-            } => format!("PID {} · {action:?} · {outcome:?}", target.pid),
-            Event::BudgetWarning { target } => format!("Budget reached by PID {}", target.pid),
-            Event::Observation => "Observation".into(),
-            Event::Transition { from } => format!("Transition from {from:?}"),
-            Event::Growth {
-                identity,
-                score,
-                from_bytes,
-                to_bytes,
-                elapsed_ms,
-            } => format!(
-                "PID {} · growth score {score}/100 · {} to {} MiB over {:.1}s · leak unconfirmed",
-                identity.pid,
-                from_bytes >> 20,
-                to_bytes >> 20,
-                elapsed_ms as f64 / 1000.0
-            ),
-            Event::Guard {
-                target,
-                kill,
-                outcome,
-                processes,
-            } => format!(
-                "Freeze guard · PID {} · {} · {outcome:?}",
-                target.pid,
-                guard_step(kill, processes)
-            ),
-            Event::WarningQueued => "Warning queued".into(),
-            Event::WarningDelivered => "Warning accepted by desktop service".into(),
-            Event::WarningFailed => "Warning delivery failed".into(),
-            Event::FollowUp => "Follow-up observation".into(),
-        };
+        let description = event_text(r.event);
         write!(out, "{}   {:?}   {description}", r.unix_seconds, r.level)?;
         if let Some(n) = r.available_bytes {
             if let Some(before) = r.before_bytes {
@@ -411,4 +574,269 @@ pub fn history(page: nerocore_ipc::HistoryPage, as_json: bool) -> io::Result<()>
         writeln!(out)?;
     }
     Ok(())
+}
+
+/// Every group with its size, share and explanation.
+pub fn memory(r: &Report, out: &mut impl Write) -> io::Result<()> {
+    let b = &r.memory;
+    writeln!(out, "Total RAM  {}", bytes(Metric::Value(b.total_bytes)))?;
+    for g in &b.groups {
+        let share = match g.bytes {
+            Metric::Value(n) => format!("{:.1}%", b.percent(n)),
+            Metric::Missing(_) => "—".into(),
+        };
+        writeln!(
+            out,
+            "\n{:<32}{:>14}{:>8}\n  {}",
+            g.kind.label(),
+            bytes(g.bytes),
+            share,
+            g.kind.explanation()
+        )?;
+        match g.kind {
+            Kind::SharedMemory => ram_folders(r, out)?,
+            Kind::Other => {
+                for (n, what) in [
+                    (b.graphics_bytes, "is reported by graphics drivers"),
+                    (b.huge_pages_bytes, "is set aside as huge pages"),
+                ] {
+                    if matches!(n, Metric::Value(1..)) {
+                        writeln!(out, "  {} of it {what}.", bytes(n))?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !b.missing.is_empty() {
+        let names: Vec<_> = b.missing.iter().map(|m| m.name.as_str()).collect();
+        writeln!(
+            out,
+            "\nThis system does not report {}. That memory is counted as Other.",
+            names.join(", ")
+        )?;
+    }
+    if b.excess_bytes > 0 {
+        writeln!(
+            out,
+            "\nMemory moved while it was being measured. {} counted twice was taken off again.",
+            bytes(Metric::Value(b.excess_bytes))
+        )?;
+    }
+    Ok(())
+}
+
+/// Name the largest folder when files in RAM use more than 10% of it.
+fn ram_folders(r: &Report, out: &mut impl Write) -> io::Result<()> {
+    let Metric::Value(shared) = r.memory.get(Kind::SharedMemory) else {
+        return Ok(());
+    };
+    if r.memory.percent(shared) <= 10.0 {
+        return Ok(());
+    }
+    match &r.folders {
+        Metric::Value(f) => {
+            match f.largest.first() {
+                Some(top) => writeln!(
+                    out,
+                    "  The largest folder in RAM is {} with {} of files. Some may be in swap.",
+                    top.path.escape_debug(),
+                    bytes(Metric::Value(top.bytes))
+                )?,
+                None => writeln!(out, "  No folder in RAM with files was found.")?,
+            }
+            if f.unchecked > 0 {
+                writeln!(out, "  Folders that could not be checked: {}.", f.unchecked)?;
+            }
+            Ok(())
+        }
+        Metric::Missing(reason) => {
+            writeln!(out, "  The folders in RAM could not be read ({reason:?}).")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nerocore_engine::breakdown::{Figures, RamFolder, RamFolders, breakdown};
+
+    fn shown(shmem_mib: u64, folders: Metric<RamFolders>) -> String {
+        let v = |mib: u64| Metric::Value(mib << 20);
+        let memory = breakdown(&Figures {
+            mem_total: 1000 << 20,
+            anon_pages: v(250),
+            cached: v(shmem_mib + 100),
+            buffers: v(0),
+            shmem: v(shmem_mib),
+            hugetlb: v(64),
+            graphics: Metric::Missing(Unavailable::Unsupported),
+            ..Default::default()
+        });
+        let mut out = Vec::new();
+        super::memory(&Report { memory, folders }, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn other_killers_are_shown_with_reasons_for_gaps() {
+        use nerocore_engine::killers::Killer;
+        use nerocore_ipc::KillerStatus;
+        let shown = |total, killers| {
+            let data = nerocore_engine::snapshot::SystemMetrics {
+                oom_kills_total: total,
+                ..Default::default()
+            };
+            let status = Status {
+                pressure: None,
+                forecast: Default::default(),
+                contributors: vec![],
+                largest: vec![],
+                pid: 1,
+                sequence: 1,
+                uptime: Duration::ZERO,
+                latest: Some(nerocore_engine::metrics::Sample {
+                    collected_at: Duration::ZERO,
+                    data,
+                }),
+                sample_age: None,
+                collection_error: None,
+                config_fallback: false,
+                native_pressure_events: false,
+                process_count: 0,
+                process_age: None,
+                scan_error: None,
+                truncated: false,
+                interval_ms: 1,
+                scan_interval_ms: 1,
+                guard: Default::default(),
+                killers,
+            };
+            let mut out = Vec::new();
+            super::killers(&status, &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let text = shown(
+            Metric::Value(3),
+            KillerStatus {
+                tools: Metric::Value(vec![Killer::SystemdOomd]),
+                kernel_kills: Metric::Value(1),
+                last_kernel_kill: Some(seconds_since(0) - 60),
+            },
+        );
+        for want in [
+            "systemd-oomd is also running",
+            "ended 3 processes",
+            "1 of them",
+            "Last seen  6",
+        ] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+        let text = shown(Metric::default(), KillerStatus::default());
+        assert!(text.contains("not been looked for yet"), "{text}");
+        assert!(text.contains("not known whether Linux"), "{text}");
+        let unsupported = Metric::Missing(Unavailable::Unsupported);
+        let elsewhere = KillerStatus {
+            tools: Metric::Missing(Unavailable::Unsupported),
+            kernel_kills: unsupported,
+            last_kernel_kill: None,
+        };
+        assert_eq!(shown(unsupported, elsewhere), "");
+        assert_eq!(
+            event_text(Event::KernelKills { count: 2 }),
+            "Linux ended 2 processes because memory ran out, not NeroCore"
+        );
+    }
+
+    #[test]
+    fn apps_are_sorted_limited_and_estimates_are_marked() {
+        let app = |name: &str, unit: Option<&str>, mib: Metric<u64>, estimate| App {
+            name: Metric::Value(name.into()),
+            unit: unit.map(Into::into),
+            processes: 3,
+            app_bytes: mib.map(|n| n << 20),
+            cache_bytes: Metric::Missing(Unavailable::Unsupported),
+            swap_bytes: Metric::Value(1 << 20),
+            estimate,
+            ..Default::default()
+        };
+        let unknown = Metric::Missing(Unavailable::Io);
+        let list = |unavailable| ProcessList {
+            budgets: vec![],
+            findings: vec![],
+            rows: vec![],
+            apps: nerocore_engine::apps::AppList {
+                apps: vec![
+                    app("lost", Some("lost.scope"), unknown, false),
+                    app("small", None, Metric::Value(5), true),
+                    app(
+                        "bad\u{1b}[2J",
+                        Some(r"app-x\x2dy-1.scope"),
+                        Metric::Value(900),
+                        false,
+                    ),
+                ],
+                truncated: false,
+                unavailable,
+            },
+            age: Some(Duration::ZERO),
+            truncated: false,
+            error: None,
+        };
+        let shown = |limit, unavailable| {
+            let mut out = Vec::new();
+            super::apps(&Apps::new(list(unavailable), limit), &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let text = shown(10, None);
+        let order = [
+            "bad\\u{1b}[2J  (app-x\\x2dy-1.scope)",
+            "small\n",
+            "lost  (lost.scope)",
+        ]
+        .map(|s| text.find(s).unwrap_or_else(|| panic!("{s}: {text}")));
+        assert!(order.is_sorted(), "{text}");
+        assert!(text.contains("     900.0 MiB               —         1.0 MiB          3  bad"));
+        assert!(text.contains("~5.0 MiB"), "{text}");
+        assert!(text.contains("counts more than once"), "{text}");
+        let text = shown(1, None);
+        assert!(
+            text.contains("1 of 3 apps") && !text.contains("small"),
+            "{text}"
+        );
+        assert!(!text.contains("Estimate"), "{text}");
+        let text = shown(10, Some(Unavailable::Unsupported));
+        assert!(text.contains("all totals are estimates"), "{text}");
+    }
+
+    #[test]
+    fn memory_names_the_largest_folder_only_above_ten_percent() {
+        let folders = Metric::Value(RamFolders {
+            largest: vec![RamFolder {
+                path: "/tmp\u{1b}".into(),
+                bytes: 90 << 20,
+            }],
+            omitted: 0,
+            unchecked: 2,
+        });
+        let text = shown(100, folders.clone());
+        assert!(!text.contains("/tmp"), "{text}");
+        let text = shown(101, folders);
+        assert!(
+            text.contains("/tmp\\u{1b} with 90.0 MiB of files"),
+            "{text}"
+        );
+        assert!(text.contains("could not be checked: 2."), "{text}");
+        assert!(text.contains("250.0 MiB   25.0%"), "{text}");
+        assert!(text.contains("64.0 MiB of it is set aside as huge pages."));
+        assert!(!text.contains("graphics drivers."), "{text}");
+        // A group without figures shows the reason, not zero.
+        assert!(text.contains("— (NotCollected)"), "{text}");
+        assert!(text.contains("does not report SReclaimable"), "{text}");
+        let text = shown(500, Metric::Missing(Unavailable::PermissionDenied));
+        assert!(
+            text.contains("could not be read (PermissionDenied)"),
+            "{text}"
+        );
+    }
 }

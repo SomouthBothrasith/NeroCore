@@ -5,7 +5,8 @@ use crate::{
 use nerocore_engine::{
     config::{Config, Growth, Monitor},
     growth::{GrowthFinding, GrowthTracker},
-    metrics::Unavailable,
+    killers::Killer,
+    metrics::{Metric, Unavailable},
     prediction::{Contributor, Forecast, Predictor, leaders},
     pressure::{Assessment, Classifier},
     snapshot::{PressureSignal, ProcessSnapshot, SystemSnapshot},
@@ -36,6 +37,8 @@ const WAKE: Duration = Duration::from_millis(250);
 pub struct State {
     pub incident: Option<Duration>,
     pub warned_ms: u64,
+    /// Kills by the kernel since the daemon started, and when the last was seen.
+    pub kernel_kills: (Metric<u64>, Option<u64>),
     pub pressure: Option<Assessment>,
     pub forecast: Forecast,
     pub history: VecDeque<SystemSnapshot>,
@@ -70,6 +73,8 @@ pub struct Batch {
     pub findings: Vec<GrowthFinding>,
     pub at: Option<Duration>,
     pub rows: Vec<ProcessSnapshot>,
+    pub apps: nerocore_engine::apps::AppList,
+    pub killers: Metric<Vec<Killer>>,
     pub truncated: bool,
     pub error: Option<Unavailable>,
 }
@@ -229,6 +234,9 @@ fn scan_loop(
                 }
             })
             .err();
+        batch.killers = scanner.killers();
+        batch.apps = scanner.apps();
+        batch.apps.finish(&mut batch.rows);
         batch.findings = tracker.scan(
             &mut batch.rows,
             batch.error.is_none() && !batch.truncated,
@@ -365,6 +373,7 @@ pub fn run(config: Config, shared: Shared, control: crate::control::Handle) -> i
             );
             if let Ok(mut state) = shared.state.try_lock() {
                 state.warned_ms = observer.delivered.load(Ordering::Acquire);
+                state.kernel_kills = observer.kernel_kills();
             }
         }
         let wait = schedule

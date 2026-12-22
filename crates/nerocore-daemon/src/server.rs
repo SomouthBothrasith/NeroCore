@@ -1,8 +1,9 @@
 use crate::monitor::Shared;
-use nerocore_engine::config::Monitor;
+use nerocore_engine::{config::Monitor, metrics::Metric};
 use nerocore_ipc::local::Stream;
 use nerocore_ipc::{
-    ProcessList, Request, Response, Status, local::Endpoint, read_request, send_response,
+    KillerStatus, ProcessList, Request, Response, Status, local::Endpoint, read_request,
+    send_response,
 };
 use nerocore_platform::native::now;
 use std::{
@@ -107,6 +108,11 @@ impl Service {
                 .lock()
                 .map_err(|_| io::Error::other("guard state unavailable"))?
                 .clone(),
+            killers: KillerStatus {
+                tools: batch.killers.clone(),
+                kernel_kills: state.kernel_kills.0,
+                last_kernel_kill: state.kernel_kills.1,
+            },
         })
     }
 
@@ -133,6 +139,13 @@ impl Service {
             Request::History => {
                 send_response(stream, &Response::History(self.shared.journal.get()?))
             }
+            Request::Memory => {
+                let report = match nerocore_platform::native::memory_report() {
+                    Ok(report) => Metric::Value(Box::new(report)),
+                    Err(reason) => Metric::Missing(reason),
+                };
+                send_response(stream, &Response::Memory(report))
+            }
             Request::Status => send_response(stream, &Response::Status(Box::new(self.status()?))),
             Request::Processes => {
                 let batch = self
@@ -144,6 +157,7 @@ impl Service {
                 let list = ProcessList {
                     budgets: batch.budgets.clone(),
                     rows: batch.rows.clone(),
+                    apps: batch.apps.clone(),
                     findings: batch.findings.clone(),
                     age: batch.at.map(|at| now().saturating_sub(at)),
                     truncated: batch.truncated,

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0 — 2026-12-22
+
+See where all your memory is and what each app really uses.
+Stop the running daemon before updating. Settings and history are kept.
+
+- Added `nerocore memory`, which explains where all RAM is, including memory that no process shows, such as files in RAM, compressed swap and graphics drivers. Linux only. See the [definitions](docs/architecture.md#memory-breakdown).
+- Added `nerocore apps`, which shows how much RAM each app uses with shared memory counted once, and its file cache, swap and number of processes. Programs that Linux does not measure as an app are shown as estimates. See [how apps are found](docs/architecture.md#memory-per-app).
+- `nerocore doctor` and the Automation page now show whether systemd-oomd, earlyoom or nohang also runs, and how many processes Linux itself ended because memory ran out. When Linux ends more, NeroCore records the number and sends a notification, at most one per warning cooldown. See [other out-of-memory killers](docs/recovery.md#other-out-of-memory-killers).
+- The CSV export has a new last column, `processes`.
+- `nerocore processes --json` and `nerocore top --json` now include each process's swap and app, and the list of apps.
+- Added **Where did my RAM go?** to the Dashboard. A bar and a list show the same groups as `nerocore memory`. Select a group for a plain explanation, and for files in RAM also the largest folders.
+- **Group by application** on the Processes page is now on by default and groups by the same apps as `nerocore apps`, with their real memory, swap, CPU use and number of processes. Programs that Linux does not measure as an app are still grouped by path and marked with `~` as estimates. Groups can be selected and opened with the arrow keys.
+- Added a Swap column to the Processes page.
+- **Largest apps** replaces **Top memory consumers** on the Dashboard. It shows whole apps instead of single processes. **Where did my RAM go?** is now higher up on the page.
+- Fixed names in that Dashboard card being centred, sorting by name starting with Z, and a `?` in the explanation of a pressure change. The explanation now says "Normal to Elevated" in the app and in `nerocore pressure`.
+
 ## 0.1.1 — 2026-12-22
 
 Reliability fixes. Stop the running daemon before updating. Settings and history are kept.

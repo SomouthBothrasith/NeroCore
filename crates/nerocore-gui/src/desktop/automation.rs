@@ -146,6 +146,7 @@ impl App {
             },
         );
         self.guard(ui);
+        self.killers(ui);
         let pr = &mut self.draft.pressure;
         section(
             ui,
@@ -350,6 +351,48 @@ impl App {
                             "Availability unknown while the daemon is offline.",
                         );
                     }
+                }
+            },
+        );
+    }
+
+    /// Other tools and the kernel, which can end applications without NeroCore.
+    fn killers(&self, ui: &mut Ui) {
+        use nerocore_engine::{killers, metrics::Unavailable};
+        let p = self.p;
+        let status = self.status.as_ref().filter(|_| self.online());
+        let total = status
+            .and_then(|s| s.latest)
+            .map_or(Metric::default(), |m| m.data.oom_kills_total);
+        let kernel = status.and_then(|s| killers::kernel_text(total, s.killers.kernel_kills));
+        if kernel.is_none()
+            && status.is_some_and(|s| s.killers.tools == Metric::Missing(Unavailable::Unsupported))
+        {
+            return;
+        }
+        section(
+            ui,
+            p,
+            "Other out-of-memory killers",
+            "Linux and other tools can also end applications when memory is low. NeroCore does not control them.",
+            |ui| {
+                let Some(s) = status else {
+                    ui.colored_label(p.dim, "Unknown while the daemon is offline.");
+                    return;
+                };
+                let running = matches!(&s.killers.tools, Metric::Value(t) if !t.is_empty());
+                ui.colored_label(
+                    if running { p.yellow } else { p.dim },
+                    killers::tools_text(&s.killers.tools),
+                );
+                ui.colored_label(
+                    p.dim,
+                    kernel.unwrap_or_else(|| {
+                        "It is not known whether Linux ended any process.".into()
+                    }),
+                );
+                if let Some(at) = s.killers.last_kernel_kill {
+                    ui.colored_label(p.dim, format!("Last seen: {}", history::when(wall(), at)));
                 }
             },
         );

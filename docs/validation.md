@@ -14,6 +14,8 @@ The [measurement driver](../crates/nerocore-platform/examples/measure.rs) measur
 | Daemon with tray | 60.0 | 4.86 / 4.89 | 0.383% | 20,480 |
 | Tray agent | 60.0 | 6.72 / 6.74 | 0.217% | 0 |
 
+A process scan with the per-app totals took 18.9 ms of CPU for 440 processes and 26 app units, and 15.2 ms without them. With 2,002 processes in one unit it took 62.9 ms and 48.7 ms. These are means of 12-scan runs of the `measure` example's `scan` mode, on a laptop in use, on 2026-12-22.
+
 With the freeze guard armed in dry run, the daemon locked about 3.5 MiB. Ten release-mode trials took 1.1–1.4 ms from Critical pressure to a mock recovery dispatch.
 
 ### Dashboard by graphics driver

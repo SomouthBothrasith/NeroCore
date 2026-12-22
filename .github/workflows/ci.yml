@@ -39,7 +39,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo check --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      # Show every failure, not only those of the first crate.
+      - run: cargo test --workspace --locked --no-fail-fast
       - run: cargo build --workspace --release --locked
 
       # These hosted runners are disposable. Use one job step to keep the

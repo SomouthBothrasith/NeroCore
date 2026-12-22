@@ -2,7 +2,7 @@
 
 NeroCore watches memory pressure on Linux and warns before the system becomes unresponsive. A per-user daemon explains current pressure, estimates approaching exhaustion and identifies growing processes. A terminal client, a desktop dashboard and a tray icon all control the same daemon. Optional recovery and memory budgets act only on applications you explicitly approve. Automation starts disabled with dry-run enabled, and termination needs separate opt-in.
 
-Version 0.1.1 is a Linux x86_64 release candidate. Windows and macOS integrations are experimental and have passed cross-target checks only. See the [capability matrix and outstanding native checks](docs/platforms.md) and the [known limitations](docs/limitations.md). NeroCore cannot guarantee that a system will never freeze.
+Version 0.2.0 is a Linux x86_64 release candidate. Windows and macOS integrations are experimental and have passed cross-target checks only. See the [capability matrix and outstanding native checks](docs/platforms.md) and the [known limitations](docs/limitations.md). NeroCore cannot guarantee that a system will never freeze.
 
 ## Install on Linux
 
@@ -14,9 +14,9 @@ The release archive contains the four programs, a desktop entry, a systemd user 
 - PSI (`/proc/pressure/memory`) for stall evidence. Without it, pressure confidence relies on RAM, swap and fault counters.
 
 ```sh
-sha256sum -c nerocore-0.1.1-x86_64-unknown-linux-gnu.tar.gz.sha256
-tar -xzf nerocore-0.1.1-x86_64-unknown-linux-gnu.tar.gz
-cd nerocore-0.1.1-x86_64-unknown-linux-gnu
+sha256sum -c nerocore-0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+tar -xzf nerocore-0.2.0-x86_64-unknown-linux-gnu.tar.gz
+cd nerocore-0.2.0-x86_64-unknown-linux-gnu
 ./install.sh                     # or: PREFIX=/opt/nerocore ./install.sh
 ```
 
@@ -65,6 +65,8 @@ cargo build --workspace --release --locked
 ./target/release/nerocore daemon start
 ./target/release/nerocore status
 ./target/release/nerocore pressure
+./target/release/nerocore memory
+./target/release/nerocore apps
 ./target/release/nerocore history
 ./target/release/nerocore top --limit 10
 ./target/release/nerocore doctor
@@ -81,11 +83,12 @@ To build the release archive, run `packaging/linux/build.sh`. It writes `dist/ne
 | --- | --- |
 | `status`, `monitor` | Read one snapshot or stream system updates. Up to four streams can run at once, including the tray. After a daemon restart, run monitor again. |
 | `pressure` | Show the level, confidence, explanation, suggested response, forecasts, fastest growers and largest residents. |
+| `memory` | Explain where all RAM is, in groups that add up to the total: apps, file cache, files in RAM, kernel, compressed swap, free and other. Linux only. See the [definitions](docs/architecture.md#memory-breakdown). |
 | `history` | Read the latest 256 retained observations and events. Timestamps are Unix seconds. |
 | `processes`, `top --limit 10` | Show the latest scan or rank by resident memory. CPU and RSS growth need two scans of the same identity. Growth scores flag candidates for investigation. |
 | `daemon start`, `daemon stop`, `daemon restart` | Manage the current user's daemon. |
 | `config show`, `config validate` | Print effective file settings or validate the local TOML file. |
-| `doctor` | Show paths, daemon connectivity, whether the daemon runs as a service, native event support and collection health. |
+| `doctor` | Show paths, daemon connectivity, whether the daemon runs as a service, native event support, collection health and other out-of-memory killers. |
 
 Use `--json` for structured output, including `nerocore --json processes`. Monitor writes one JSON object per line. Sizes are bytes, CPU values are basis points and missing measurements carry a reason. Exit codes are 0 for success, 1 for operational or validation failure, 2 for argument errors, 3 for unavailable or lost live connections and 4 for declined confirmation.
 
@@ -124,7 +127,7 @@ retention_days = 7
 max_storage_mb = 50
 ```
 
-The daemon writes local event batches under the per-user state directory. The optional history contains timestamps, pressure levels, memory measurements and, for growth events, process identifiers and scores. Disabling history stops collecting and serving that archive and leaves existing files in place. A separate capped warning audit remains under `logs/audit`. Use `nerocore --json doctor` for paths. See the [pressure algorithm](docs/pressure.md) for thresholds and limitations.
+The daemon writes local event batches under the per-user state directory. The optional history contains timestamps, pressure levels, memory measurements, the number of processes that Linux ended because of memory and, for growth events, process identifiers and scores. Disabling history stops collecting and serving that archive and leaves existing files in place. A separate capped warning audit remains under `logs/audit`. Use `nerocore --json doctor` for paths. See the [pressure algorithm](docs/pressure.md) for thresholds and limitations.
 
 ## Policies and recovery
 
@@ -180,7 +183,11 @@ The Linux freeze guard is off by default. If you enable it, NeroCore can close o
 ./target/release/nerocore-gui --quit     # close the dashboard and tray, monitoring continues
 ```
 
-The dashboard has five pages: Dashboard, Processes, Automation, History and Settings. Ctrl+1 to Ctrl+5 switch pages, F5 refreshes, Tab moves between controls and the arrow keys move the process selection. Every setting is saved by the daemon, which validates it and rejects edits based on outdated settings. Changes that make recovery more likely or more disruptive need confirmation. Monitoring, pressure, warning and history settings apply after a daemon restart. Rules, protection and automation switches apply immediately.
+The dashboard has five pages: Dashboard, Processes, Automation, History and Settings. Ctrl+1 to Ctrl+5 switch pages, F5 refreshes, Tab moves between controls and the arrow keys move the process selection. With **Group by application**, the Right key opens the selected app and the Left key closes it. Every setting is saved by the daemon, which validates it and rejects edits based on outdated settings. Changes that make recovery more likely or more disruptive need confirmation. Monitoring, pressure, warning and history settings apply after a daemon restart. Rules, protection and automation switches apply immediately.
+
+**Where did my RAM go?** on the Dashboard shows the groups of `nerocore memory` as a bar and a list. Click a group, or press Enter on it, for an explanation. Files in RAM also list their largest folders, whose paths can contain your user name. The figures are requested only while the Dashboard is open and the window is not minimized, at most every 5 seconds, or every 15 in low-resource mode. Linux only.
+
+**Group by application** on the Processes page and **Largest apps** on the Dashboard use the totals of `nerocore apps`. App memory counts shared memory once and leaves out file cache, which the details of an app show separately. A `~` marks an estimate, where the memory of all processes is added up. An app is named after its largest program, so the name can change. Its systemd unit is in the details. Actions are offered only for a single process, never for a whole app.
 
 The tray runs as a separate lightweight process with no window or GPU context. It shows a pressure gauge, a RAM tooltip and a menu: open the dashboard, memory status, pause or resume automation, run the configured recovery, stop or start monitoring and quit the desktop. Resume, recovery and stop sit behind a confirmation submenu. Closing the dashboard window always ends its process and releases the renderer. With **Keep the tray running when this window closes** off, it also ends the tray. Monitoring continues in the daemon either way. The tray needs a StatusNotifierItem host, such as KDE Plasma, waybar or a GNOME AppIndicator extension. Without a host, the desktop still works without it.
 

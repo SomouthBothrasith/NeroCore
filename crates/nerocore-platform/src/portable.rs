@@ -17,6 +17,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+/// Only Linux reports the figures this needs.
+pub fn memory_report() -> Result<nerocore_engine::breakdown::Report, Unavailable> {
+    Err(Unavailable::Unsupported)
+}
+
 #[derive(Default)]
 pub struct System {
     previous: Option<(Duration, u64)>,
@@ -58,6 +63,20 @@ impl SystemSampler for System {
 #[derive(Default)]
 pub struct Processes {
     previous: HashMap<ProcessIdentity, (Duration, u64)>,
+}
+impl Processes {
+    /// This system has no application units. Programs are grouped by path.
+    pub fn apps(&mut self) -> nerocore_engine::apps::AppList {
+        nerocore_engine::apps::AppList {
+            unavailable: Some(Unavailable::Unsupported),
+            ..Default::default()
+        }
+    }
+
+    /// The tools that NeroCore looks for exist only on Linux.
+    pub fn killers(&mut self) -> Metric<Vec<nerocore_engine::killers::Killer>> {
+        Metric::Missing(Unavailable::Unsupported)
+    }
 }
 impl ProcessScanner for Processes {
     fn scan_processes(

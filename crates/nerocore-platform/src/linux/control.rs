@@ -52,15 +52,20 @@ fn own_exe() -> Option<&'static Path> {
 }
 
 /// Where systemd places this user's desktop applications.
-fn scope_parent() -> String {
+pub(super) fn scope_parent() -> String {
     let uid = process::geteuid().as_raw();
     format!("user.slice/user-{uid}.slice/user@{uid}.service/app.slice/")
+}
+
+/// The cgroup v2 path in a `/proc/PID/cgroup` file, relative to the root.
+pub(super) fn unified_path(cgroup: &str) -> Option<&str> {
+    cgroup.lines().find_map(|l| l.strip_prefix("0::/"))
 }
 
 /// The cgroup path in a `/proc/PID/cgroup` file, relative to the cgroup
 /// root, if it is a scope directly under `parent`.
 fn scope_in<'a>(cgroup: &'a str, parent: &str) -> Option<&'a str> {
-    let relative = cgroup.lines().find_map(|l| l.strip_prefix("0::/"))?;
+    let relative = unified_path(cgroup)?;
     let leaf = relative.strip_prefix(parent)?;
     (!leaf.contains('/') && leaf.ends_with(".scope")).then_some(relative)
 }
@@ -288,7 +293,7 @@ impl Guard {
 }
 
 /// Pages on the per-CPU free lists in `/proc/zoneinfo`.
-fn listed_pages(zoneinfo: &str) -> u64 {
+pub(super) fn listed_pages(zoneinfo: &str) -> u64 {
     zoneinfo
         .lines()
         .filter_map(|l| l.trim_start().strip_prefix("count:")?.trim().parse().ok())

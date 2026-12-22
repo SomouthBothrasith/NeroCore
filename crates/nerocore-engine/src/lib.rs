@@ -1,9 +1,12 @@
 //! Platform-independent memory monitoring data and analysis.
 #![forbid(unsafe_code)]
 
+pub mod apps;
+pub mod breakdown;
 pub mod budget;
 pub mod config;
 pub mod growth;
+pub mod killers;
 pub mod metrics;
 pub mod prediction;
 pub mod pressure;

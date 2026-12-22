@@ -1,9 +1,12 @@
 //! Linux measurement and process-control adapters. No cmdline or environ reads.
+mod apps;
+mod breakdown;
 mod budget;
 pub mod control;
 mod process;
 pub mod service;
 mod system;
+pub use breakdown::memory_report;
 pub use process::Processes;
 pub use system::System;
 

@@ -82,6 +82,7 @@ fn audit(e: Event) -> bool {
         e,
         Event::BudgetWarning { .. }
             | Event::Guard { .. }
+            | Event::KernelKills { .. }
             | Event::WarningQueued
             | Event::WarningDelivered
             | Event::WarningFailed

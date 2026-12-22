@@ -14,7 +14,10 @@ NeroCore reduces the risk of a memory-exhaustion freeze. It cannot guarantee tha
 - Stall evidence needs PSI. Kernels built without PSI, or booted with `psi=0`, fall back to RAM, swap and fault counters with lower confidence.
 - Forecasts assume a steady trend. Sudden allocations can outrun a 250 ms sampling interval, so NeroCore may only see the result.
 - Growth scores flag candidates, not leaks. Resident memory double-counts shared pages. Private memory is measured on a rotating subset of processes. Scans cover at most 4096 processes.
-- Process scans cost about 100 µs of CPU per process. With 2,400 processes, 1-second scans use a quarter of one core, while the default 15-second interval uses about 2%.
+- Process scans cost about 100 µs of CPU per process. With 2,400 processes, 1-second scans use a quarter of one core, while the default 15-second interval uses about 2%. Measuring apps adds about a quarter to the cost of a scan.
+- Memory per app needs a desktop that starts each app in its own systemd unit. Elsewhere totals are estimates that count shared memory more than once. Everything started in a terminal counts as one app, and memory shared between apps is charged to only one of them. See [memory per app](architecture.md#memory-per-app).
+- The memory breakdown cannot say which driver or program holds the memory in Other. Many graphics drivers report nothing to Linux. Files in RAM inside containers or other private mounts count in the totals, but their folders are not listed.
+- Other out-of-memory killers are found only if they run as system services under their usual names. The kernel's kill counter does not say which process ended or whether the whole computer was short of memory. See [other out-of-memory killers](recovery.md#other-out-of-memory-killers).
 - A sampling gap longer than twice the normal interval, such as sleep or a stalled sampler, discards rates and starts a new warning grace period. Very slow systems can therefore delay recovery. They cannot authorize it early.
 
 ## Warnings and recovery

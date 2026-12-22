@@ -21,6 +21,8 @@ The Linux column describes the tested implementation. The Windows and macOS colu
 | Physical memory | /proc/meminfo total and available | GetPerformanceInfo physical total and available pages | hw.memsize and an availability estimate from free plus inactive pages |
 | Commit | Committed_AS and CommitLimit, forecast only with strict accounting | CommitTotal and CommitLimit, forecast enabled | Unavailable |
 | Paging and compression | Swap occupancy, vmstat transfers, zswap and zram where exposed | EnumPageFilesW occupancy summed across paging files. Compression and paging rates unavailable | vm.swapusage, Mach swap-in and swap-out counters, physical compressor footprint |
+| Memory breakdown | /proc/meminfo, /proc/zoneinfo, zram and tmpfs mounts | Unavailable | Unavailable |
+| Memory per app | cgroup v2 figures of systemd user units, otherwise an estimate by program path | Estimate by program path | Estimate by program path |
 | Native pressure | Optional PSI trigger and cumulative stalls | Low-memory resource notification, polled again while signaled | Dispatch memory pressure source retains the latest normal, warning or critical state |
 | Process memory | procfs RSS, virtual size and rotating private measurements | Working set and private commit from GetProcessMemoryInfo. Virtual size unavailable | libproc resident and virtual size. Private size unavailable |
 | Identity and CPU | PID plus /proc start ticks, UID, CPU ticks | Toolhelp PID plus creation FILETIME, SID, kernel and user time | PID plus BSD creation time in microseconds, UID, Mach CPU time |

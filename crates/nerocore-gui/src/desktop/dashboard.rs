@@ -323,33 +323,14 @@ impl App {
                 ui.colored_label(p.dim, &a.suggestion);
             }
         }
+        self.ram(ui);
         self.health(ui);
         let top = |ui: &mut Ui| {
             p.card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(Text::new("Top memory consumers").size(16.).strong());
+                ui.label(Text::new("Largest apps").size(16.).strong());
                 ui.separator();
-                if let Some(s) = s
-                    && !s.largest.is_empty()
-                {
-                    for c in s.largest.iter().take(5) {
-                        ui.horizontal(|ui| {
-                            ui.colored_label(p.dim, c.identity.pid.to_string());
-                            ui.add_sized(
-                                [ui.available_width() - 110., 18.],
-                                egui::Label::new(c.name.as_deref().unwrap_or("Unknown"))
-                                    .truncate()
-                                    .halign(egui::Align::Min),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| ui.strong(size(Some(c.resident_bytes))),
-                            );
-                        });
-                    }
-                } else {
-                    ui.colored_label(p.dim, "Waiting for a process scan");
-                }
+                self.largest_apps(ui, online);
             });
         };
         let audit = |ui: &mut Ui| {
@@ -382,6 +363,43 @@ impl App {
     }
 }
 impl App {
+    fn largest_apps(&self, ui: &mut Ui, online: bool) {
+        let p = self.p;
+        let Some(scan) = self.scan.as_ref().filter(|s| s.age.is_some()) else {
+            ui.colored_label(p.dim, "Waiting for a process scan");
+            return;
+        };
+        let list = &scan.apps;
+        let mut apps: Vec<_> = list.apps.iter().collect();
+        apps.sort_by_key(|a| std::cmp::Reverse(val(a.app_bytes)));
+        apps.truncate(5);
+        if apps.is_empty() {
+            ui.colored_label(p.dim, "No apps in the latest scan");
+        }
+        for app in &apps {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                let size = processes::app_size(val(app.app_bytes), app.estimate);
+                // Stale values are dimmed so they are not read as current.
+                let color = if online { p.text } else { p.dim };
+                ui.label(Text::new(size).strong().color(color))
+                    .on_hover_text(processes::about(app.estimate, list));
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                    let name = match &app.name {
+                        Metric::Value(n) if !n.is_empty() => n,
+                        _ => "Unknown",
+                    };
+                    ui.add(egui::Label::new(name).truncate());
+                });
+            });
+        }
+        if apps.iter().any(|a| a.estimate) {
+            ui.colored_label(p.dim, "~ Estimate. Shared memory counts more than once.");
+        }
+        if scan.truncated || list.truncated {
+            ui.colored_label(p.yellow, "Too many processes or apps. Some are missing.");
+        }
+    }
+
     /// Daemon health: what is being measured, how fresh it is and what failed.
     fn health(&self, ui: &mut Ui) {
         let p = self.p;

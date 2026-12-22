@@ -21,24 +21,33 @@ impl Default for System {
 
 impl System {
     pub fn new() -> Self {
-        let mut s = Self {
+        let (disks, zram) = block_devices().unwrap_or_default();
+        Self {
             buffer: String::with_capacity(8192),
             cpu: None,
-            disks: Vec::new(),
-            zram: Vec::new(),
-        };
-        if let Ok(entries) = fs::read_dir("/sys/block") {
-            for e in entries.flatten() {
-                let path = e.path();
-                if e.file_name().as_encoded_bytes().starts_with(b"zram") {
-                    s.zram.push(path.join("mm_stat"));
-                } else if path.join("device").exists() {
-                    s.disks.push(path.join("stat"));
-                }
-            }
+            disks,
+            zram,
         }
-        s
     }
+}
+
+/// The `stat` file of each disk and the `mm_stat` file of each zram device.
+pub(super) fn block_devices() -> Result<(Vec<PathBuf>, Vec<PathBuf>), Unavailable> {
+    let (mut disks, mut zram) = (Vec::new(), Vec::new());
+    for e in fs::read_dir("/sys/block").map_err(reason)?.flatten() {
+        let path = e.path();
+        if e.file_name().as_encoded_bytes().starts_with(b"zram") {
+            zram.push(path.join("mm_stat"));
+        } else if path.join("device").exists() {
+            disks.push(path.join("stat"));
+        }
+    }
+    Ok((disks, zram))
+}
+
+/// RAM a zram device uses, from its `mm_stat`: compressed data plus overhead.
+pub(super) fn zram_bytes(mm_stat: &str) -> Result<u64, Unavailable> {
+    number(mm_stat.split_ascii_whitespace().nth(2))
 }
 
 fn contents<'a>(buf: &'a mut String, path: &Path) -> Result<&'a str, Unavailable> {
@@ -152,7 +161,7 @@ impl SystemSampler for System {
             return Err(Unavailable::InvalidData);
         }
         for path in &self.zram {
-            let used = contents(buf, path).and_then(|s| number(s.split_ascii_whitespace().nth(2)));
+            let used = contents(buf, path).and_then(zram_bytes);
             m.compressed_bytes = metric(used.and_then(|u| match m.compressed_bytes {
                 Metric::Value(n) => n.checked_add(u).ok_or(Unavailable::InvalidData),
                 Metric::Missing(e) => Err(e),
@@ -168,6 +177,7 @@ impl SystemSampler for System {
         m.swap_in_bytes_total = swap("pswpin");
         m.swap_out_bytes_total = swap("pswpout");
         m.major_faults_total = metric(vm.and_then(|s| field(s, "pgmajfault")));
+        m.oom_kills_total = metric(vm.and_then(|s| field(s, "oom_kill")));
         let pressure = contents(buf, Path::new("/proc/pressure/memory"));
         m.psi_some_us_total = psi(pressure, "some ");
         m.psi_full_us_total = psi(pressure, "full ");
@@ -222,5 +232,7 @@ mod tests {
         ] {
             assert_eq!(actual, metric(kib(&text, key)));
         }
+        let vm = read("/proc/vmstat").unwrap();
+        assert_eq!(m.oom_kills_total, metric(field(&vm, "oom_kill")));
     }
 }
