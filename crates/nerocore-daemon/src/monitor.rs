@@ -1,5 +1,6 @@
 use crate::{
     history::{self, HistoryView, Recorder},
+    incidents,
     warnings::Observer,
 };
 use nerocore_engine::{
@@ -74,6 +75,8 @@ pub struct Batch {
     pub at: Option<Duration>,
     pub rows: Vec<ProcessSnapshot>,
     pub apps: nerocore_engine::apps::AppList,
+    /// The largest and fastest growing apps, while incidents are recorded.
+    pub figures: Option<Arc<nerocore_engine::incidents::Figures>>,
     pub killers: Metric<Vec<Killer>>,
     pub truncated: bool,
     pub error: Option<Unavailable>,
@@ -99,6 +102,8 @@ pub struct Shared {
     /// Available memory in bytes below which a sample wakes the guard. Zero
     /// while the guard is off, paused or unavailable.
     pub guard_trigger: Arc<AtomicU64>,
+    /// The incident recorder's switch, and what other threads tell it.
+    pub incidents: Arc<incidents::Inbox>,
 }
 
 impl Shared {
@@ -237,6 +242,7 @@ fn scan_loop(
         batch.killers = scanner.killers();
         batch.apps = scanner.apps();
         batch.apps.finish(&mut batch.rows);
+        batch.figures = shared.incidents.figures(&batch);
         batch.findings = tracker.scan(
             &mut batch.rows,
             batch.error.is_none() && !batch.truncated,
@@ -298,6 +304,12 @@ pub fn run(config: Config, shared: Shared, control: crate::control::Handle) -> i
     let mut schedule = Schedule::new(config.monitor);
     let paths = nerocore_platform::storage::Paths::discover()?;
     let (log, journal) = history::start(config.history, &paths, shared.journal.clone())?;
+    shared.incidents.enable(config.incidents.enabled);
+    let (mut incidents, incident_writer) = incidents::start(
+        paths.incidents,
+        shared.incidents.clone(),
+        shared.stop.clone(),
+    )?;
     let mut observer = Observer::new(config.notifications, log.clone())?;
     let mut trigger = Trigger::open().ok();
     let mut sampler = System::new();
@@ -363,6 +375,8 @@ pub fn run(config: Config, shared: Shared, control: crate::control::Handle) -> i
                 wait = wait.min(soon);
             }
             schedule.next = at + wait;
+            let sample = result.as_ref().ok().copied();
+            let (level, confirmed) = (pressure.level, pressure.warrants_warning());
             shared.publish(
                 at,
                 result,
@@ -374,6 +388,11 @@ pub fn run(config: Config, shared: Shared, control: crate::control::Handle) -> i
             if let Ok(mut state) = shared.state.try_lock() {
                 state.warned_ms = observer.delivered.load(Ordering::Acquire);
                 state.kernel_kills = observer.kernel_kills();
+            }
+            if let Some(sample) = &sample {
+                incidents.observe(sample, level, confirmed, || {
+                    shared.processes.try_lock().ok()?.figures.clone()
+                });
             }
         }
         let wait = schedule
@@ -421,15 +440,18 @@ pub fn run(config: Config, shared: Shared, control: crate::control::Handle) -> i
             .map_err(|_| io::Error::other("freeze guard failed"))?;
     }
     drop(observer);
+    incidents.finish();
     // Allow pending records to flush, but a blocked backend cannot hold shutdown indefinitely.
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    while !journal.is_finished() && std::time::Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
-    if journal.is_finished() {
-        journal
-            .join()
-            .map_err(|_| io::Error::other("history worker failed"))?;
+    for writer in [journal, incident_writer] {
+        while !writer.is_finished() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        if writer.is_finished() {
+            writer
+                .join()
+                .map_err(|_| io::Error::other("history or incident worker failed"))?;
+        }
     }
     Ok(())
 }

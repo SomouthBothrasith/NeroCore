@@ -4,6 +4,8 @@
 
 Stop the running daemon before updating. Settings and history are kept.
 
+- Added incident records, off by default. When turned on under **Settings**, NeroCore writes down what happens during a memory shortage, so that a freeze can be explained after a restart. The records contain app names and stay on this computer, for at most 30 days, 20 records and 5 MiB. Turning it on needs confirmation. `nerocore incidents delete` removes them. A report that explains them will follow. See [incident records](docs/architecture.md#incident-records).
+- `nerocore status --json` and `monitor --json` now include files in RAM and shared memory (`shared_bytes`).
 - **Where did my RAM go?** and `nerocore memory` now have two parts, **In use** and **Available**, with the same totals as the cards at the top of the Dashboard. The part of the file cache that Linux does not give away has its own row, **Kept by Linux**. Before, the used rows added up to less than **RAM in use**.
 
 ## 0.2.0 — 2026-12-22

@@ -199,8 +199,15 @@ impl Controller {
             _ => return,
         };
         for record in records {
+            Self::note_incident(shared, &record);
             let _ = self.save_event(record);
         }
+    }
+
+    fn note_incident(shared: &Shared, record: &Record) {
+        shared
+            .incidents
+            .acted(record, || Some(shared.processes.lock().ok()?.clone()));
     }
 
     fn save_event(&mut self, event: Record) -> Result<(), String> {
@@ -404,14 +411,13 @@ impl Controller {
             .execute(id, path, &self.config.policy, &rule, action);
         self.planner
             .attempted(&self.config.automation, &d, now(), result.is_ok());
-        self.log(
-            &d,
-            if result.is_ok() {
-                Outcome::Succeeded
-            } else {
-                Outcome::Failed
-            },
-        )?;
+        let outcome = if result.is_ok() {
+            Outcome::Succeeded
+        } else {
+            Outcome::Failed
+        };
+        Self::note_incident(shared, &Self::record(&d, outcome));
+        self.log(&d, outcome)?;
         result?;
         d.reason = "Native request accepted. Awaiting a fresh pressure sample.".into();
         Ok(d)
@@ -434,6 +440,7 @@ impl Controller {
     pub fn handle(&mut self, shared: &Shared, operation: Operation) -> Result<Response, String> {
         let result = self.dispatch(shared, operation);
         self.refresh_guard(shared);
+        shared.incidents.enable(self.config.incidents.enabled);
         result
     }
 
@@ -844,6 +851,7 @@ mod tests {
             runtime: tmp.path().into(),
             logs: tmp.path().into(),
             history: tmp.path().into(),
+            incidents: tmp.path().into(),
         };
         let mut config = Config::default();
         config.automation.enabled = true;

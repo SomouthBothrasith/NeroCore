@@ -68,6 +68,7 @@ fn memory(text: &str) -> SystemMetrics {
         available_bytes: metric(available),
         used_bytes: metric(used),
         utilization_bps: metric(used.and_then(|u| ratio(u, total?))),
+        shared_bytes: metric(kib(text, "Shmem:")),
         swap_total_bytes: metric(swap),
         swap_used_bytes: metric(swap.and_then(|t| {
             t.checked_sub(kib(text, "SwapFree:")?)

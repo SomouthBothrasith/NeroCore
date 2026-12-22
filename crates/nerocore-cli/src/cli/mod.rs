@@ -63,6 +63,9 @@ enum Command {
     /// Inspect the local configuration file.
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Manage the records of memory shortages, which contain app names.
+    #[command(subcommand)]
+    Incidents(Incidents),
     /// Diagnose configuration, IPC and collection health.
     Doctor,
 }
@@ -77,6 +80,16 @@ enum Lifecycle {
     },
     /// Stop and relaunch the daemon. Requires confirmation.
     Restart {
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum Incidents {
+    /// Delete all records, also without a running daemon. Requires
+    /// confirmation. Recording stays on or off.
+    Delete {
         #[arg(long)]
         yes: bool,
     },
@@ -199,6 +212,15 @@ fn run(args: Args) -> io::Result<()> {
                         )
                     }
                 }
+            }
+        }
+        Command::Incidents(Incidents::Delete { yes }) => {
+            control::confirm("This deletes all incident records.", yes)?;
+            let deleted = nerocore_platform::storage::delete_incidents(&paths.incidents)?;
+            if json {
+                output::json(&json!({"deleted":deleted}))
+            } else {
+                writeln!(io::stdout(), "Deleted {deleted} incident record(s)")
             }
         }
         Command::Daemon(action) => lifecycle::manage(dir, action, json),

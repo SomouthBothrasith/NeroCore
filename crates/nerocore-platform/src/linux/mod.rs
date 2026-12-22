@@ -3,6 +3,7 @@ mod apps;
 mod breakdown;
 mod budget;
 pub mod control;
+pub mod journal;
 mod process;
 pub mod service;
 mod system;

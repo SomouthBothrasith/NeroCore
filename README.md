@@ -50,7 +50,7 @@ NeroCore starts the daemon directly, without automatic restarts, when:
 ## Remove
 
 ```sh
-~/.local/share/nerocore/uninstall.sh            # keep settings, history and logs
+~/.local/share/nerocore/uninstall.sh            # keep settings, history, incident records and logs
 ~/.local/share/nerocore/uninstall.sh --purge    # also delete them
 ```
 
@@ -86,6 +86,7 @@ To build the release archive, run `packaging/linux/build.sh`. It writes `dist/ne
 | `memory` | Explain where all RAM is, in groups that add up to the total: apps, file cache, files in RAM, kernel, compressed swap, free and other. Linux only. See the [definitions](docs/architecture.md#memory-breakdown). |
 | `history` | Read the latest 256 retained observations and events. Timestamps are Unix seconds. |
 | `processes`, `top --limit 10` | Show the latest scan or rank by resident memory. CPU and RSS growth need two scans of the same identity. Growth scores flag candidates for investigation. |
+| `incidents delete` | Delete all [incident records](#incident-records), with or without a running daemon. Asks for confirmation. |
 | `daemon start`, `daemon stop`, `daemon restart` | Manage the current user's daemon. |
 | `config show`, `config validate` | Print effective file settings or validate the local TOML file. |
 | `doctor` | Show paths, daemon connectivity, whether the daemon runs as a service, native event support, collection health and other out-of-memory killers. |
@@ -128,6 +129,18 @@ max_storage_mb = 50
 ```
 
 The daemon writes local event batches under the per-user state directory. The optional history contains timestamps, pressure levels, memory measurements, the number of processes that Linux ended because of memory and, for growth events, process identifiers and scores. Disabling history stops collecting and serving that archive and leaves existing files in place. A separate capped warning audit remains under `logs/audit`. Use `nerocore --json doctor` for paths. See the [pressure algorithm](docs/pressure.md) for thresholds and limitations.
+
+### Incident records
+
+NeroCore can write down what happens during a memory shortage, so that it can be explained later, even after a freeze and a hard reset. This is off by default, because the records contain **the names of your largest and fastest growing apps**. Turn it on under **Settings** in the desktop app, which asks for confirmation, or with `enabled = true` under `[incidents]` in the configuration file.
+
+The records stay on this computer in `~/.local/state/nerocore/incidents`, for at most 30 days, 20 records and 5 MiB. They never contain paths, command lines or window titles. Turning the setting off stops recording at once and keeps existing records until they expire. To delete them now:
+
+```sh
+nerocore incidents delete
+```
+
+See [what is stored](docs/configuration.md#defaults-and-limits) and the [file format](docs/architecture.md#incident-records).
 
 ## Policies and recovery
 

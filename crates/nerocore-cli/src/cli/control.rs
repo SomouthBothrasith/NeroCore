@@ -158,7 +158,7 @@ fn action(s: &str) -> Result<Action, String> {
         _ => Err("expected release, pause, close, terminate or enforce".into()),
     }
 }
-fn confirm(risk: &str, yes: bool) -> io::Result<()> {
+pub(super) fn confirm(risk: &str, yes: bool) -> io::Result<()> {
     if yes {
         return Ok(());
     }

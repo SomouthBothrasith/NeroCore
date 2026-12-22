@@ -443,6 +443,7 @@ mod tests {
         let paths = Paths {
             history: dir.path().join("history"),
             logs: dir.path().join("logs"),
+            incidents: PathBuf::new(),
             config: PathBuf::new(),
             runtime: PathBuf::new(),
         };

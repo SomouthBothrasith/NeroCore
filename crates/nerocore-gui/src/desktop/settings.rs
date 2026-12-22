@@ -372,6 +372,15 @@ impl App {
                     });
             },
         );
+        section(ui, p, "Incident records", "", |ui| {
+            explained(
+                ui,
+                p,
+                &mut self.draft.incidents.enabled,
+                "Record what happens during memory shortages",
+                "Stores the names of your largest and fastest growing apps on this computer, so that a freeze can be explained after a restart. Nothing is sent anywhere. NeroCore keeps at most 20 records for 30 days. Turning this off stops recording at once and keeps existing records until they expire. To delete them, run: nerocore incidents delete",
+            );
+        });
         self.footer(ui);
         self.transfer(ui);
         self.about(ui);

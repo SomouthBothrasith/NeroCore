@@ -973,6 +973,34 @@ fn freeze_guard_is_shown_and_turning_it_on_is_confirmed() {
 }
 
 #[test]
+fn recording_incidents_is_explained_and_confirmed() {
+    let (mut app, tx, jobs) = harness();
+    let ctx = egui::Context::default();
+    style(&ctx);
+    loaded(&tx, 5);
+    app.page = 4;
+    frame(&ctx, &mut app, [1280., 4000.], vec![]);
+    let text = painted(&frame(&ctx, &mut app, [1280., 4000.], vec![]));
+    for want in [
+        "Record what happens during memory shortages",
+        "Stores the names of your largest and fastest growing apps on this computer",
+        "nerocore incidents delete",
+    ] {
+        assert!(text.contains(want), "missing {want:?} in:\n{text}");
+    }
+    assert!(!app.draft.incidents.enabled);
+    while jobs.try_recv().is_ok() {}
+    let mut on = app.saved.clone();
+    on.incidents.enabled = true;
+    app.submit(on);
+    assert!(jobs.try_recv().is_err(), "nothing sent before confirmation");
+    let Some(dialogs::Dialog::Save { changes, .. }) = &app.dialog else {
+        panic!("storing app names needs confirmation")
+    };
+    assert!(changes[0].contains("names"), "{changes:?}");
+}
+
+#[test]
 fn other_killers_and_kernel_kills_are_shown() {
     use nerocore_engine::{killers::Killer, metrics::Unavailable};
     let page = |page, killers: Option<nerocore_ipc::KillerStatus>| {
