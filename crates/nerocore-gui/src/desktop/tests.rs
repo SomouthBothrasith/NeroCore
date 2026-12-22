@@ -108,7 +108,11 @@ pub fn harness() -> (App, SyncSender<Message>, Receiver<Job>) {
     let (jobs, job_rx) = sync_channel(16);
     let (tx, replies) = sync_channel(64);
     let app = App::new(
-        Client { jobs, replies },
+        Client {
+            jobs,
+            records: sync_channel(1).0,
+            replies,
+        },
         Config::default(),
         std::env::temp_dir().join("nerocore-gui-test-none"),
     );
@@ -1393,7 +1397,7 @@ fn dashboard_memory_stays_within_budget() {
     }
 }
 
-fn check_glyphs(ctx: &egui::Context, text: &str) {
+pub fn check_glyphs(ctx: &egui::Context, text: &str) {
     let font = egui::FontId::proportional(14.);
     ctx.fonts_mut(|fonts| {
         // egui draws "?" for missing glyphs and reports "?" itself as missing.

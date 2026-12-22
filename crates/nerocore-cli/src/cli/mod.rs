@@ -1,4 +1,5 @@
 mod control;
+mod incidents;
 mod lifecycle;
 mod output;
 mod run;
@@ -65,9 +66,12 @@ enum Command {
     /// Inspect the local configuration file.
     #[command(subcommand)]
     Config(ConfigCommand),
-    /// Manage the records of memory shortages, which contain app names.
-    #[command(subcommand)]
-    Incidents(Incidents),
+    /// Explain recorded memory shortages, also after a freeze and a restart.
+    /// Works without a running daemon. The records contain app names.
+    Incidents {
+        #[command(subcommand)]
+        command: Option<incidents::Command>,
+    },
     /// Diagnose configuration, IPC and collection health.
     Doctor,
     /// Run a command with a memory limit, so that a big job cannot use all of
@@ -89,16 +93,6 @@ enum Lifecycle {
     },
     /// Stop and relaunch the daemon. Requires confirmation.
     Restart {
-        #[arg(long)]
-        yes: bool,
-    },
-}
-
-#[derive(Subcommand)]
-enum Incidents {
-    /// Delete all records, also without a running daemon. Requires
-    /// confirmation. Recording stays on or off.
-    Delete {
         #[arg(long)]
         yes: bool,
     },
@@ -223,15 +217,7 @@ fn run(command: Command, json: bool) -> io::Result<()> {
                 }
             }
         }
-        Command::Incidents(Incidents::Delete { yes }) => {
-            control::confirm("This deletes all incident records.", yes)?;
-            let deleted = nerocore_platform::storage::delete_incidents(&paths.incidents)?;
-            if json {
-                output::json(&json!({"deleted":deleted}))
-            } else {
-                writeln!(io::stdout(), "Deleted {deleted} incident record(s)")
-            }
-        }
+        Command::Incidents { command } => incidents::run(&paths, command, json),
         Command::Daemon(action) => lifecycle::manage(dir, action, json),
         Command::Doctor => {
             let settings = load(&paths.config);

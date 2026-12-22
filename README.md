@@ -88,6 +88,7 @@ To build an archive for your own system, run `packaging/linux/build.sh`. The pro
 | `history` | Read the latest 256 retained observations and events. Timestamps are Unix seconds. |
 | `processes`, `top --limit 10` | Show the latest scan or rank by resident memory. CPU and RSS growth need two scans of the same identity. Growth scores flag candidates for investigation. |
 | `run --limit 8G -- COMMAND` | Run a command with a memory limit. See [below](#run-a-big-job-with-a-memory-limit). Linux only. |
+| `incidents`, `incidents show ID` | Explain [recorded memory shortages](#incident-records) in local time, with or without a running daemon. `--hide-names` replaces app names with numbers. |
 | `incidents delete` | Delete all [incident records](#incident-records), with or without a running daemon. Asks for confirmation. |
 | `daemon start`, `daemon stop`, `daemon restart` | Manage the current user's daemon. |
 | `config show`, `config validate` | Print effective file settings or validate the local TOML file. |
@@ -145,7 +146,14 @@ The daemon writes local event batches under the per-user state directory. The op
 
 ### Incident records
 
-NeroCore can write down what happens during a memory shortage, so that it can be explained later, even after a freeze and a hard reset. This is off by default, because the records contain **the names of your largest and fastest growing apps**. Turn it on under **Settings** in the desktop app, which asks for confirmation, or with `enabled = true` under `[incidents]` in the configuration file.
+NeroCore can write down what happens during a memory shortage, so that it can be explained later, even after a freeze and a hard reset. This is off by default, because the records contain **the names of your largest and fastest growing apps**. Turn it on in the desktop app, under **Settings** or with **Turn on recording** on the History page, which asks for confirmation, or with `enabled = true` under `[incidents]` in the configuration file.
+
+```sh
+nerocore incidents            # every recorded shortage in a few sentences
+nerocore incidents show ID    # sizes, times and what was ended
+```
+
+A record reads like this: "Memory ran out at 14:32. firefox grew the most: 3.1 GiB in 4 minutes. The PC restarted before memory recovered." Growth shows a likely cause, not proof, and a freeze, a reset and a power cut look the same afterwards. **What happened?** on the History page shows the same with a chart. After a shortage that ended with a restart or a crash, NeroCore sends one notification without app names and shows one card on the Dashboard. **Copy report** makes a text for a bug report and hides app names unless you choose otherwise.
 
 The records stay on this computer in `~/.local/state/nerocore/incidents`, for at most 30 days, 20 records and 5 MiB. They never contain paths, command lines or window titles. Turning the setting off stops recording at once and keeps existing records until they expire. To delete them now:
 

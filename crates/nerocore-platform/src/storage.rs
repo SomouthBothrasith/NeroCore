@@ -1,5 +1,9 @@
 use directories::ProjectDirs;
-use nerocore_engine::config::Config;
+use nerocore_engine::{
+    config::Config,
+    incident_report::{IncidentReport, outcome},
+    incidents::Line,
+};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -85,6 +89,73 @@ pub fn incidents(dir: &Path) -> io::Result<Vec<IncidentFile>> {
     Ok(files)
 }
 
+/// The most incident records that are kept, and the most bytes of one.
+pub const MAX_INCIDENTS: usize = 20;
+pub const MAX_INCIDENT: u64 = 256 * 1024;
+
+/// Read a file of the incident folder. Whatever is in the folder, this never
+/// reads more than twice the size of the largest record.
+pub fn read_incident_file(path: &Path) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    fs::File::open(path)?
+        .take(2 * MAX_INCIDENT)
+        .read_to_end(&mut data)?;
+    Ok(data)
+}
+
+/// The lines of a record. Damaged ones are skipped, such as one that is just
+/// being written.
+pub fn parse_incident(data: &[u8]) -> Vec<Line> {
+    data.split(|b| *b == b'\n')
+        .filter_map(|l| serde_json::from_slice(l).ok())
+        .collect()
+}
+
+/// Explain one record. `None` if nothing in it can be read. Clients call this
+/// themselves, so that it also works without a daemon and never disturbs one.
+pub fn incident_report(
+    file: &IncidentFile,
+    daemon_runs: bool,
+) -> io::Result<Option<IncidentReport>> {
+    let lines = parse_incident(&read_incident_file(&file.path)?);
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    let ended = outcome(&lines, crate::boot_id().as_deref(), daemon_runs);
+    Ok(Some(IncidentReport::new(file.id, &lines, ended)))
+}
+
+/// The newest records, the newest first.
+pub fn newest_incidents(dir: &Path) -> io::Result<Vec<IncidentFile>> {
+    let mut files = incidents(dir)?;
+    files.reverse();
+    files.truncate(MAX_INCIDENTS);
+    Ok(files)
+}
+
+const DISMISSED: &str = "dismissed.json";
+
+/// Records that the user does not want to be told about again.
+pub fn dismissed(dir: &Path) -> Vec<u64> {
+    let read = || {
+        let mut data = Vec::new();
+        let file = fs::File::open(dir.join(DISMISSED)).ok()?;
+        file.take(4096).read_to_end(&mut data).ok()?;
+        serde_json::from_slice(&data).ok()
+    };
+    read().unwrap_or_default()
+}
+
+/// Replace that list. Nothing is created if the records were deleted.
+pub fn dismiss(dir: &Path, ids: &[u64]) -> io::Result<()> {
+    if !fs::symlink_metadata(dir)?.is_dir() {
+        return Err(io::Error::other("invalid incident directory"));
+    }
+    let ids = &ids[..ids.len().min(MAX_INCIDENTS)];
+    let data = serde_json::to_vec(ids)?;
+    atomic_write(&dir.join(DISMISSED), |f| f.write_all(&data))
+}
+
 /// Delete copies that [`atomic_write`] left behind in a crash. Never call this
 /// while the daemon may be writing, unless the records are to be deleted.
 pub fn delete_copies(dir: &Path) -> io::Result<()> {
@@ -107,6 +178,10 @@ pub fn delete_incidents(dir: &Path) -> io::Result<usize> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
+    }
+    match fs::remove_file(dir.join(DISMISSED)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
     }
     match delete_copies(dir) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -232,16 +307,54 @@ mod tests {
         for id in [20, 7] {
             fs::write(incident_path(&root, id), "12345").unwrap();
         }
+        dismiss(&root, &[7]).unwrap();
+        assert_eq!(dismissed(&root), [7]);
         // A copy that was being written during a crash. It has names, too.
         fs::write(root.join(".tmpAbC"), "x").unwrap();
         let files = incidents(&root).unwrap();
         assert_eq!(files.iter().map(|f| f.id).collect::<Vec<_>>(), [7, 20]);
         assert_eq!(files[0].bytes, 5);
         assert_eq!(delete_incidents(&root).unwrap(), 2);
-        assert!(!root.join(".tmpAbC").exists());
+        assert!(!root.join(".tmpAbC").exists() && !root.join(DISMISSED).exists());
         assert!(incidents(&root).unwrap().is_empty());
         assert!(keep.iter().all(|name| root.join(name).exists()));
         assert!(incidents(&root.join("note")).is_err());
+    }
+
+    #[test]
+    fn records_are_read_within_limits_and_without_damaged_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let sample = r#"{"sample":{"unix_seconds":7,"level":"High","available_bytes":{"Value":5},"swap_used_bytes":{"Missing":"Io"},"shared_bytes":{"Value":1}}}"#;
+        for id in 1..=30 {
+            let text = format!("not json\n{sample}\n{{\"sample\":{{\"unix_se");
+            fs::write(incident_path(root, id), text).unwrap();
+        }
+        fs::write(incident_path(root, 40), "nothing").unwrap();
+        // Written by something else. Only the start is read.
+        let mut huge = format!("{sample}\n").repeat(9000);
+        huge.push_str(&sample.replace(":5}", ":1}"));
+        assert!(huge.len() as u64 > 2 * MAX_INCIDENT);
+        fs::write(incident_path(root, 41), &huge).unwrap();
+        let files = newest_incidents(root).unwrap();
+        assert_eq!(files.len(), MAX_INCIDENTS);
+        assert_eq!((files[0].id, files[2].id), (41, 30));
+        let read = |i: usize| incident_report(&files[i], false).unwrap();
+        assert_eq!(read(0).unwrap().lowest.unwrap().available_bytes, 5);
+        assert!(read(1).is_none());
+        let one = read(2).unwrap();
+        assert_eq!((one.id, one.last, one.chart.len()), (30, 7, 1));
+        fs::remove_file(&files[2].path).unwrap();
+        assert!(incident_report(&files[2], false).is_err());
+
+        assert!(newest_incidents(&root.join("none")).unwrap().is_empty());
+        assert!(dismissed(root).is_empty());
+        assert!(dismiss(&root.join("none"), &[1]).is_err());
+        assert!(!root.join("none").exists());
+        fs::write(root.join(DISMISSED), "[1,").unwrap();
+        assert!(dismissed(root).is_empty());
+        dismiss(root, &(0..99).collect::<Vec<_>>()).unwrap();
+        assert_eq!(dismissed(root).len(), MAX_INCIDENTS);
     }
 
     #[test]

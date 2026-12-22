@@ -17,6 +17,7 @@ mod libraries;
 mod memory;
 mod processes;
 mod ram;
+mod records;
 mod seal;
 mod settings;
 mod tray;
@@ -482,13 +483,14 @@ fn open_dashboard(paths: &Paths, minimized: bool, page: Option<usize>) -> ExitCo
         ..Default::default()
     };
     let runtime = paths.runtime.clone();
+    let incidents = paths.incidents.clone();
     let result = eframe::run_native(
         "NeroCore",
         options,
         Box::new(move |cc| {
             let _ = waker.set(cc.egui_ctx.clone());
             style(&cc.egui_ctx);
-            let client = Client::new(cc.egui_ctx.clone(), runtime.clone());
+            let client = Client::new(cc.egui_ctx.clone(), runtime.clone(), incidents);
             let mut app = App::new(client, config, runtime);
             app.page = page.unwrap_or_default();
             app.commands = Some(commands);
@@ -597,6 +599,7 @@ struct App {
     hist: history::View,
     prefs: settings::View,
     ram: ram::View,
+    records: records::View,
     release: memory::Release,
 }
 impl App {
@@ -632,6 +635,7 @@ impl App {
             hist: history::View::new(),
             prefs: settings::View::new(),
             ram: Default::default(),
+            records: Default::default(),
             release: memory::Release::new(Instant::now()),
         }
     }
@@ -656,6 +660,7 @@ impl App {
     }
     fn refresh(&mut self) {
         self.ram.refresh();
+        let _ = self.client.records.try_send(records::Ask::Read);
         self.act(Job::Refresh);
     }
     fn operate(&mut self, op: Operation) {
@@ -777,6 +782,10 @@ impl App {
                 self.track(&p);
                 self.generation += 1;
                 self.scan = Some(p);
+            }
+            Message::Records(r) => {
+                self.records.receive(r);
+                self.release.after_work(Instant::now());
             }
             Message::Memory(at, answer) => self.ram.receive(at, answer),
             Message::Offline(s) => self.offline = s,

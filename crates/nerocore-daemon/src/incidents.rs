@@ -4,6 +4,7 @@
 //! waits for.
 use crate::{history::timestamp, monitor::Batch};
 use nerocore_engine::{
+    incident_report::{notice, unfinished},
     incidents::{
         self as format, Acted, Actor, Cause, End, Figures, How, Journal, KernelKills, Known, Line,
         Outcome, Reporter, Start, Tracker,
@@ -15,11 +16,17 @@ use nerocore_engine::{
     snapshot::SystemSnapshot,
 };
 use nerocore_ipc::{Event, Record};
-use nerocore_platform::storage::{self, IncidentFile, incident_path};
+use nerocore_platform::{
+    storage::{
+        self, IncidentFile, MAX_INCIDENT as MAX_FILE, MAX_INCIDENTS as MAX_FILES, incident_path,
+        parse_incident as parse, read_incident_file as read,
+    },
+    utc_offset,
+};
 use serde_json::Value;
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -43,8 +50,6 @@ const KILLS: Duration = Duration::from_secs(60);
 /// Kills and actions waiting to be written.
 const MAX_BACKLOG: usize = 64;
 
-const MAX_FILES: usize = 20;
-const MAX_FILE: u64 = 256 * 1024;
 const MAX_TOTAL: u64 = 5 * 1024 * 1024;
 const MAX_AGE: u64 = 30 * 86400;
 const MAX_MESSAGES: usize = 32;
@@ -68,7 +73,12 @@ pub struct Inbox {
     enabled: AtomicBool,
     actions: Mutex<Vec<Acted>>,
     tracker: Mutex<Tracker>,
+    /// The notification about a record that the last daemon did not finish.
+    unfinished: Mutex<Option<Notice>>,
 }
+
+/// Title and text.
+pub type Notice = (&'static str, String);
 
 impl Inbox {
     /// Applies from the next sample on.
@@ -78,6 +88,12 @@ impl Inbox {
 
     fn enabled(&self) -> bool {
         self.enabled.load(Ordering::Acquire)
+    }
+
+    /// What to tell the user about an unfinished record. Each record is told
+    /// once, because it is judged once.
+    pub fn take_unfinished(&self) -> Option<Notice> {
+        self.unfinished.try_lock().ok()?.take()
     }
 
     /// The app figures of a scan that just finished, if they are wanted.
@@ -378,21 +394,6 @@ impl Recorder {
         }
         self.stopping.store(true, Ordering::Release);
     }
-}
-
-/// Parse a record. Damaged lines are skipped.
-fn parse(data: &[u8]) -> Vec<Line> {
-    data.split(|b| *b == b'\n')
-        .filter_map(|l| serde_json::from_slice(l).ok())
-        .collect()
-}
-
-fn read(path: &Path) -> io::Result<Vec<u8>> {
-    let mut data = Vec::new();
-    fs::File::open(path)?
-        .take(2 * MAX_FILE)
-        .read_to_end(&mut data)?;
-    Ok(data)
 }
 
 /// Make a record smaller. The first line and the last quarter stay. Of the
@@ -800,6 +801,13 @@ impl Writer {
                 ..Default::default()
             };
             if self.flush(&mut entry) {
+                // If the verdict cannot be saved, the next start tells it.
+                if unfinished(how)
+                    && !entry.gone
+                    && let Ok(mut slot) = self.inbox.unfinished.lock()
+                {
+                    *slot = Some(notice(file.id, how, &utc_offset));
+                }
                 self.unfinished = Some(entry);
             }
         }

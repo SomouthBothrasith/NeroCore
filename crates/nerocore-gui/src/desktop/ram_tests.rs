@@ -496,7 +496,7 @@ fn the_worker_answers_with_the_next_poll_or_at_once() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join("runtime");
     let endpoint = Endpoint::bind(&dir).unwrap();
-    let client = client::Client::new(egui::Context::default(), dir);
+    let client = client::Client::new(egui::Context::default(), dir.clone(), dir.join("none"));
     let start = Instant::now();
     let (mut polls, mut answers) = (Vec::new(), Vec::new());
     let mut step = 0;

@@ -301,6 +301,7 @@ impl App {
         if self.history.persistence_error {
             ui.colored_label(p.red, "The daemon could not write history to disk. Recent records are kept in memory only.");
         }
+        self.records(ui);
         p.card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             dashboard::titled_ranges(
@@ -326,7 +327,7 @@ impl App {
             });
         });
         let incidents = incidents(&self.history.timeline);
-        automation::section(ui, p, "High-pressure incidents", "", |ui| {
+        automation::section(ui, p, "Periods of high pressure", "", |ui| {
             if incidents.is_empty() {
                 ui.colored_label(
                     p.dim,

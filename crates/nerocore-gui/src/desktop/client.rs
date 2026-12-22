@@ -48,11 +48,14 @@ pub enum Message {
         Instant,
         Option<Metric<Box<nerocore_engine::breakdown::Report>>>,
     ),
+    Records(records::Records),
     Offline(String),
     Notice(String),
 }
 pub struct Client {
     pub jobs: SyncSender<Job>,
+    /// The reader of the incident records, which does not use the socket.
+    pub records: SyncSender<records::Ask>,
     pub replies: Receiver<Message>,
 }
 
@@ -70,9 +73,10 @@ pub fn start_daemon(dir: &Path) -> Result<(), String> {
 }
 
 impl Client {
-    pub fn new(ctx: egui::Context, dir: PathBuf) -> Self {
+    pub fn new(ctx: egui::Context, dir: PathBuf, incidents: PathBuf) -> Self {
         let (jobs, rx) = mpsc::sync_channel(4);
         let (tx, replies) = mpsc::sync_channel(12);
+        let records = records::watch(ctx.clone(), incidents, dir.clone(), tx.clone());
         std::thread::spawn(move || {
             // Messages are batched: the UI is woken once per poll, and only
             // when something changed, so an idle window draws no frames.
@@ -201,6 +205,10 @@ impl Client {
                 refresh = true;
             }
         });
-        Self { jobs, replies }
+        Self {
+            jobs,
+            records,
+            replies,
+        }
     }
 }

@@ -393,6 +393,9 @@ pub fn run(config: Config, shared: Shared, control: crate::control::Handle) -> i
                 incidents.observe(sample, level, confirmed, || {
                     shared.processes.try_lock().ok()?.figures.clone()
                 });
+                if let Some(notice) = shared.incidents.take_unfinished() {
+                    observer.explain(notice);
+                }
             }
         }
         let wait = schedule

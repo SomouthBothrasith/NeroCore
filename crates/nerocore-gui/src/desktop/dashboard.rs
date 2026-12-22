@@ -226,6 +226,7 @@ pub(super) fn event_text(r: &Record) -> String {
 }
 impl App {
     pub(super) fn dashboard(&mut self, ui: &mut Ui) {
+        self.earlier_shortage(ui);
         let p = self.p;
         let online = self.online();
         let s = self.status.as_deref();

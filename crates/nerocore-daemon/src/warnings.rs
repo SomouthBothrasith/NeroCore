@@ -14,6 +14,7 @@ use nerocore_ipc::{Event, Record};
 use std::{
     sync::{
         Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread,
@@ -26,13 +27,21 @@ struct Notice {
     /// A title and text of its own, from the freeze guard or about the kernel.
     /// It is not a pressure warning.
     message: Option<(&'static str, String)>,
-    /// Dropped with the notice, which tells the observer that it is done.
-    _ticket: Option<Arc<()>>,
+    /// Set once it was delivered, and dropped with the notice, which tells the
+    /// observer that it is done.
+    ticket: Option<Ticket>,
 }
 
-/// Room for two waiting notices. At most one of them is about the kernel, so
-/// it cannot take the place of a pressure warning.
-const QUEUE: usize = 2;
+type Ticket = Arc<AtomicBool>;
+
+/// Room for three waiting notices. At most one of them is about the kernel and
+/// one about an earlier shortage, so they cannot take the place of a pressure
+/// warning.
+const QUEUE: usize = 3;
+/// After a login, the notification service can start later than the daemon.
+/// The notice about an earlier shortage is therefore tried a few times.
+const TRIES: u8 = 6;
+const RETRY: Duration = Duration::from_secs(15);
 /// The shortest time between two records of kernel kills. A container that is
 /// killed again and again would otherwise push other events out of the history.
 const KERNEL_RECORDS: Duration = Duration::from_secs(60);
@@ -60,11 +69,14 @@ impl GuardNotices {
                 },
                 batch: None,
                 message: Some(("NeroCore freeze guard", text)),
-                _ticket: None,
+                ticket: None,
             });
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+const DBUS_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[cfg(target_os = "linux")]
 fn desktop(conn: &dbus::blocking::Connection, notice: &Notice) -> Result<(), dbus::Error> {
@@ -102,7 +114,7 @@ fn desktop(conn: &dbus::blocking::Connection, notice: &Notice) -> Result<(), dbu
     let proxy = conn.with_proxy(
         "org.freedesktop.Notifications",
         "/org/freedesktop/Notifications",
-        Duration::from_secs(2),
+        DBUS_TIMEOUT,
     );
     let _: (u32,) = proxy.method_call(
         "org.freedesktop.Notifications",
@@ -131,7 +143,10 @@ fn deliver(
         // These are recorded elsewhere and never count as a delivered
         // pressure warning.
         if n.message.is_some() {
-            send(&n);
+            let sent = send(&n);
+            if let Some(ticket) = &n.ticket {
+                ticket.store(sent, Ordering::Release);
+            }
             continue;
         }
         let event = if send(&n) {
@@ -192,7 +207,7 @@ impl BudgetWarnings {
                     record,
                     batch: None,
                     message: None,
-                    _ticket: None,
+                    ticket: None,
                 })
                 .is_err()
             {
@@ -216,6 +231,15 @@ pub struct Observer {
     before: Option<u64>,
     follow_up: Option<Option<u64>>,
     kernel: KernelKills,
+    earlier: Option<Earlier>,
+}
+
+/// The notice about a shortage that the last daemon did not see the end of.
+struct Earlier {
+    message: (&'static str, String),
+    tries: u8,
+    last: Option<Duration>,
+    ticket: Ticket,
 }
 
 /// What is known about the kernel's own kills, and what is still to be told.
@@ -231,7 +255,7 @@ struct KernelKills {
     unnoticed: u64,
     noticed: Option<Duration>,
     /// Held by a notice until it is delivered.
-    ticket: Arc<()>,
+    ticket: Ticket,
 }
 
 impl Observer {
@@ -277,9 +301,15 @@ impl Observer {
                 native_notice(&body)
             }
             #[cfg(target_os = "linux")]
-            dbus::blocking::Connection::new_session()
-                .and_then(|conn| desktop(&conn, notice))
-                .is_ok()
+            {
+                let start = std::time::Instant::now();
+                let sent = dbus::blocking::Connection::new_session()
+                    .and_then(|conn| desktop(&conn, notice))
+                    .is_ok();
+                // A service that is still starting may show it after the
+                // timeout. Another try could then show it twice.
+                sent || notice.ticket.is_some() && start.elapsed() >= DBUS_TIMEOUT
+            }
         })
     }
 
@@ -312,6 +342,7 @@ impl Observer {
             before: None,
             follow_up: None,
             kernel: KernelKills::default(),
+            earlier: None,
         })
     }
 
@@ -323,6 +354,50 @@ impl Observer {
     ) {
         self.observe_pressure(s, a, batch);
         self.observe_kernel(s);
+        self.observe_earlier(s.collected_at);
+    }
+
+    /// Tell the user once about a shortage before this daemon started.
+    pub fn explain(&mut self, message: (&'static str, String)) {
+        self.earlier = Some(Earlier {
+            message,
+            tries: TRIES,
+            last: None,
+            ticket: Ticket::default(),
+        });
+    }
+
+    fn observe_earlier(&mut self, at: Duration) {
+        let (Some(e), Some(tx)) = (&mut self.earlier, &self.tx) else {
+            return;
+        };
+        if Arc::strong_count(&e.ticket) > 1 {
+            return;
+        }
+        if e.tries == 0 || e.ticket.load(Ordering::Acquire) {
+            self.earlier = None;
+            return;
+        }
+        if e.last.is_some_and(|t| at.saturating_sub(t) < RETRY) {
+            return;
+        }
+        let notice = Notice {
+            record: Record {
+                unix_seconds: timestamp(),
+                event: Event::Observation,
+                level: self.last_level,
+                before_bytes: None,
+                available_bytes: None,
+                utilization_bps: None,
+            },
+            batch: None,
+            message: Some(e.message.clone()),
+            ticket: Some(e.ticket.clone()),
+        };
+        if tx.try_send(notice).is_ok() {
+            e.tries -= 1;
+            e.last = Some(at);
+        }
     }
 
     /// Kills by the kernel since the daemon started, and when the last one was
@@ -387,7 +462,7 @@ impl Observer {
                 },
                 batch: None,
                 message: Some(kernel_notice(k.unnoticed)),
-                _ticket: Some(k.ticket.clone()),
+                ticket: Some(k.ticket.clone()),
             };
             // If other notices fill the queue, the next sample tries again.
             if tx.try_send(notice).is_ok() {
@@ -457,7 +532,7 @@ impl Observer {
                 record,
                 batch: batch(),
                 message: None,
-                _ticket: None,
+                ticket: None,
             };
             let event = if tx.try_send(notice).is_ok() {
                 self.follow_up = Some(available_bytes);
@@ -793,6 +868,54 @@ mod tests {
         }
     }
 
+    /// How often a notice about an earlier shortage is sent in an hour, if the
+    /// notification service first answers at try number `works`.
+    fn explained(enabled: bool, works: usize) -> Vec<(&'static str, String)> {
+        let dir = tempfile::tempdir().unwrap();
+        let view = HistoryView::default();
+        let (log, disk) = history::start(History::default(), &paths(dir.path()), view).unwrap();
+        let (sent, notices) = mpsc::channel();
+        let cfg = Notifications {
+            enabled,
+            ..Default::default()
+        };
+        let tries = std::sync::atomic::AtomicUsize::new(0);
+        let mut observer = Observer::with_sender(cfg, log, move |n| {
+            sent.send(n.message.clone().unwrap()).unwrap();
+            tries.fetch_add(1, Ordering::AcqRel) + 1 >= works
+        })
+        .unwrap();
+        let delivered = observer.delivered.clone();
+        observer.explain(("title", "text".into()));
+        for t in 0..1800 {
+            let s = sample(t * 2, Metric::default());
+            observer.observe(&s, &assessment(Level::Normal), || None);
+            while observer
+                .earlier
+                .as_ref()
+                .is_some_and(|e| Arc::strong_count(&e.ticket) > 1)
+            {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(observer.earlier.is_some(), !enabled);
+        drop(observer);
+        disk.join().unwrap();
+        // It does not count as a delivered pressure warning.
+        assert_eq!(delivered.load(Ordering::Acquire), 0);
+        notices.iter().collect()
+    }
+
+    #[test]
+    fn an_earlier_shortage_is_announced_once() {
+        assert_eq!(explained(true, 1), [("title", "text".to_owned())]);
+        // The notification service starts later than the daemon.
+        assert_eq!(explained(true, 3).len(), 3);
+        // It never starts.
+        assert_eq!(explained(true, usize::MAX).len(), usize::from(TRIES));
+        assert!(explained(false, 1).is_empty());
+    }
+
     #[test]
     fn a_kernel_notice_cannot_displace_a_pressure_warning() {
         let dir = tempfile::tempdir().unwrap();
@@ -814,6 +937,7 @@ mod tests {
         );
         let wait = || entered.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(!wait());
+        observer.explain(("title", String::new()));
         // Kernel kills keep coming, long after every cooldown.
         for t in 1..=100 {
             let s = sample(t * 1000, Metric::Value(t));
@@ -824,10 +948,11 @@ mod tests {
             &assessment(Level::High),
             || None,
         );
-        for _ in 0..4 {
+        for _ in 0..5 {
             release.send(()).unwrap();
         }
         assert!(wait(), "one kernel notice");
+        assert!(wait(), "one about an earlier shortage");
         assert!(!wait(), "then the second pressure warning");
         // The kills that did not fit are announced together afterwards.
         while Arc::strong_count(&observer.kernel.ticket) > 1 {
@@ -937,7 +1062,7 @@ mod desktop_tests {
                     },
                     batch: None,
                     message: None,
-                    _ticket: None,
+                    ticket: None,
                 },
             )
             .unwrap();
