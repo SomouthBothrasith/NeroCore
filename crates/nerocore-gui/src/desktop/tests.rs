@@ -1393,7 +1393,7 @@ fn dashboard_memory_stays_within_budget() {
     }
 }
 
-fn check_glyphs(ctx: &egui::Context, text: &str) {
+pub fn check_glyphs(ctx: &egui::Context, text: &str) {
     let font = egui::FontId::proportional(14.);
     ctx.fonts_mut(|fonts| {
         // egui draws "?" for missing glyphs and reports "?" itself as missing.

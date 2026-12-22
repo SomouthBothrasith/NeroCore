@@ -5,6 +5,7 @@ pub mod apps;
 pub mod breakdown;
 pub mod budget;
 pub mod config;
+pub mod entry;
 pub mod growth;
 pub mod incidents;
 pub mod killers;

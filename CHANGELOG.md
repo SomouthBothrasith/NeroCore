@@ -5,6 +5,7 @@
 Stop the running daemon before updating. Settings and history are kept.
 
 - Added `nerocore run --limit 8G -- make -j12`, which runs a command with a memory limit, so that a big job cannot fill the RAM. The command never starts without its limit, and its exit code is kept. Linux with systemd only. See [how it works](docs/recovery.md#run-a-command-with-a-memory-limit).
+- Added **Open app with limit…** to the desktop app. Choose an installed app and a memory limit, then open it. NeroCore checks after the start whether the limit applies, because Flatpak apps, Chrome and some others move out of it. Linux with systemd only. See [how it works](docs/recovery.md#open-an-app-with-a-memory-limit).
 - The messages about programs that Linux ended no longer say that NeroCore had no part in it, because the limit that was reached can be one you set with NeroCore.
 - Added incident records, off by default. When turned on under **Settings**, NeroCore writes down what happens during a memory shortage, so that a freeze can be explained after a restart. The records contain app names and stay on this computer, for at most 30 days, 20 records and 5 MiB. Turning it on needs confirmation. `nerocore incidents delete` removes them. A report that explains them will follow. See [incident records](docs/architecture.md#incident-records).
 - `nerocore status --json` and `monitor --json` now include files in RAM and shared memory (`shared_bytes`).

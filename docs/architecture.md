@@ -142,6 +142,8 @@ Limits of the measured figures:
 
 App and unit names go only to clients of the same user, never to history or logs. App names are also stored in [incident records](#incident-records), if the user turns them on.
 
+The dashboard starts apps with a memory limit itself, without the daemon. The program that waits in the new scope until the limit is confirmed is the dashboard itself, called with `--limit-gate`. See [open an app with a memory limit](recovery.md#open-an-app-with-a-memory-limit).
+
 The dashboard and the tray agent each hold a lock file and a private socket (`dashboard.sock`, `agent.sock`) in the same runtime directory. These accept one short text command per connection from the same user, such as `focus`, `page:3` or `quit`.
 
 ## Incident records

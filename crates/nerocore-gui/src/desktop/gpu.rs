@@ -164,7 +164,12 @@ pub fn fall_back(error: &dyn std::fmt::Display) {
 
 /// Programs the dashboard starts get the user's driver choice, not its own.
 pub fn clean(cmd: &mut Command) {
-    match std::env::var_os(MARKER) {
+    clean_after(std::env::var_os(MARKER), cmd);
+}
+
+/// `marker` says how this process was started.
+fn clean_after(marker: Option<std::ffi::OsString>, cmd: &mut Command) {
+    match marker {
         Some(m) if m == "display" => {
             cmd.env_remove(VENDOR).env_remove(MARKER);
         }
@@ -274,5 +279,15 @@ mod tests {
         cmd.env(VENDOR, "/user/choice.json");
         clean(&mut cmd);
         assert!(cmd.get_envs().any(|(k, v)| k == VENDOR && v.is_some()));
+        // A restricted dashboard chose the vendor itself. After the retry
+        // with every driver, the vendor is the user's.
+        for (marker, removed) in [("all", &[MARKER][..]), ("display", &[MARKER, VENDOR])] {
+            let mut cmd = Command::new("true");
+            clean_after(Some(marker.into()), &mut cmd);
+            let gone = |name: &str| cmd.get_envs().any(|(k, v)| k == name && v.is_none());
+            for name in [MARKER, VENDOR] {
+                assert_eq!(gone(name), removed.contains(&name), "{marker} {name}");
+            }
+        }
     }
 }
