@@ -21,6 +21,7 @@ settings!(Config {
     guard: Guard = Guard::default(),
     policy: crate::rules::Policy = crate::rules::Policy::default(),
     history: History = History::default(),
+    incidents: Incidents = Incidents::default(),
     notifications: Notifications = Notifications::default(),
     ui: Ui = Ui::default(),
 });
@@ -97,6 +98,10 @@ settings!(History {
     enabled: bool = true,
     retention_days: u32 = 7,
     max_storage_mb: u32 = 50,
+});
+// Stores app names on this computer. Its limits are fixed.
+settings!(Incidents {
+    enabled: bool = false,
 });
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -188,6 +193,7 @@ impl Config {
             result.automation = Automation::default();
             result.guard = Guard::default();
             result.policy = Default::default();
+            result.incidents = Incidents::default();
         }
         result.validate()?;
         Ok(result)
@@ -203,7 +209,8 @@ impl Config {
     }
 
     /// Plain-language descriptions of changes from `old` that make recovery
-    /// more likely or more disruptive. Each requires explicit confirmation.
+    /// more likely or more disruptive, or that store app names. Each requires
+    /// explicit confirmation.
     pub fn loosened(&self, old: &Config) -> Vec<String> {
         let (a, b) = (&self.automation, &old.automation);
         let mut out = Vec::new();
@@ -245,6 +252,9 @@ impl Config {
             || a.window_seconds < b.window_seconds
         {
             out.push("Shorten recovery waiting periods or raise the action allowance".into());
+        }
+        if self.incidents.enabled && !old.incidents.enabled {
+            out.push("Record memory shortages. This stores the names of your largest and fastest growing apps on this computer, for at most 30 days".into());
         }
         let p = (&self.pressure, &old.pressure);
         if p.0.high_percent < p.1.high_percent
@@ -441,11 +451,12 @@ mod tests {
         assert!(!c.guard.enabled && !c.guard.armed(&c.automation));
         assert_eq!(Config::parse(&c.encode().unwrap()).unwrap(), c);
         for prefix in ["", "version=0\n"] {
-            let old = Config::parse(&format!("{prefix}[ui]\ntheme='light'\n[automation]\nenabled=true\nallow_termination=true\ndry_run=false\n[guard]\nenabled=true")).unwrap();
+            let old = Config::parse(&format!("{prefix}[ui]\ntheme='light'\n[automation]\nenabled=true\nallow_termination=true\ndry_run=false\n[guard]\nenabled=true\n[incidents]\nenabled=true")).unwrap();
             assert_eq!(old.version, 1);
             assert_eq!(old.ui.theme, Theme::Light);
             assert_eq!(old.automation, c.automation);
             assert_eq!(old.guard, c.guard);
+            assert!(!old.incidents.enabled);
         }
     }
 
@@ -483,6 +494,7 @@ mod tests {
             "version=1\n[guard]\nenabled=true\nterm_percent=8",
             "version=1\n[guard]\nenabled=true\n[pressure]\ncritical_percent=96\nemergency_percent=98",
             "version=1\n[guard]\nenable=true",
+            "version=1\n[incidents]\nmax_incidents=9",
         ] {
             assert!(Config::parse(invalid).is_err(), "{invalid}");
         }
@@ -548,6 +560,17 @@ mod tests {
             on.loosened(&paused),
             ["Resume paused automation and the freeze guard"]
         );
+    }
+
+    #[test]
+    fn storing_app_names_is_off_and_needs_confirmation() {
+        let old = Config::parse("version=1\n[history]\nretention_days=3").unwrap();
+        assert!(!old.incidents.enabled);
+        let on = Config::parse("version=1\n[incidents]\nenabled=true").unwrap();
+        let changes = on.loosened(&old);
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].contains("names") && changes[0].contains("on this computer"));
+        assert!(old.loosened(&on).is_empty());
     }
 
     #[test]

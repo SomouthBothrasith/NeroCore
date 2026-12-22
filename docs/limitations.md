@@ -43,6 +43,7 @@ NeroCore reduces the risk of a memory-exhaustion freeze. It cannot guarantee tha
 
 - Under overload or disk failure, history events can be dropped. Drops and storage errors are reported. A crash can lose up to 30 seconds of unflushed history.
 - Retention is approximate to one hour. Disabling history keeps existing files.
+- Incident records need High pressure for some seconds. A burst that the kernel ends sooner leaves only the kill count in the history. App figures are as old as the last process scan. A freeze, a reset and a power cut look the same afterwards.
 
 ## Upgrades
 

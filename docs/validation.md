@@ -18,6 +18,17 @@ A process scan with the per-app totals took 18.9 ms of CPU for 440 processes and
 
 With the freeze guard armed in dry run, the daemon locked about 3.5 MiB. Ten release-mode trials took 1.1–1.4 ms from Critical pressure to a mock recovery dispatch.
 
+### Incident records
+
+Release daemons ran side by side for 300 seconds on btrfs on 2026-12-22. In two of them, `/proc/meminfo` was replaced with a file that showed 293 MiB available, so they reported Critical pressure while nothing was short of memory.
+
+| Release workload | CPU | Write bytes | Record |
+| --- | ---: | ---: | ---: |
+| Critical pressure, recording off | 0.443% | 8,192 | none |
+| Critical pressure, recording on | 0.457% | 2,363,392 | 27 KB |
+
+That is about 28 MB written for each hour of a shortage, because every 5 seconds the file system also flushes its own data. With normal pressure, recording writes only when the kernel's kill count changes. After the figures were set back to normal, the record ended after a minute, and `journalctl` took 0.04 seconds of CPU. A record on a full 64 KiB file system started once space was free again and showed the gap.
+
 ### Dashboard by graphics driver
 
 | Case | Resident | Goal |

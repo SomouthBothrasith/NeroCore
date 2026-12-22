@@ -547,6 +547,7 @@ mod tests {
             config: dir.join("config"),
             logs: dir.join("logs"),
             history: dir.join("history"),
+            incidents: dir.join("incidents"),
             runtime: dir.join("run"),
         }
     }

@@ -1097,7 +1097,10 @@ time.sleep(120)
         for c in list {
             assert_ne!(c.identity.pid, std::process::id());
             assert!(c.identity.pid > 1);
-            assert!(!c.executable.to_string_lossy().contains("nerocore"));
+            // Only the program's own name counts. Other tests may run from a
+            // folder with this name at the same time.
+            let program = c.executable.file_name().unwrap().to_string_lossy();
+            assert!(!program.starts_with("nerocore"), "{program}");
             assert!(
                 !["systemd", "dbus-daemon", "dbus-broker", "pipewire"].contains(&c.name.as_str())
             );

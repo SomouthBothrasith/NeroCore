@@ -2,9 +2,10 @@
 # Remove a NeroCore installation made by install.sh.
 #
 #   uninstall.sh           stop NeroCore and remove the installed files
-#   uninstall.sh --purge   also delete settings, history, logs and runtime files
+#   uninstall.sh --purge   also delete settings, history, incident records, logs
+#                          and runtime files
 #
-# Settings, history and logs are kept by default so a reinstall picks them up.
+# Settings, history, incident records and logs are kept by default so a reinstall picks them up.
 set -eu
 
 purge=false
@@ -67,5 +68,5 @@ if $purge; then
         fi
     done
 else
-    echo "Settings, history and logs were kept. Run with --purge to delete them."
+    echo "Settings, history, incident records and logs were kept. Run with --purge to delete them."
 fi

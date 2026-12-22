@@ -42,7 +42,7 @@ A start by the user first clears the start limit, which is only meant for crashe
 
 ## Daemon threads
 
-The daemon manages up to 13 threads on Linux and 12 elsewhere, including the main thread and excluding any helpers started by native libraries.
+The daemon manages up to 14 threads on Linux and 13 elsewhere, including the main thread and excluding any helpers started by native libraries.
 
 | Thread | Work | Bound |
 | --- | --- | --- |
@@ -52,6 +52,7 @@ The daemon manages up to 13 threads on Linux and 12 elsewhere, including the mai
 | `freeze-guard` | Checks severe shortages independently on Linux | Off by default. When armed, a busy guard plan makes the sampler retry at the fastest interval (100 ms) without waiting for the lock. |
 | `desktop-warning` | Delivers desktop warnings | Two queued notices and one in flight. At most one is about kernel kills, so it cannot take the place of a pressure warning. A two-second D-Bus timeout. |
 | `history` | Writes the history and audit journals | 64-record queue. Overflow is counted and dropped. |
+| `incidents` | Writes, expires and completes the [incident records](#incident-records) | 64-message queue. Overflow is counted and dropped. Idle while recording is off, except for an hourly check for expired records. |
 | `local-ipc` | Accepts client connections | Up to 6 concurrent client threads, including up to 4 subscriptions. |
 
 Disk writes, notification delivery and client I/O never run on the sampling thread. The critical path reuses an 8 KiB read buffer for procfs. Each classification formats two short explanation strings. Collections are bounded: 256 system samples or five minutes, 4096 process rows, 512 apps, 80 points for each of up to 4096 growth series, and 64 planner records.
@@ -139,9 +140,70 @@ Limits of the measured figures:
 - Memory that graphics drivers take for an app may not be charged to it.
 - Swap of one process is `VmSwap`, which leaves out shared memory. The swap of a unit includes it.
 
-App and unit names go only to clients of the same user, never to history or logs.
+App and unit names go only to clients of the same user, never to history or logs. App names are also stored in [incident records](#incident-records), if the user turns them on.
 
 The dashboard and the tray agent each hold a lock file and a private socket (`dashboard.sock`, `agent.sock`) in the same runtime directory. These accept one short text command per connection from the same user, such as `focus`, `page:3` or `quit`.
+
+## Incident records
+
+With `[incidents] enabled = true`, the daemon writes down what happens during a memory shortage, so that it can be explained later, even after a freeze and a hard reset. This is the only place where NeroCore stores app names. It is therefore off by default, and turning it on needs confirmation. The line types and the growth figures are in [`incidents.rs`](../crates/nerocore-engine/src/incidents.rs) of the engine, the files in [`incidents.rs`](../crates/nerocore-daemon/src/incidents.rs) of the daemon.
+
+**When.** A record starts at High pressure or above with at least moderate confidence, the same condition as a desktop warning. It also starts when the freeze guard signals an app, because the guard can be faster than the classification. It ends when pressure has been below High for 60 seconds. Pressure that comes back earlier continues the same record.
+
+**Threads.** The sampler builds the lines and offers them to a queue of 64 messages. It never waits: if the queue is full, the entry is dropped and counted. App figures are prepared by the scan thread at the end of each scan. The guard and the recovery worker only add their actions to a short list, which the sampler collects. The `incidents` thread does all disk work, reads the system journal and deletes old records.
+
+**Files.** Each incident is one file, `$XDG_STATE_HOME/nerocore/incidents/incident-<Unix time of the start>.jsonl`. It has one JSON object per line, and each object has one key, the line type. A reader skips lines that it cannot parse, such as a half-written last line. Sizes are bytes, times are Unix seconds. A measurement is `{"Value": n}` or `{"Missing": "reason"}`.
+
+| Line | When | Content |
+| --- | --- | --- |
+| `start` | First line | Format version, time, cause, boot ID, daemon version, total RAM and swap |
+| `sample` | Every 5 seconds and when the level rises | Time, level, available RAM, swap used, files in RAM and shared memory |
+| `apps` | After each process scan, every 15 seconds by default | Time of the scan, the 5 largest apps and the 5 that grew most. `error` says why a scan has no figures. `partial` means that some processes or apps were left out. |
+| `kernel_kills` | The kernel's counter rose | Number of processes. `while_down` marks those that ended while the daemon was not running. |
+| `action` | The freeze guard or recovery acted | Who, the app name, the action, its outcome and the number of processes |
+| `message` | At the end, from the system journal | Who ended a program (`kernel` or `systemd_oomd`), its name and, for the kernel, whether a memory limit was the reason instead of the whole computer |
+| `journal` | At the end | `error` is null if the journal was read, or says why not |
+| `lost` | After entries were dropped | Number of entries, because the disk was too slow, full or failed |
+| `end` | Last, before `message` and `journal` | Time and how it ended, see below |
+
+`message` lines describe kills that `kernel_kills` may have counted already, so the two must not be added.
+
+**Growth.** An app is recognized between scans by its systemd unit, or by its program path if it has none. These keys stay in memory. Growth is app memory plus swap now, minus the lowest value of the last 5 minutes, and `seconds` is the time since then. An app that was not in the previous complete scan counts from zero and is marked `new`. Growth below 1 MiB is left out. Growth shows a likely cause, not proof.
+
+**Names.** Only display names are stored, never units, paths, command lines or process IDs. Names are untrusted text. Control and text direction characters are removed, a name that looks like a path is cut to its last part, and names have at most 40 characters. A name can still say something private, for example if a program is named after a project.
+
+**How it ended.** A normal end is written at once. If the daemon finds a record without an end when it starts, it decides once and adds the line:
+
+| `how` | Meaning |
+| --- | --- |
+| `recovered` | Pressure stayed below High for 60 seconds. For an unfinished record, the last sample was already below High. |
+| `daemon_stopped` | The daemon was stopped normally during the shortage, for example at logout or shutdown. |
+| `recording_off` | The setting was turned off. |
+| `restarted` | The record stops, and the boot ID is different. The computer restarted before the daemon ran again. A freeze, a reset, a crash and a power cut look the same. |
+| `daemon_lost` | The record stops, and the boot ID is the same. The daemon ended unexpectedly while the computer kept running. |
+| `unknown` | The record stops, and there is no boot ID to compare, as on Windows and macOS. |
+| `not_watched` | The daemon was not running. The record only says that the kernel ended processes meanwhile. |
+
+For `restarted`, `daemon_lost` and `unknown`, the time in `end` is when the daemon noticed. The last known moment is in the last `sample`. If the daemon was not restarted after a kill and the computer restarted later, the result is also `restarted`.
+
+**Kills while the daemon is down.** `state.json` in the same folder holds the boot ID, the kernel's last total and the time. It has no names. At the start, a higher total in the same boot, or any kills in a new boot, happened while the daemon was not running. They are added to the unfinished record of the same boot, or to a new record with the cause `missed_kills`. The total is saved at most every 5 seconds, so a kill just before a crash can be counted twice.
+
+**System journal.** After a record has ended, the daemon runs `journalctl` once with fixed arguments and no shell. It looks for kill messages of the kernel and `systemd-oomd.service` in that time and boot. The limits are 3 seconds, 64 KiB and 32 messages. Only the fields above are kept, never the message itself. systemd-oomd names a unit, not a program, so its name is only known if the app was seen in a scan. Reading needs membership in `systemd-journal`, `adm` or `wheel`. Without it, `journal` says `PermissionDenied`. An empty result does not prove that nothing was killed, because a hard reset can lose the last messages.
+
+**Limits.** At most 20 incidents, 5 MiB and 30 days. The oldest are deleted first, at the start, before each new record and once an hour, also while recording is off. One file has at most 256 KiB, about 45 minutes of full detail. Then the older three quarters of the file lose every second `sample` and `apps` line, so the start and the latest minutes are always kept. The folder is 0700 and the files are 0600.
+
+**Disk writes.** Lines are appended and flushed with `fdatasync` each time, because a hard reset would lose anything that is only in memory. The disk can still lose them if it does not honour flushes. Each flush writes far more than the text, see [validation](validation.md#incident-records).
+
+| Failure | Result |
+| --- | --- |
+| The disk stalls | The queue fills in about 5 minutes. Then entries are dropped and counted. Sampling, recovery and the guard go on. |
+| The disk is full or the folder is not writable | Each new entry tries again, and at least every 10 seconds. Figures are dropped and counted. The start, kills, actions and the end are kept for the next try, at most 64. The daemon's log has one message. |
+| The end cannot be written before the daemon stops | The next start reports `daemon_lost` or `restarted`. |
+| A line is half written | The next write starts on a new line. The reader skips the damaged one. |
+| A file has no readable line | It is deleted at the next start. |
+| The system clock is wrong | Records from the future are the first to be deleted when a limit is reached. |
+
+**Turning it off and deleting.** The setting applies at once. Turning it off ends the current record and deletes `state.json`. Existing records stay until they expire. `nerocore incidents delete` removes all records without needing the daemon. A record that is being written ends there, and the next shortage starts a new one. `uninstall.sh --purge` removes the whole folder.
 
 ## Storage and privacy
 
@@ -150,7 +212,8 @@ The dashboard and the tray agent each hold a lock file and a private socket (`da
 | Settings | `$XDG_CONFIG_HOME/nerocore/config.toml` | Optional. Atomic 0600 saves. The daemon never overwrites a file it cannot parse. |
 | History | `$XDG_STATE_HOME/nerocore/history/events-<hour>.jsonl` | Optional. 0600 files in a 0700 directory, 7 days and 50 MB by default. |
 | Warning and recovery audits | `$XDG_STATE_HOME/nerocore/logs/` | Always on, capped at 256 KiB and 30 days. |
+| Incident records | `$XDG_STATE_HOME/nerocore/incidents/` | Off by default. The only files with app names. 0600 files in a 0700 directory, at most 20 incidents, 5 MiB and 30 days. See [incident records](#incident-records). |
 | Runtime sockets and locks | `$XDG_RUNTIME_DIR/nerocore/` | Removed or replaced on restart. |
 | Exports | Chosen by the user | 0600, never overwrites an existing file. |
 
-Journals store numeric measurements, levels, process identities (PID plus creation time) and the number of processes that the kernel ended. They never store process names, paths, command lines or environment variables. Desktop warnings include up to three process names unless notifications are disabled. NeroCore sends no telemetry, opens no network connections and needs no network access.
+Journals store numeric measurements, levels, process identities (PID plus creation time) and the number of processes that the kernel ended. They never store process names, paths, command lines or environment variables. Incident records are separate, optional, and store app names. Desktop warnings include up to three process names unless notifications are disabled. NeroCore sends no telemetry, opens no network connections and needs no network access.

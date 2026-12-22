@@ -23,6 +23,8 @@ pub struct SystemMetrics {
     pub available_bytes: Metric<u64>,
     pub used_bytes: Metric<u64>,
     pub utilization_bps: Metric<u16>,
+    /// Files in RAM (tmpfs) and shared memory. Part of `used_bytes`.
+    pub shared_bytes: Metric<u64>,
     pub swap_total_bytes: Metric<u64>,
     pub swap_used_bytes: Metric<u64>,
     pub swap_in_bytes_total: Metric<u64>,

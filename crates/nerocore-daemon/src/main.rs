@@ -1,6 +1,7 @@
 mod control;
 mod guard;
 mod history;
+mod incidents;
 mod monitor;
 mod server;
 mod warnings;

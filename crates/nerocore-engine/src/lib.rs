@@ -6,6 +6,7 @@ pub mod breakdown;
 pub mod budget;
 pub mod config;
 pub mod growth;
+pub mod incidents;
 pub mod killers;
 pub mod limit;
 pub mod metrics;

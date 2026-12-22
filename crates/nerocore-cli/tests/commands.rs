@@ -34,6 +34,36 @@ fn config_and_failure_codes_without_any_daemon() {
     }
 }
 
+#[test]
+fn incident_records_are_deleted_only_after_confirmation() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("nerocore/incidents");
+    std::fs::create_dir_all(&dir).unwrap();
+    let record = dir.join("incident-5.jsonl");
+    std::fs::write(&record, "{}").unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_nerocore"))
+            .env("XDG_RUNTIME_DIR", temp.path())
+            .env("XDG_CONFIG_HOME", temp.path())
+            .env("XDG_STATE_HOME", temp.path())
+            .stdin(std::process::Stdio::null())
+            .args(["--json", "incidents", "delete"])
+            .args(args)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        (output.status.code(), text.trim().to_owned())
+    };
+    assert_eq!(run(&[]).0, Some(4));
+    assert!(record.exists());
+    let compact = |s: String| s.split_whitespace().collect::<String>();
+    let (code, text) = run(&["--yes"]);
+    assert_eq!((code, &*compact(text)), (Some(0), r#"{"deleted":1}"#));
+    assert!(!record.exists());
+    let (code, text) = run(&["--yes"]);
+    assert_eq!((code, &*compact(text)), (Some(0), r#"{"deleted":0}"#));
+}
+
 /// With its own XDG folders, a client must not even ask the user's real
 /// systemd manager, whose service would be another daemon.
 #[test]
