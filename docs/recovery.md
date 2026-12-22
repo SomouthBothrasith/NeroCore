@@ -66,6 +66,39 @@ These rules always apply, whether or not the guard is on:
 - Its close threshold must be below the free memory left at Critical pressure, so the Critical warning comes first.
 - It cannot act without scopes. `nerocore doctor`, `nerocore guard show` and the dashboard explain why the guard is unavailable, for example when the desktop does not start applications in their own scopes, and `doctor` fails while an unavailable guard is on.
 
+## Run a command with a memory limit
+
+`nerocore run --limit SIZE [--soft SIZE] [--name NAME] -- COMMAND...` starts one command in its own systemd scope, so that a big job cannot use all of the RAM. It works without the daemon and is Linux only. This is the only command that creates a scope. NeroCore never moves a running application into one.
+
+Sizes are whole numbers with `M` or `G`. The units are binary, so 1G is 1024M. The smallest limit is 64M.
+
+| Setting | Effect |
+| --- | --- |
+| `--limit` (`memory.max`) | The job cannot use more. When Linux cannot free enough of the job's memory, it ends a process in the job. |
+| `--soft` (`memory.high`) | Above it, Linux takes back file cache and slows the job down. The default is 90% of the limit. A job that needs more memory than this for good can become so slow that it seems to hang. Use the same value as `--limit` to turn the slowdown off. |
+| Swap (`memory.swap.max`) | Always 0. Otherwise the job could go on filling swap after it reached its limit. |
+
+File cache and files that the job writes to a tmpfs such as `/tmp` count towards the limit. Several jobs, or a job and your other applications, can still use up the RAM together. `nerocore run` warns when the limit is above the RAM that is available at the start.
+
+**Before the command starts**, NeroCore checks for cgroup v2, your session's systemd user manager and the memory controller. It then creates the scope, reads the limits back and only then starts the command. If anything is missing, the command does not run. The terminal, input, folder, environment and Ctrl+C work as usual, and no shell changes the arguments. SIGINT, SIGQUIT, SIGTERM and SIGHUP sent to `nerocore` are passed on to the command.
+
+**When the job reaches its limit**, Linux ends one process in it, usually the largest. systemd then asks the rest of the job to stop (`OOMPolicy=stop`, systemd 253 and later) and ends what is left after its usual stop time, 90 seconds by default. A build therefore stops as a whole, and tools such as `make` can delete half-written files. **Unsaved work in the job is lost.** With older systemd, the other processes keep running.
+
+NeroCore then says what the kernel's counters of the scope show: that the job reached its limit and Linux ended a process in it, or that memory ran out elsewhere. systemd removes a scope about a millisecond after its last process ends, so the counters can be gone. NeroCore then asks systemd whether it saw a kill, and if that does not help it says that the reason is not known. SIGKILL alone is never reported as a reached limit.
+
+| Exit code | Meaning |
+| --- | --- |
+| The command's own | The command ran and ended by itself. |
+| 128 + signal | The command was ended by a signal, such as 130 for Ctrl+C, 137 for SIGKILL and 143 for SIGTERM. |
+| 125 | NeroCore failed or its arguments are wrong. The command did not run, unless the message says that NeroCore lost track of it. |
+| 126, 127 | The command cannot be run, or was not found. |
+
+A command can use the codes 125 to 127 itself. If they come from NeroCore, it also prints a line that starts with `nerocore:` and says that the command was not started. All messages go to standard error, because standard output belongs to the command. With `--json`, before `--`, they are one JSON object per line: `warning`, `started`, `ended` or `error`. Messages from `systemd-run` itself stay plain text.
+
+Processes that the command leaves in the background stay in the scope and keep the limits. If `nerocore` itself is killed, the job goes on with its limits.
+
+The scope is a normal application scope named `nerocore-run-[NAME-]PID-ID.scope` in `app.slice`. `nerocore apps` lists it, rules apply to it, and **the freeze guard can end the job** when the whole computer runs out of memory, like any other application.
+
 ## Other out-of-memory killers
 
 NeroCore is not the only program that can end an application when memory is low. `nerocore doctor`, its `--json` output (`daemon.killers`) and the dashboard (Automation, **Other out-of-memory killers**) show what else was found. This is information, not a fault, and `doctor` stays healthy. NeroCore never changes, stops or configures these tools. Linux only.
@@ -83,7 +116,7 @@ NeroCore is not the only program that can end an application when memory is low.
 
 **The kernel's counter.** It rises by one for each process that the kernel's out-of-memory killer selects.
 
-- It covers the whole computer, including containers and applications that reached a memory limit of their own while plenty of RAM was free. That includes a limit that you set with the `enforce` step. The counter does not say which limit was reached or which process ended, so NeroCore does not say either.
+- It covers the whole computer, including containers and applications that reached a memory limit of their own while plenty of RAM was free. That includes a limit that you set with `nerocore run` or the `enforce` step. Linux chooses the process to end, not NeroCore. The counter does not say which limit was reached or which process ended, so NeroCore does not say either.
 - It also rises when someone asks the kernel for a kill with the SysRq key `f`.
 - It does not rise when a program ends another one. Kills by systemd-oomd, earlyoom, nohang and NeroCore's freeze guard and rules are normal signals, also through `cgroup.kill`.
 - It leaves out a process that was already exiting, and other processes that shared the memory of the one selected.
