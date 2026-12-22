@@ -1,0 +1,5 @@
+# Debug information is removed. The names of functions stay, so that a crash
+# report from a user can be read.
+nerocore: unstripped-binary-or-object *
+# That rule is for new packages in Debian itself.
+nerocore: initial-upload-closes-no-bugs *

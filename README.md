@@ -6,13 +6,39 @@ Version 0.2.0 is a Linux x86_64 release candidate. Windows and macOS integration
 
 ## Install on Linux
 
-The release archive contains the four programs, a desktop entry, a systemd user service and the documentation. Installation needs no root access, network or language runtime. Requirements:
+There are three ways to install NeroCore. Choose one, because [two copies conflict](#use-only-one-copy). All of them contain the same four programs, a desktop entry, a systemd user service and the documentation. Requirements:
 
-- x86_64 Linux with glibc 2.35 or newer, such as Ubuntu 22.04. The archive was tested on the [systems listed here](docs/platforms.md#tested-linux-systems). Older distributions must build from source.
+- x86_64 Linux with glibc 2.35 or newer, such as Ubuntu 22.04. NeroCore was tested on the [systems listed here](docs/platforms.md#tested-linux-systems). Older distributions must build from source.
 - The D-Bus library `libdbus-1.so.3`, which desktop distributions include. The daemon does not start without it.
 - A D-Bus session notification service for desktop warnings. Pressure-based recovery is disabled without one.
 - OpenGL with a Wayland or X11 session for the dashboard, and [its libraries](docs/platforms.md#libraries). The tray icon needs a StatusNotifierItem host.
 - PSI (`/proc/pressure/memory`) for stall evidence. Without it, pressure confidence relies on RAM, swap and fault counters.
+
+### Ubuntu and Debian
+
+```sh
+sudo apt install ./nerocore_0.2.0-1_amd64.deb
+```
+
+### Fedora
+
+```sh
+sudo dnf install ./nerocore-0.2.0-1.x86_64.rpm
+```
+
+The package manager also installs the libraries that NeroCore needs. Installing starts and enables nothing and writes no configuration. The dashboard's libraries are recommended packages, so do not turn those off if you want to use it. Each user [starts monitoring](#first-run) for themselves. The manual pages are `man nerocore`, `man nerocore-daemon`, `man nerocore-gui` and `man nerocore-agent`.
+
+To update, install the newer package in the same way. Programs that are already running keep using the old version, because a package cannot restart the programs of each user. Then run this as your own user, without `sudo`:
+
+```sh
+nerocore-gui --quit; nerocore daemon restart
+```
+
+If the restart reports a protocol error, run `systemctl --user restart nerocore.service`. If NeroCore does not run [as a service](#restart-after-a-crash), restart the computer instead. Settings and history are kept.
+
+### Release archive, for one user
+
+The archive needs no root access, network or language runtime. It does not install missing libraries.
 
 ```sh
 sha256sum -c nerocore-0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256
@@ -22,6 +48,10 @@ cd nerocore-0.2.0-x86_64-unknown-linux-gnu
 ```
 
 The installer copies `nerocore`, `nerocore-daemon`, `nerocore-gui` and `nerocore-agent` to `~/.local/bin`, adds a NeroCore entry to the application menu, puts `nerocore.service` in `~/.local/share/systemd/user` and installs the documentation under `~/.local/share/doc/nerocore`. A normal install starts and enables nothing and writes no configuration. Stop a running daemon before upgrading. Install all four programs together, because the protocol version must match.
+
+### Use only one copy
+
+A copy from the archive in `~/.local` and a package are separate, but they share your settings and the running daemon. The systemd service in `~/.local` always wins over the one of the package, and `~/.local/bin` often comes first in `PATH`. An old copy there can therefore keep running after you update the package. `nerocore doctor` names a second copy. To change from the archive to a package, [remove the archive copy](#remove) without `--purge` first. Your settings are kept. If **Launch at login** was on, turn it on again.
 
 ## First run
 
@@ -44,11 +74,28 @@ On Linux, `nerocore daemon start`, the dashboard, the tray and **Launch at login
 
 NeroCore starts the daemon directly, without automatic restarts, when:
 
-- systemd's user manager is not running, or it does not find the unit. It looks in `~/.local/share/systemd/user`, but not under a `PREFIX` such as `/opt/nerocore`.
+- systemd's user manager is not running, or it does not find the unit. It looks in `~/.local/share/systemd/user` and `/usr/lib/systemd/user`, but not under a `PREFIX` such as `/opt/nerocore`.
 - The unit runs another copy of the daemon, as with a development build.
 - `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME` or `XDG_RUNTIME_DIR` is not at its default, or the session bus or `HOME` differs from the user manager's. The service would not see these values.
 
 ## Remove
+
+A package cannot stop the programs of each user or change home folders. Stop NeroCore first, then remove the package with one of the last two commands:
+
+```sh
+nerocore-gui --quit; nerocore daemon stop
+sudo apt remove nerocore         # Ubuntu and Debian
+sudo dnf remove nerocore         # Fedora
+```
+
+If monitoring still runs after that, stop it with `systemctl --user stop nerocore.service`. The settings, history, incident records and logs of every user are kept, also with `apt purge`. To delete yours and the login entry:
+
+```sh
+rm -rf ~/.config/nerocore ~/.local/state/nerocore ~/.cache/nerocore
+rm -f ~/.config/autostart/org.nerocore.NeroCore.desktop
+```
+
+A copy from the release archive has its own uninstaller:
 
 ```sh
 ~/.local/share/nerocore/uninstall.sh            # keep settings, history, incident records and logs
@@ -76,7 +123,7 @@ cargo build --workspace --release --locked
 
 Ctrl+C closes the monitor while the daemon continues. Run `./target/release/nerocore daemon stop` to stop monitoring. Stop and restart prompt for confirmation. Use `--yes` to confirm in a script. To run in the foreground, start `./target/release/nerocore-daemon` directly.
 
-To build an archive for your own system, run `packaging/linux/build.sh`. The programs in it may not start on older distributions. Release archives come from `packaging/linux/build-container.sh`, which needs Docker and runs the same script on Ubuntu 22.04. Both write `dist/nerocore-VERSION-TARGET.tar.gz`, a checksum file and BUILDINFO with the toolchain and input hashes. A rebuild with the same source, Cargo.lock, toolchain, build system and `SOURCE_DATE_EPOCH` produces the same archive.
+To build an archive for your own system, run `packaging/linux/build.sh`. The programs in it may not start on older distributions. Release archives come from `packaging/linux/build-container.sh`, which needs Docker and runs the same script on Ubuntu 22.04. `packaging/linux/build-packages.sh` makes the `.deb` and `.rpm` packages [from an archive](CONTRIBUTING.md#releases). The first two scripts write `dist/nerocore-VERSION-TARGET.tar.gz`, a checksum file and BUILDINFO with the toolchain and input hashes. A rebuild with the same source, Cargo.lock, toolchain, build system and `SOURCE_DATE_EPOCH` produces the same archive.
 
 ## Commands
 
@@ -91,7 +138,7 @@ To build an archive for your own system, run `packaging/linux/build.sh`. The pro
 | `incidents delete` | Delete all [incident records](#incident-records), with or without a running daemon. Asks for confirmation. |
 | `daemon start`, `daemon stop`, `daemon restart` | Manage the current user's daemon. |
 | `config show`, `config validate` | Print effective file settings or validate the local TOML file. |
-| `doctor` | Show paths, daemon connectivity, whether the daemon runs as a service, native event support, collection health and other out-of-memory killers. |
+| `doctor` | Show paths, daemon connectivity, whether the daemon runs as a service, native event support, collection health, a second installed copy and other out-of-memory killers. |
 
 Use `--json` for structured output, including `nerocore --json processes`. Monitor writes one JSON object per line. Sizes are bytes, CPU values are basis points and missing measurements carry a reason. Exit codes are 0 for success, 1 for operational or validation failure, 2 for argument errors, 3 for unavailable or lost live connections and 4 for declined confirmation. `run` returns the exit code of its command instead.
 

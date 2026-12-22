@@ -4,10 +4,11 @@ NeroCore reduces the risk of a memory-exhaustion freeze. It cannot guarantee tha
 
 ## Platforms
 
-- Only Arch Linux x86_64 with kernel 7.3 has been tested natively. The release archive needs glibc 2.35 or newer. It was tested in containers of [other distributions](platforms.md#tested-linux-systems), but without their own kernel, systemd session, notifications, tray or graphics card. On older glibc, build from source.
+- Only Arch Linux x86_64 with kernel 7.3 has been tested natively. The release archive and the packages need glibc 2.35 or newer. They were tested in containers of [other distributions](platforms.md#tested-linux-systems), but without their own kernel, systemd session, notifications, tray or graphics card. On older glibc, build from source.
 - Before Linux 6.4, a normal user cannot subscribe to memory stall events. NeroCore then notices a sudden stall at its next regular reading instead of at once.
 - Windows 10, Windows 11 and macOS adapters compile and pass Clippy but have never run natively. They are experimental. On those systems, only cooperative release and advisory budgets exist. See the [outstanding native checks](platforms.md#outstanding-native-verification).
-- No package-manager packages exist yet. The archive installs for one user.
+- The `.deb` and `.rpm` packages are single files without a repository, so `apt upgrade` and `dnf upgrade` do not update NeroCore. They are not signed.
+- A package cannot stop or restart the programs of each user. After an update, the old daemon runs until you restart it. After a removal, it runs until you stop it. See [how to update](../README.md#ubuntu-and-debian) and [remove](../README.md#remove).
 
 ## Detection
 

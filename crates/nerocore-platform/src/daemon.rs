@@ -95,3 +95,51 @@ pub fn direct_reason() -> Option<String> {
     #[cfg(not(target_os = "linux"))]
     Some("this platform has no NeroCore service".into())
 }
+
+/// Daemons of other installed copies, for example one in the home folder
+/// beside one from a package. Which of them starts depends on `PATH` and on the
+/// systemd unit in the home folder, so a user can run an old version.
+pub fn other_copies() -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Ok(command) = crate::background("nerocore-daemon") {
+        let home = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/bin"));
+        let folders = home
+            .into_iter()
+            .chain(["/usr/local/bin".into(), "/usr/bin".into()]);
+        return copies(command.get_program().as_ref(), folders);
+    }
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+fn copies(own: &std::path::Path, folders: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let own = own.canonicalize().ok();
+    folders
+        .map(|folder| folder.join("nerocore-daemon"))
+        .filter(|path| path.canonicalize().is_ok_and(|p| Some(p) != own))
+        .collect()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn another_copy_is_found_but_not_a_link_to_this_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let path = dir.path().join(name);
+            fs::create_dir(&path).unwrap();
+            path
+        };
+        let folders = [folder("own"), folder("link"), folder("none")];
+        let own = folders[0].join("nerocore-daemon");
+        fs::write(&own, "").unwrap();
+        symlink(&own, folders[1].join("nerocore-daemon")).unwrap();
+        assert!(copies(&own, folders.iter().cloned()).is_empty());
+        let other = folders[2].join("nerocore-daemon");
+        fs::write(&other, "").unwrap();
+        assert_eq!(copies(&own, folders.into_iter()), [other]);
+    }
+}

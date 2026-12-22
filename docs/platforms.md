@@ -5,7 +5,7 @@ Linux is the tested platform. The Windows and macOS adapters have passed cross-t
 | Platform | Architecture | Evidence |
 | --- | --- | --- |
 | Arch Linux, kernel 7.3 | x86_64 | Native tests, including real RAM and process reads |
-| Other Linux distributions | x86_64 | Release archive tested in containers. See [below](#tested-linux-systems) |
+| Other Linux distributions | x86_64 | Release archive and packages tested in containers. See [below](#tested-linux-systems) |
 | Windows 10 | x86_64 | MSVC target checked from Linux. Native runtime unverified |
 | Windows 11 | x86_64 | Same MSVC target. Native runtime unverified |
 | macOS | arm64 | Darwin target checked from Linux. Native runtime unverified |
@@ -26,7 +26,11 @@ The release archive needs glibc 2.35 or newer. It was tested in clean containers
 
 The tests start all four programs, install the archive, run `status`, `memory`, `apps` and `doctor` against a daemon, restart it, open the dashboard and remove everything again. They use temporary folders, no network, a virtual X display and software rendering. Run them with [test-archive.sh](../packaging/linux/test-archive.sh).
 
-On Ubuntu 22.04 the dashboard was also opened once in Weston, a Wayland compositor. A container has no systemd user session, notification service, tray host or graphics card, so the service, warnings, tray icon and freeze guard were not tested on these systems. Their own kernels were not tested either.
+The `.deb` package was tested on the Ubuntu and Debian systems, and the `.rpm` package on Fedora. The package manager installs the package with its dependencies. Then a normal user runs the programs, a package with a higher version replaces it while the daemon and the dashboard run, and the package is removed. Only user files may be left. lintian and rpmlint also run on Debian and Fedora. Run these tests with [test-packages.sh](../packaging/linux/test-packages.sh).
+
+On Debian 13 the package was also tested once in a container with a systemd user session. `nerocore daemon start` used the service in `/usr/lib/systemd/user`, also after an update.
+
+On Ubuntu 22.04 the dashboard was also opened once in Weston, a Wayland compositor. The containers have no notification service, tray host or graphics card, and apart from that one test no systemd user session. So warnings, the tray icon and the freeze guard were not tested on these systems, and the service only on Debian 13. Their own kernels were not tested either.
 
 ### Libraries
 
@@ -38,7 +42,7 @@ The build fails if a program needs a newer glibc or a library that is not listed
   - On X11: libX11, libX11-xcb, libxcb, libXcursor, libXi, libXrender, libxkbcommon and libxkbcommon-x11, and libEGL or libGL.
   - On Wayland: libwayland-client, libwayland-egl, libxkbcommon and libEGL.
 
-[test.Dockerfile](../packaging/linux/container/test.Dockerfile) has the package names for Ubuntu, Debian and Fedora.
+[test.Dockerfile](../packaging/linux/container/test.Dockerfile) has the package names for Ubuntu, Debian and Fedora. The packages require the libraries of the first two points. They recommend those of the dashboard, which package managers also install by default, so that the daemon and the command line fit on a system without a desktop.
 
 ### Kernel features
 

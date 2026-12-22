@@ -5,7 +5,8 @@
 #
 # Fails when a program needs a newer C library, links a library that is not
 # listed here, or names an unlisted one to open while it runs. Needs readelf.
-# A new library here is a new dependency: also update README.md and packages.
+# A new library here is a new dependency: also update README.md,
+# docs/platforms.md and package/nfpm.yaml.
 set -eu
 export LC_ALL=C
 
