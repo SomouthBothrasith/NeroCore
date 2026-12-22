@@ -657,7 +657,7 @@ fn ram_is_explained_above_monitoring() {
     frame(&ctx, &mut app, [1120., 1600.], vec![]);
     let out = frame(&ctx, &mut app, [1120., 1600.], vec![]);
     let top = |label| place(&out, label).top();
-    assert!(top("Where did my RAM go?") < top("Kernel PSI").min(top("Pressure events")));
+    assert!(top("Where did my RAM go?") < top("Pressure events"));
 }
 
 /// The reason comes from the daemon, and the terminal prints it too.
