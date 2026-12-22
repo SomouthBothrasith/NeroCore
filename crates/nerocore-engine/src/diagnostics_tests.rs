@@ -57,7 +57,7 @@ accept_limit_risk = true
                 "nerocore.service does not run /home/{secret}/bin/nerocore-daemon"
             )),
             settings_file: true,
-            settings: Config::parse(&toml),
+            settings: Ok(crate::config::fixture(&toml)),
             records: Some(3),
         },
         metrics: SystemMetrics {
