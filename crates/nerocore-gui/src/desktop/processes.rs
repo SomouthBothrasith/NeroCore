@@ -4,7 +4,7 @@ use super::*;
 use dialogs::{Dialog, RuleEditor, RuleMode};
 use nerocore_engine::{
     growth::GrowthFinding,
-    rules::{Action, Policy, Rule},
+    rules::{Action, Policy, Rule, installed_path},
     snapshot::{ProcessMetrics, ProcessSnapshot, Protection},
 };
 use nerocore_ipc::Target;
@@ -92,14 +92,22 @@ pub struct Context<'a> {
 }
 
 impl Context<'_> {
+    /// The rule to show for a process, even after its program was upgraded.
+    /// Use `approval` for anything that offers or describes an action.
     pub fn rule(&self, row: &ProcessMetrics) -> Option<&Rule> {
         let Metric::Value(exe) = &row.executable else {
             return None;
         };
+        let exe = installed_path(exe);
         self.policy
             .rules
             .iter()
-            .find(|r| r.executables.contains(exe))
+            .find(|r| r.executables.iter().any(|p| p == exe))
+    }
+    /// The rule whose approvals cover this process. The daemon never extends
+    /// one to a replaced program.
+    pub fn approval(&self, row: &ProcessMetrics) -> Option<&Rule> {
+        self.rule(row).filter(|_| !replaced(row))
     }
     pub fn over(&self, row: &ProcessMetrics) -> bool {
         self.rule(row)
@@ -125,7 +133,10 @@ impl Context<'_> {
             (Some(n), None) | (None, Some(n)) => format!("{n} MiB"),
             (None, None) => "No limit".into(),
         };
-        let kind = if cfg!(target_os = "linux") && r.actions.contains(&Action::Enforce) {
+        let enforce = self
+            .approval(row)
+            .is_some_and(|r| r.actions.contains(&Action::Enforce));
+        let kind = if cfg!(target_os = "linux") && enforce {
             "Enforce opt-in"
         } else {
             "Advisory"
@@ -159,9 +170,14 @@ fn protection(row: &ProcessMetrics, c: &Context) -> &'static str {
     }
 }
 
+/// Whether the program's file was replaced or removed while it runs.
+fn replaced(row: &ProcessMetrics) -> bool {
+    matches!(&row.executable, Metric::Value(p) if installed_path(p) != p)
+}
+
 fn group_key(row: &ProcessMetrics) -> String {
     match &row.executable {
-        Metric::Value(p) => p.display().to_string(),
+        Metric::Value(p) => installed_path(p).display().to_string(),
         _ => format!("name:{}", name(row)),
     }
 }
@@ -498,10 +514,16 @@ impl App {
         ] {
             if ui
                 .add_enabled(
-                    cfg!(target_os = "linux") && self.online() && t.is_some() && !protected,
+                    cfg!(target_os = "linux")
+                        && self.online()
+                        && t.is_some()
+                        && !protected
+                        && !replaced(row),
                     egui::Button::new(label),
                 )
-                .on_disabled_hover_text(if cfg!(target_os = "linux") {
+                .on_disabled_hover_text(if cfg!(target_os = "linux") && replaced(row) {
+                    "This program was updated or removed while running. Restart it first"
+                } else if cfg!(target_os = "linux") {
                     "Requires a connected daemon and a known, unprotected target"
                 } else {
                     "Only cooperative release is available on this platform"
@@ -736,10 +758,10 @@ impl App {
             );
             return;
         };
-        let (finding, rule, budget_label, prot) = match self.context() {
+        let (finding, approval, budget_label, prot) = match self.context() {
             Some((_, c)) => (
                 c.finding(&row).cloned(),
-                c.rule(&row).cloned(),
+                c.approval(&row).cloned(),
                 c.budget(&row),
                 protection(&row, &c),
             ),
@@ -822,7 +844,7 @@ impl App {
             }
         }
         ui.horizontal_wrapped(|ui| {
-            if rule.is_some()
+            if approval.is_some()
                 && let Some(t) = target(&row)
                 && ui.button("Check limit").on_hover_text("Ask the daemon whether this rule's limit is advisory, eligible or enforced").clicked()
             {
@@ -1006,6 +1028,50 @@ pub(super) mod tests {
         let mut unknown = rows[0].data.clone();
         unknown.start_ticks = Metric::Missing(nerocore_engine::metrics::Unavailable::ProcessExited);
         assert!(target(&unknown).is_none());
+    }
+
+    #[test]
+    fn an_upgraded_program_keeps_its_group_and_budget_but_no_approval() {
+        let rows = [
+            row(1, "db", "/opt/db", Some(100)),
+            row(2, "db", "/opt/db (deleted)", Some(300)),
+            row(3, "other", "/opt/other (deleted)", Some(10)),
+        ];
+        let mut policy = Policy::default();
+        policy.rules.push(toml_rule("name='db'\nexecutables=['/opt/db']\nhard_mib=64\nactions=['enforce']\nscope='nerocore-db.scope'\naccept_limit_risk=true"));
+        let budgets = [nerocore_engine::budget::Usage {
+            rule: "db".into(),
+            representative: rows[1].data.identity().unwrap(),
+            members: 2,
+            rss_bytes: 400 << 20,
+            exceeded: true,
+            warn: true,
+        }];
+        let c = Context {
+            policy: &policy,
+            budgets: &budgets,
+            findings: &[],
+        };
+        let mut v = View {
+            group: true,
+            ..Default::default()
+        };
+        let lines = build(&rows, &c, &v);
+        assert!(matches!(&lines[0], Line::Group { key, count: 2, rss, .. }
+                if *key == path("/opt/db").display().to_string() && *rss == 400 << 20));
+        assert_eq!(indices(&lines), [2]);
+        v.group = false;
+        for filter in [Filter::Ruled, Filter::OverBudget] {
+            v.filter = filter;
+            assert_eq!(indices(&build(&rows, &c, &v)), [1, 0]);
+        }
+        // The limit is shown, but the approval to enforce it does not apply.
+        let [current, upgraded, other] = &rows;
+        assert_eq!(c.budget(&upgraded.data), "Advisory 64 MiB · over");
+        assert_eq!(c.rule(&upgraded.data).unwrap().name, "db");
+        assert!(c.approval(&upgraded.data).is_none());
+        assert_eq!(c.approval(&current.data).unwrap().name, "db");
+        assert!(c.rule(&other.data).is_none());
     }
 
     #[test]

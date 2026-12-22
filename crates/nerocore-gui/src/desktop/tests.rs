@@ -381,6 +381,62 @@ fn confirmed_actions_use_the_identity_shown_in_the_dialog() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn actions_are_not_offered_for_a_program_upgraded_while_running() {
+    for upgraded in [false, true] {
+        let (mut app, tx, _jobs) = harness();
+        let ctx = egui::Context::default();
+        style(&ctx);
+        loaded(&tx, 1);
+        let mut list = scan(1);
+        if upgraded {
+            list.rows[0].data.executable = Metric::Value("/usr/bin/app0 (deleted)".into());
+        }
+        app.saved.policy.rules.push(processes::tests::toml_rule(
+            "name='app0'\nexecutables=['/usr/bin/app0']\nhard_mib=64",
+        ));
+        app.page = 1;
+        app.procs.selected = list.rows[0].data.identity().ok();
+        tx.send(Message::Scan(list)).unwrap();
+        let size = [1600., 1000.];
+        frame(&ctx, &mut app, size, vec![]);
+        let out = frame(&ctx, &mut app, size, vec![]);
+        assert!(app.online());
+        let text = painted(&out);
+        assert!(text.contains("Advisory 64 MiB"), "the rule is still shown");
+        assert_eq!(text.contains("Check limit"), !upgraded);
+        let at = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) if t.galley.job.text == "Terminate…" => {
+                    Some(t.pos + t.galley.size() / 2.)
+                }
+                _ => None,
+            })
+            .unwrap();
+        for pressed in [true, false] {
+            let click = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(
+                &ctx,
+                &mut app,
+                size,
+                vec![egui::Event::PointerMoved(at), click],
+            );
+        }
+        assert_eq!(
+            matches!(app.dialog, Some(dialogs::Dialog::Act { .. })),
+            !upgraded
+        );
+    }
+}
+
 #[test]
 fn settings_from_another_client_do_not_overwrite_edits() {
     let (mut app, tx, _jobs) = harness();
