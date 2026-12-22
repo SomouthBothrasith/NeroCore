@@ -8,6 +8,14 @@ mod warnings;
 
 const USAGE: &str = "Usage: nerocore-daemon [--help | --version]\n\nMonitors memory for the current user until it is stopped. It takes no other\narguments. Start it with 'nerocore daemon start'.";
 
+/// Stops the daemon when it is dropped, also by a panic.
+struct StopOnExit(std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl Drop for StopOnExit {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 fn main() -> std::io::Result<()> {
     // Never start monitoring for someone who only asked a question.
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -35,7 +43,13 @@ fn main() -> std::io::Result<()> {
     let paths = Paths::discover()?;
     let (mut config, warning) = load_or_safe(&paths.config);
     if let Some(e) = &warning {
-        eprintln!("using safe defaults: {e}");
+        // This goes to the system journal. The full message quotes the file,
+        // with the paths of the user's programs.
+        let why = match e.kind() {
+            std::io::ErrorKind::InvalidData => "the settings file is not valid".into(),
+            _ => format!("the settings file cannot be read ({e})"),
+        };
+        eprintln!("using safe defaults: {why}. Run 'nerocore config validate' for details");
     }
     let shared = monitor::Shared::default();
     #[cfg(unix)]
@@ -58,9 +72,14 @@ fn main() -> std::io::Result<()> {
     }
     let listener = std::sync::Arc::new(endpoint);
     let server_endpoint = listener.clone();
+    let stop = shared.stop.clone();
     let server = std::thread::Builder::new()
         .name("local-ipc".into())
-        .spawn(move || service.serve(&server_endpoint))?;
+        .spawn(move || {
+            // Without this thread nobody can pause or stop anything.
+            let _ended = StopOnExit(stop);
+            service.serve(&server_endpoint)
+        })?;
     let result = monitor::run(config, shared.clone(), control);
     shared
         .stop

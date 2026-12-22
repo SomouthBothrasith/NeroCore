@@ -9,7 +9,7 @@ use nerocore_engine::{
     prediction::critical_reserve,
     pressure::Level,
     recovery::{Candidate, Decision, Evidence, Intent, Planner},
-    rules::{Action, Rule},
+    rules::{Action, Policy, Rule, valid_path},
     snapshot::ProcessIdentity,
 };
 use nerocore_ipc::{Event, GuardStatus, Operation, Outcome, Record, Response};
@@ -30,6 +30,9 @@ use std::{
 pub type Handle = Arc<Mutex<Controller>>;
 pub struct Controller {
     pub config: Config,
+    /// The rules in effect: those of `config`, with protected links followed.
+    pub policy: Policy,
+    links: Links,
     // Sampler and classifier settings are fixed for the daemon session.
     active_monitor: nerocore_engine::config::Monitor,
     active_critical_percent: u8,
@@ -46,6 +49,69 @@ pub struct Controller {
     /// When the guard's system support was last checked, and why it is unavailable.
     guard_checked: Option<Duration>,
     guard_unavailable: Option<String>,
+}
+
+/// Where protected links lead. Linux names a running program by its real path,
+/// so a protected link alone would protect nothing.
+#[derive(Default)]
+struct Links {
+    /// The policy that `found` belongs to.
+    source: Policy,
+    checked: Option<Duration>,
+    /// Real paths for each protected path. Earlier ones stay, because an
+    /// update can move a link while the old program still runs.
+    found: HashMap<PathBuf, Vec<PathBuf>>,
+}
+
+/// How often links are followed again, and the most targets kept for one.
+const LINK_RECHECK: Duration = Duration::from_secs(60);
+const MAX_LINKED: usize = 8;
+
+impl Links {
+    fn protected(policy: &Policy) -> impl Iterator<Item = &PathBuf> {
+        let rules = policy.rules.iter().filter(|r| r.protected);
+        policy
+            .protected
+            .iter()
+            .chain(rules.flat_map(|r| &r.executables))
+    }
+
+    /// Whether [`Links::follow`] has to be called.
+    fn outdated(&self, policy: &Policy, at: Duration) -> bool {
+        self.source != *policy
+            || self
+                .checked
+                .is_none_or(|t| at.saturating_sub(t) >= LINK_RECHECK)
+    }
+
+    /// The policy with the real path of every protected link. This only ever
+    /// adds protection. An approval still needs the exact path.
+    fn follow(&mut self, policy: &Policy, at: Duration) -> Policy {
+        self.found
+            .retain(|path, _| Self::protected(policy).any(|p| p == path));
+        for path in Self::protected(policy) {
+            if let Ok(real) = std::fs::canonicalize(path)
+                && real != *path
+                && valid_path(&real)
+            {
+                let known = self.found.entry(path.clone()).or_default();
+                if !known.contains(&real) {
+                    known.truncate(MAX_LINKED - 1);
+                    known.insert(0, real);
+                }
+            }
+        }
+        self.source = policy.clone();
+        self.checked = Some(at);
+        let real = |path: &PathBuf| self.found.get(path).into_iter().flatten().cloned();
+        let mut all = policy.clone();
+        all.protected.extend(policy.protected.iter().flat_map(real));
+        for rule in all.rules.iter_mut().filter(|r| r.protected) {
+            let more: Vec<_> = rule.executables.iter().flat_map(real).collect();
+            rule.executables.extend(more);
+        }
+        all
+    }
 }
 
 /// How often the freeze guard's system support is checked again.
@@ -73,7 +139,10 @@ impl Controller {
         if paths.logs.join("recovery").exists() && journal.restore(timestamp(), &audit).is_err() {
             audit.failed();
         }
+        let mut links = Links::default();
         Self {
+            policy: links.follow(&config.policy, now()),
+            links,
             active_monitor: config.monitor.clone(),
             active_critical_percent: config.pressure.critical_percent,
             config,
@@ -133,8 +202,16 @@ impl Controller {
         })
     }
 
+    fn refresh_policy(&mut self) {
+        let at = now();
+        if self.links.outdated(&self.config.policy, at) {
+            self.policy = self.links.follow(&self.config.policy, at);
+        }
+    }
+
     /// Publish the guard's settings, support and thresholds for status.
     fn refresh_guard(&mut self, shared: &Shared) {
+        self.refresh_policy();
         let at = now();
         if self
             .guard_checked
@@ -171,7 +248,7 @@ impl Controller {
         let plan = crate::guard::Plan {
             guard: g.clone(),
             paused: self.config.automation.paused,
-            policy: self.config.policy.clone(),
+            policy: self.policy.clone(),
         };
         // An unavailable guard cannot act, so it needs no early wake and
         // no faster sampling.
@@ -277,16 +354,16 @@ impl Controller {
         intent: Intent,
         shared: &Shared,
     ) -> Result<(Decision, Option<Rule>), String> {
+        self.refresh_policy();
         let mut info = self.backend.inspect(id)?;
         if info.row.identity() != Ok(id)
             || info.row.executable != Metric::Value(expected.to_owned())
         {
             return Err("target changed since scan".into());
         }
-        let matched =
-            self.config
-                .policy
-                .resolve(&info.target(id), &self.backend.owner(), timestamp());
+        let matched = self
+            .policy
+            .resolve(&info.target(id), &self.backend.owner(), timestamp());
         let limit = matched
             .ok()
             .filter(|_| intent.requested == Some(Action::Enforce))
@@ -406,9 +483,7 @@ impl Controller {
             self.log(&d, Outcome::Skipped)?;
             return Err(err);
         }
-        let result = self
-            .backend
-            .execute(id, path, &self.config.policy, &rule, action);
+        let result = self.backend.execute(id, path, &self.policy, &rule, action);
         self.planner
             .attempted(&self.config.automation, &d, now(), result.is_ok());
         let outcome = if result.is_ok() {
@@ -482,8 +557,9 @@ impl Controller {
                         return Err("Removing protection requires confirmation".into());
                     }
                     cfg.policy.protected.retain(|p| p != &path);
-                    if cfg.policy.protected_path(&path) {
-                        return Err("Protection is required by a rule".into());
+                    let mut links = Links::default();
+                    if links.follow(&cfg.policy, now()).protected_path(&path) {
+                        return Err("A rule or a link to this program still protects it".into());
                     }
                 }
                 self.save(cfg)
@@ -513,18 +589,16 @@ impl Controller {
                 {
                     return Err("stale target".into());
                 }
-                let report =
-                    match self
-                        .config
-                        .policy
-                        .resolve(&info.target(id), &self.owner(), timestamp())
-                    {
-                        Ok(rule) => self.backend.budget(id, Some(rule)),
-                        Err(reason) => nerocore_engine::budget::Report {
-                            reason: format!("No eligible policy ({reason:?})"),
-                            ..self.backend.budget(id, None)
-                        },
-                    };
+                let report = match self
+                    .policy
+                    .resolve(&info.target(id), &self.owner(), timestamp())
+                {
+                    Ok(rule) => self.backend.budget(id, Some(rule)),
+                    Err(reason) => nerocore_engine::budget::Report {
+                        reason: format!("No eligible policy ({reason:?})"),
+                        ..self.backend.budget(id, None)
+                    },
+                };
                 Ok(Response::Budget(report))
             }
             Operation::Preview => {
@@ -955,6 +1029,74 @@ mod tests {
             );
             assert_eq!(calls.load(Ordering::Relaxed), 1);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_protected_link_protects_the_program_it_leads_to() {
+        use std::os::unix::fs::symlink;
+        let (tmp, mut c, shared, _calls) = setup("ok");
+        let root = tmp.path().canonicalize().unwrap();
+        let program = |name: &str| {
+            let path = root.join(name);
+            std::fs::write(&path, "").unwrap();
+            path
+        };
+        let (old, new, other) = (program("app-1"), program("app-2"), program("other"));
+        let link = root.join("app");
+        symlink(&old, &link).unwrap();
+        let protect = |path: &Path, protected| Operation::Protect {
+            path: path.into(),
+            protected,
+            confirmed: true,
+        };
+        let guard = |path: &Path| {
+            let plan = shared.guard_plan.lock().unwrap();
+            plan.as_ref().unwrap().policy.protected_path(path)
+        };
+        c.handle(&shared, protect(&link, true)).unwrap();
+        assert!(guard(&link) && guard(&old) && !guard(&new) && !guard(&other));
+        // The file keeps what the user wrote.
+        assert_eq!(
+            storage::load(&c.config_path).unwrap().policy.protected,
+            std::slice::from_ref(&link)
+        );
+        // An update moves the link while the old program still runs.
+        std::fs::remove_file(&link).unwrap();
+        symlink(&new, &link).unwrap();
+        c.links.checked = None;
+        c.refresh_guard(&shared);
+        assert!(guard(&old) && guard(&new));
+        // The link still protects it, so this must not look like a success.
+        assert!(c.handle(&shared, protect(&new, false)).is_err());
+        c.handle(&shared, protect(&link, false)).unwrap();
+        assert!(!guard(&link) && !guard(&old) && !guard(&new));
+
+        // A protected rule works the same way. An approval never follows links.
+        let rule = |name: &str, extra: serde_json::Value| {
+            let mut rule = serde_json::json!({"name": name, "executables": [link]});
+            rule.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            Operation::Add {
+                rule: serde_json::from_value(rule).unwrap(),
+                confirmed: true,
+            }
+        };
+        c.handle(
+            &shared,
+            rule("close", serde_json::json!({"actions": ["close"]})),
+        )
+        .unwrap();
+        let close = |c: &Controller| c.policy.rules.iter().find(|r| r.name == "close").cloned();
+        assert_eq!(close(&c).unwrap().executables, std::slice::from_ref(&link));
+        assert!(!guard(&new));
+        c.handle(
+            &shared,
+            rule("keep", serde_json::json!({"protected": true})),
+        )
+        .unwrap();
+        assert!(guard(&new));
     }
 
     #[test]

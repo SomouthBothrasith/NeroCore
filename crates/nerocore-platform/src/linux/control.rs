@@ -18,7 +18,9 @@ use std::{
     time::Duration,
 };
 
-pub use crate::control::{Backend, GuardCandidate, GuardMemory, GuardSystem, Inspection};
+pub use crate::control::{
+    Backend, GuardAncestor, GuardCandidate, GuardMemory, GuardSystem, Inspection,
+};
 pub struct Linux {
     pub runtime: PathBuf,
 }
@@ -119,6 +121,50 @@ fn process_row(pid: u32) -> Result<(ProcessMetrics, String), String> {
     Ok((row, status))
 }
 
+/// Programs that a session depends on. They normally run outside of
+/// application scopes. Some desktops start everything in one, so a launcher or
+/// an idle daemon can put a screen locker there. Ending it can unlock the
+/// screen on X11, and on Wayland leave it locked for good.
+const SESSION: [&str; 37] = [
+    "Hyprland",
+    "Xorg",
+    "Xwayland",
+    "cinnamon",
+    "cosmic-comp",
+    "dbus-broker",
+    "dbus-daemon",
+    "gnome-shell",
+    "gtklock",
+    "hyprlock",
+    "i3",
+    "i3lock",
+    "kscreenlocker_greet",
+    "kwin_wayland",
+    "kwin_x11",
+    "labwc",
+    "light-locker",
+    "marco",
+    "mutter",
+    "niri",
+    "openbox",
+    "pipewire",
+    "plasmashell",
+    "river",
+    "slock",
+    "sway",
+    "swaylock",
+    "systemd",
+    "waylock",
+    "wayfire",
+    "weston",
+    "wireplumber",
+    "xfwm4",
+    "xscreensaver",
+    "xsecurelock",
+    "xss-lock",
+    "xwayland-satellite",
+];
+
 fn protected(id: ProcessIdentity, row: &ProcessMetrics, status: &str, owner: &str) -> Protection {
     protected_in(id, row, status, owner, app_scope(id.pid).is_some())
 }
@@ -148,22 +194,7 @@ fn protected_in(
         || !credentials
         || !scoped
         || line(status, "CapEff:") != Some("0000000000000000")
-        || matches!(
-            name,
-            "systemd"
-                | "dbus-daemon"
-                | "dbus-broker"
-                | "gnome-shell"
-                | "plasmashell"
-                | "kwin_wayland"
-                | "kwin_x11"
-                | "Xorg"
-                | "Xwayland"
-                | "sway"
-                | "Hyprland"
-                | "pipewire"
-                | "wireplumber"
-        )
+        || SESSION.contains(&name)
         || !line(status, "State:").is_some_and(|s| s.starts_with(['R', 'S', 'D', 'I']))
     {
         return Protection::System;
@@ -264,6 +295,22 @@ fn alive(pid: u32) -> bool {
             .and_then(|(_, tail)| tail.split_ascii_whitespace().next());
         !matches!(state, None | Some("Z" | "X" | "x"))
     })
+}
+
+/// The processes of the control group at `dir`.
+fn group_processes(dir: &Path) -> Result<Vec<u32>, String> {
+    let text = fs::read_to_string(dir.join("cgroup.procs"))
+        .map_err(|_| "application scope unreadable or gone")?;
+    Ok(text.lines().filter_map(|l| l.trim().parse().ok()).collect())
+}
+
+/// As [`group_processes`], for a group that can be ended as a whole. Ending it
+/// also ends the groups inside it, whose processes are not in this list.
+fn whole_group(dir: &Path) -> Result<Vec<u32>, String> {
+    if !super::budget::no_descendants(dir) {
+        return Err("the application scope has groups of its own".into());
+    }
+    group_processes(dir)
 }
 
 impl Guard {
@@ -463,6 +510,33 @@ impl GuardSystem for Guard {
         }
         Ok(())
     }
+    fn ancestor(&mut self, pid: u32) -> Result<Option<GuardAncestor>, String> {
+        if pid <= 1 {
+            return Ok(None);
+        }
+        let (row, _) = process_row(pid)?;
+        if row.owner_id != Metric::Value(process::geteuid().as_raw().to_string()) {
+            return Ok(None);
+        }
+        let Metric::Value(executable) = row.executable else {
+            // The user manager has a capability, so its program is hidden.
+            let cgroup = fs::read_to_string(proc_dir(pid).join("cgroup")).unwrap_or_default();
+            let manager = self.scope_parent.replace("app.slice/", "init.scope");
+            return if unified_path(&cgroup) == Some(manager.as_str()) {
+                Ok(None)
+            } else {
+                Err("the program of a parent process is unknown".into())
+            };
+        };
+        match (row.parent_pid, row.start_ticks) {
+            (Metric::Value(parent_pid), Metric::Value(start_ticks)) => Ok(Some(GuardAncestor {
+                executable,
+                parent_pid,
+                start_ticks,
+            })),
+            _ => Err("a parent process is unknown".into()),
+        }
+    }
     fn lock(&mut self) -> Result<u64, String> {
         self.unlock();
         let exe = fs::read_link("/proc/self/exe").map_err(|_| "own program path unreadable")?;
@@ -547,9 +621,7 @@ impl GuardSystem for Guard {
         Ok(())
     }
     fn scope_members(&mut self, scope: &str) -> Result<Vec<u32>, String> {
-        let text = fs::read_to_string(self.scope_dir(scope)?.join("cgroup.procs"))
-            .map_err(|_| "application scope unreadable or gone")?;
-        Ok(text.lines().filter_map(|l| l.trim().parse().ok()).collect())
+        whole_group(&self.scope_dir(scope)?)
     }
     fn signal_scope(
         &mut self,
@@ -617,7 +689,8 @@ impl GuardSystem for Guard {
         Ok(pinned.len())
     }
     fn scope_running(&mut self, scope: &str) -> bool {
-        self.scope_members(scope)
+        self.scope_dir(scope)
+            .and_then(|dir| group_processes(&dir))
             .is_ok_and(|pids| pids.into_iter().any(alive))
     }
     fn running(&mut self, id: ProcessIdentity) -> bool {
@@ -1145,6 +1218,34 @@ time.sleep(120)
     }
 
     #[test]
+    fn ancestors_are_found_whether_or_not_they_are_candidates() {
+        let mut guard = Guard::default();
+        assert_eq!(guard.ancestor(1), Ok(None));
+        let own = guard.ancestor(std::process::id()).unwrap().unwrap();
+        assert_eq!(own.executable, std::env::current_exe().unwrap());
+        assert_eq!(own.parent_pid, std::os::unix::process::parent_id());
+        // Above the kernel's PID limit.
+        assert!(guard.ancestor(4_194_305).is_err());
+    }
+
+    #[test]
+    fn a_scope_with_groups_inside_is_never_ended_as_a_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        assert!(whole_group(dir).is_err());
+        fs::write(dir.join("cgroup.procs"), "12\n34\n").unwrap();
+        // Nothing says that there are no groups inside.
+        assert!(whole_group(dir).is_err());
+        let stat = |n| format!("nr_descendants {n}\nnr_dying_descendants 0\n");
+        fs::write(dir.join("cgroup.stat"), stat(0)).unwrap();
+        assert_eq!(whole_group(dir), Ok(vec![12, 34]));
+        fs::write(dir.join("cgroup.stat"), stat(1)).unwrap();
+        assert!(whole_group(dir).is_err());
+        // Its own processes are still found while the guard waits for them.
+        assert_eq!(group_processes(dir), Ok(vec![12, 34]));
+    }
+
+    #[test]
     fn per_cpu_free_lists_are_counted_once() {
         let text = "Node 0, zone   Normal\n  pages free     155252\n        high     21764\n      nr_free_pages 155252\n  pagesets\n    cpu: 0\n              count:    1556\n              high:     1637\n              batch:    63\n              high_max: 35876\n  vm stats threshold: 64\n    cpu: 1\n              count:    1488\n              high:     1511\n";
         assert_eq!(listed_pages(text), 1556 + 1488);
@@ -1164,6 +1265,9 @@ time.sleep(120)
         for (exe, expected) in [
             ("/usr/bin/Xwayland", Protection::System),
             ("/usr/bin/Xwayland (deleted)", Protection::System),
+            ("/usr/bin/niri", Protection::System),
+            ("/usr/bin/swaylock", Protection::System),
+            ("/usr/bin/i3lock (deleted)", Protection::System),
             ("/usr/bin/nerocore-gui (deleted)", Protection::NeroCore),
             ("/usr/bin/editor (deleted)", Protection::Unprotected),
         ] {
