@@ -121,6 +121,9 @@ pub enum Kill {
     Elsewhere {
         processes: u64,
     },
+    /// A process in the job was ended because of memory while a limit among
+    /// the user's applications was reached. That is most likely the job's own.
+    LikelyOwnLimit,
     /// Something was ended because of memory. Which limit it was is not known.
     Unclear,
     /// The evidence was gone before it could be read.
@@ -133,16 +136,19 @@ impl Kill {
     pub fn text(self, limits: Limits, failed: bool) -> Option<String> {
         let ended = |n: u64| format!("{n} process{}", if n == 1 { "" } else { "es" });
         let limit = size_text(limits.hard);
+        let result = if failed {
+            "This is probably why it failed. Files it was writing may be incomplete."
+        } else {
+            "The command still reported success, but its result may be incomplete."
+        };
         Some(match self {
             Self::None => return None,
             Self::OwnLimit { processes } => format!(
-                "the job reached its limit of {limit} and Linux ended {} in it. {}",
-                ended(processes),
-                if failed {
-                    "This is probably why it failed. Files it was writing may be incomplete."
-                } else {
-                    "The command still reported success, but its result may be incomplete."
-                }
+                "the job reached its limit of {limit} and Linux ended {} in it. {result}",
+                ended(processes)
+            ),
+            Self::LikelyOwnLimit => format!(
+                "Linux ended a process in this job because of memory, most likely because the job reached its limit of {limit}. {result}"
             ),
             Self::Elsewhere { processes } => format!(
                 "Linux ended {} in this job because memory ran out, but the job had not reached its limit of {limit}. The whole computer or another group was probably out of memory.",
@@ -263,6 +269,9 @@ mod tests {
         assert!(own.contains("probably why it failed"));
         let own = Kill::OwnLimit { processes: 1 }.text(limits, false).unwrap();
         assert!(own.contains("reported success") && !own.contains("why it failed"));
+        let likely = text(Kill::LikelyOwnLimit);
+        assert!(likely.contains("most likely because the job reached its limit of 8 GiB"));
+        assert!(likely.contains("probably why it failed"));
         let elsewhere = text(Kill::Elsewhere { processes: 2 });
         assert!(elsewhere.contains("2 processes") && elsewhere.contains("had not reached"));
         for kill in [Kill::Unclear, Kill::Unknown] {

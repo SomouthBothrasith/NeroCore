@@ -213,6 +213,9 @@ fn read_back(cgroup: &Path, dir: &Path, pid: u32, wanted: Limits) -> Result<Effe
 struct Watch {
     events: File,
     local: Option<File>,
+    /// The counters of the group above, which stays. They include every job in
+    /// it. With them, the limits reached before this job started.
+    above: Option<(File, u64)>,
     last: Option<Events>,
     /// The latest attempt to read them worked.
     live: bool,
@@ -223,6 +226,11 @@ impl Watch {
         let mut watch = Self {
             events: File::open(dir.join("memory.events"))?,
             local: File::open(dir.join("memory.events.local")).ok(),
+            above: dir.parent().and_then(|above| {
+                let file = File::open(above.join("memory.events")).ok()?;
+                let reached = Self::reached(&file)?;
+                Some((file, reached))
+            }),
             last: None,
             live: false,
         };
@@ -234,12 +242,28 @@ impl Watch {
         }
     }
 
+    fn text(file: &File) -> Option<String> {
+        let mut buffer = [0; 1024];
+        let n = file.read_at(&mut buffer, 0).ok()?;
+        String::from_utf8(buffer[..n].to_vec()).ok()
+    }
+
+    /// Times that a group in or below this one was at its limit.
+    fn reached(file: &File) -> Option<u64> {
+        let text = Self::text(file)?;
+        Events::parse(&text, Some(&text))?.own_oom
+    }
+
+    /// Whether any limit in the group above was reached since the start. A
+    /// shortage of the whole computer does not count there.
+    fn limit_reached_nearby(&self) -> bool {
+        self.above
+            .as_ref()
+            .is_some_and(|(file, before)| Self::reached(file).is_some_and(|now| now > *before))
+    }
+
     fn read(&mut self) {
-        let read = |file: &File| {
-            let mut buffer = [0; 1024];
-            let n = file.read_at(&mut buffer, 0).ok()?;
-            String::from_utf8(buffer[..n].to_vec()).ok()
-        };
+        let read = Self::text;
         // The kernel counts a reached limit before the kill, so this order
         // never shows a kill without its reason.
         let events = read(&self.events).and_then(|events| {
@@ -438,7 +462,10 @@ impl Job {
         let status = self.child.wait()?;
         let kill = match self.watch.last.map(Events::kill) {
             Some(Kill::None) if self.watch.live => Kill::None,
-            Some(Kill::None) | None => self.ask_systemd(),
+            Some(Kill::None) | None => match self.ask_systemd() {
+                Kill::Unclear if self.watch.limit_reached_nearby() => Kill::LikelyOwnLimit,
+                kill => kill,
+            },
             Some(kill) => {
                 // Forget the failed scope, or it stays in the user's list.
                 self.ask_systemd();
@@ -673,6 +700,24 @@ mod tests {
         assert!(!watch.live);
         assert_eq!(watch.last.unwrap().kill(), Kill::OwnLimit { processes: 1 });
         assert!(Watch::open(&dir).is_err());
+    }
+
+    #[test]
+    fn the_group_above_tells_whether_a_limit_was_reached() {
+        let (_temp, dir) = scope();
+        let above = dir.parent().unwrap().join("memory.events");
+        // Without that file nothing is claimed.
+        assert!(!Watch::open(&dir).unwrap().limit_reached_nearby());
+        // Limits reached before this job started do not count.
+        fs::write(&above, "oom 4\noom_kill 4\n").unwrap();
+        let watch = Watch::open(&dir).unwrap();
+        assert!(!watch.limit_reached_nearby());
+        // The whole computer was out of memory: a kill, but no limit.
+        fs::write(&above, "oom 4\noom_kill 5\n").unwrap();
+        assert!(!watch.limit_reached_nearby());
+        fs::write(&above, "oom 5\noom_kill 5\n").unwrap();
+        assert!(watch.limit_reached_nearby());
+        fs::remove_file(&above).unwrap();
     }
 
     #[test]

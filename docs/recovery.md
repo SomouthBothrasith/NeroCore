@@ -84,7 +84,7 @@ File cache and files that the job writes to a tmpfs such as `/tmp` count towards
 
 **When the job reaches its limit**, Linux ends one process in it, usually the largest. systemd then asks the rest of the job to stop (`OOMPolicy=stop`, systemd 253 and later) and ends what is left after its usual stop time, 90 seconds by default. A build therefore stops as a whole, and tools such as `make` can delete half-written files. **Unsaved work in the job is lost.** With older systemd, the other processes keep running.
 
-NeroCore then says what the kernel's counters of the scope show: that the job reached its limit and Linux ended a process in it, or that memory ran out elsewhere. systemd removes a scope about a millisecond after its last process ends, so the counters can be gone. NeroCore then asks systemd whether it saw a kill, and if that does not help it says that the reason is not known. SIGKILL alone is never reported as a reached limit.
+NeroCore then says what the kernel's counters of the scope show: that the job reached its limit and Linux ended a process in it, or that memory ran out elsewhere. systemd removes a scope about a millisecond after its last process ends, so the counters can be gone. NeroCore then asks systemd whether it saw a kill in this job. If a limit among your applications was reached at the same time, which `app.slice` still shows, it says that the job most likely reached its limit. Otherwise it says that the reason is not known. SIGKILL alone is never reported as a reached limit.
 
 | Exit code | Meaning |
 | --- | --- |
