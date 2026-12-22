@@ -175,6 +175,9 @@ impl Classifier {
         let mut target = Normal;
         let mut why = "No sustained shortage or paging stress";
         let mut very_low = false;
+        // Plenty of RAM is left: below the Elevated band and well above the
+        // reserve. Stalls then come from swap or file reads, not a shortage.
+        let mut ample = false;
         if let Some((total, available)) = ram {
             let bps = match m.utilization_bps {
                 Metric::Value(n) if n <= 10000 => n,
@@ -188,6 +191,7 @@ impl Classifier {
                 0
             };
             let low = available <= reserve + exit_margin;
+            ample = bps < u16::from(cfg.elevated_percent) * 100 && available > reserve * 2;
             very_low = available <= reserve / 2 && (raw == Emergency || available <= 128 * MIB);
             if low {
                 target = Critical;
@@ -225,16 +229,25 @@ impl Classifier {
         if soon.is_some_and(|s| s <= 30) {
             raise(Critical, "Projected shortage within 30 seconds");
         }
-        if stalled {
+        // On Linux the native event is itself a stall. Elsewhere the system
+        // judges its own headroom.
+        let native_stall = native && !urgent && matches!(m.psi_full_us_total, Metric::Value(_));
+        if ample && (stalled || thrash || native_stall) {
+            raise(
+                Elevated,
+                "Programs wait for memory, but plenty of RAM is available",
+            );
+        }
+        if stalled && !ample {
             raise(High, "Memory pressure stalls are sustained");
         }
-        if thrash {
+        if thrash && !ample {
             raise(High, "Swap traffic and major faults indicate thrashing");
         }
-        if native {
+        if native && !(native_stall && ample) {
             raise(High, "Native memory pressure warning");
         }
-        if severe || urgent {
+        if severe && !ample || urgent {
             raise(Critical, "Severe full stalls or critical native pressure");
         }
         if (very_low || commit == Some(0)) && (stalled || thrash || native || fast) {
@@ -412,7 +425,7 @@ mod tests {
         }
         let mut c = Classifier::default();
         for t in 0..=3 {
-            let mut s = sample(t, 16000, 8000);
+            let mut s = sample(t, 16000, 3900);
             s.data.psi_full_us_total = Metric::Value(t * 110_000);
             step(&mut c, s);
         }
@@ -420,10 +433,57 @@ mod tests {
     }
 
     #[test]
+    fn stalls_with_plenty_of_ram_never_warn() {
+        // Severe stalls and thrashing at once. 4000 MiB is a quarter of RAM,
+        // where the Elevated band starts.
+        let run = |free: u64, event: Option<PressureSignal>| {
+            let mut c = Classifier::default();
+            let mut last = None;
+            for t in 0..=9 {
+                let mut s = sample(t, 16000, free);
+                s.data.psi_full_us_total = Metric::Value(t * 300_000);
+                s.data.psi_some_us_total = Metric::Value(t * 500_000);
+                s.data.swap_in_bytes_total = Metric::Value(t * 64 * MIB);
+                s.data.swap_out_bytes_total = Metric::Value(0);
+                s.data.major_faults_total = Metric::Value(t * 5000);
+                if let Some(event) = event {
+                    s.data.pressure = Metric::Value(event);
+                }
+                let a = step(&mut c, s);
+                let quiet = free > 4000 && event != Some(PressureSignal::Critical);
+                assert!(!quiet || !a.warrants_warning(), "{a:?}");
+                last = Some(a);
+            }
+            last.unwrap()
+        };
+        for event in [None, Some(PressureSignal::Warning)] {
+            let a = run(9000, event);
+            assert_eq!(a.level, Level::Elevated);
+            assert!(a.reason.contains("plenty of RAM"), "{}", a.reason);
+            assert_eq!(run(4001, event).level, Level::Elevated);
+            assert_eq!(run(4000, event).level, Level::Critical);
+        }
+        // The system's own critical event always counts.
+        assert_eq!(
+            run(9000, Some(PressureSignal::Critical)).level,
+            Level::Critical
+        );
+        // Without PSI, a native warning is not a stall. Trust it at once.
+        let mut s = sample(1, 16000, 9000);
+        s.data.pressure = Metric::Value(PressureSignal::Warning);
+        assert_eq!(step(&mut Classifier::default(), s).level, Level::High);
+        // Stalls count as soon as headroom shrinks.
+        s = sample(1, 16000, 3900);
+        s.data.pressure = Metric::Value(PressureSignal::Warning);
+        s.data.psi_full_us_total = Metric::Value(0);
+        assert_eq!(step(&mut Classifier::default(), s).level, Level::High);
+    }
+
+    #[test]
     fn rates_require_consecutive_observations() {
         let mut c = Classifier::default();
         for t in 0..=4 {
-            let mut s = sample(t, 16000, 8000);
+            let mut s = sample(t, 16000, 3900);
             s.data.swap_out_bytes_total = Metric::Value(t * 8 * MIB);
             s.data.major_faults_total = Metric::Value(t * 500);
             let a = step(&mut c, s);

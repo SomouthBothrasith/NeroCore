@@ -14,7 +14,7 @@ Every sample carries a collection time. Missing values keep a reason, such as un
 | Swap traffic | `/proc/vmstat` pswpin and pswpout | Combined 4 MiB/s or more counts as swapping |
 | Major faults | `/proc/vmstat` pgmajfault | 100/s or more counts as faulting |
 | Pressure stall information | `/proc/pressure/memory` | `some` 10% or `full` 2% is a stall, `full` 10% is severe |
-| Native events | PSI trigger, 100 ms of full stall in 2 s | Escalates immediately and speeds up sampling |
+| Native events | PSI trigger, 100 ms of full stall in 2 s | Escalates immediately, within the limit for stalls below, and speeds up sampling |
 | Commit headroom | CommitLimit minus Committed_AS in strict overcommit mode only | 256 MiB or less is critical |
 | Growth rate | Least-squares slope of used RAM over the forecast window | 64 MiB/s or more is rapid growth |
 
@@ -31,6 +31,8 @@ Utilization is `(total − available) / total`. The configured bands (75, 85, 92
 | High | The High band is reached with available RAM at most twice the critical reserve, a projected shortage within two minutes, sustained stalls, thrashing (swapping and faulting together), or a native warning |
 | Critical | Available RAM within the critical reserve, commit headroom at most 256 MiB, a projected shortage within 30 seconds, severe full stalls, or a critical native event |
 | Emergency | Available RAM at most half the reserve and either in the Emergency band or below 128 MiB, or commit exhausted, together with stalls, thrashing, a native event or rapid growth |
+
+Stalls, thrashing and the PSI trigger reach only Elevated while plenty of RAM is left, which means utilization below the Elevated band and available RAM above twice the critical reserve. Programs then wait for swapped or cached data to be read back, and closing applications would not help. Elevated sends no warning. A native warning on Windows or macOS and a critical native event always count, because those systems judge their own headroom.
 
 The critical reserve is `(100 − critical_percent)%` of RAM, clamped to 256 MiB–2 GiB and at most half of RAM. A 1 GiB machine therefore keeps an absolute floor, and a 128 GiB machine at 95% utilization with 6 GiB available stays Elevated.
 

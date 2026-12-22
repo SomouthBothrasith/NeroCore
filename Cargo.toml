@@ -3,7 +3,7 @@ members = ["crates/nerocore-engine", "crates/nerocore-platform", "crates/nerocor
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
 
