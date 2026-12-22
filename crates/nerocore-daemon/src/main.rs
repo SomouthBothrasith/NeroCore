@@ -43,7 +43,13 @@ fn main() -> std::io::Result<()> {
     let paths = Paths::discover()?;
     let (mut config, warning) = load_or_safe(&paths.config);
     if let Some(e) = &warning {
-        eprintln!("using safe defaults: {e}");
+        // This goes to the system journal. The full message quotes the file,
+        // with the paths of the user's programs.
+        let why = match e.kind() {
+            std::io::ErrorKind::InvalidData => "the settings file is not valid".into(),
+            _ => format!("the settings file cannot be read ({e})"),
+        };
+        eprintln!("using safe defaults: {why}. Run 'nerocore config validate' for details");
     }
     let shared = monitor::Shared::default();
     #[cfg(unix)]

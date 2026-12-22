@@ -356,6 +356,45 @@ fn running_out_of_files_does_not_end_the_daemon() {
     assert!(daemon.0.wait().unwrap().success());
 }
 
+#[test]
+fn a_damaged_settings_file_is_not_quoted_in_the_journal() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = temp.path().join("runtime");
+    let config = temp.path().join("nerocore");
+    fs::create_dir(&runtime).unwrap();
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "version = 1\n[policy]\nprotected = [\"/opt/private-name/app\"], x\n",
+    )
+    .unwrap();
+    let run = runtime.join("nerocore");
+    let errors = temp.path().join("errors");
+    let mut daemon = Daemon(
+        Command::new(env!("CARGO_BIN_EXE_nerocore-daemon"))
+            .env("XDG_CONFIG_HOME", temp.path())
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env("XDG_STATE_HOME", temp.path().join("state"))
+            // Safe defaults include notifications.
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+            .stderr(fs::File::create(&errors).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !matches!(query(&run, Request::Stop), Ok(Response::Stopping)) {
+        assert!(Instant::now() < deadline && daemon.0.try_wait().unwrap().is_none());
+        thread::sleep(Duration::from_millis(30));
+    }
+    assert!(daemon.0.wait().unwrap().success());
+    let text = fs::read_to_string(errors).unwrap();
+    assert!(
+        text.contains("safe defaults") && text.contains("config validate"),
+        "{text}"
+    );
+    assert!(!text.contains("private-name"), "{text}");
+}
+
 /// systemd restarts the service only after a failure. An exit code of 0 is a
 /// deliberate stop, whether a client or systemd asked for it.
 #[test]
