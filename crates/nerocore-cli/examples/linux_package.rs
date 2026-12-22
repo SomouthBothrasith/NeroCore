@@ -173,6 +173,10 @@ mod linux {
         )
         .unwrap();
         assert!(entry.contains(&format!("\nIcon={}\n", icon.display())));
+        let unit = f.prefix.join("share/systemd/user/nerocore.service");
+        assert!(installed.lines().any(|line| Path::new(line) == unit));
+        let exec = format!("\nExecStart={}\n", bin.join("nerocore-daemon").display());
+        assert!(fs::read_to_string(&unit).unwrap().contains(&exec));
         assert!(!root.join("config/nerocore").exists());
         assert!(!root.join("run/nerocore/daemon.sock").exists());
         let config: Config =
@@ -186,6 +190,10 @@ mod linux {
         );
         checked(&mut f.cli(&["daemon", "start"]));
         checked(&mut f.cli(&["doctor"]));
+        // The fixture overrides every XDG path, so the daemon starts directly.
+        let doctor: serde_json::Value =
+            serde_json::from_slice(&checked(&mut f.cli(&["--json", "doctor"]))).unwrap();
+        assert_eq!(doctor["service"], false);
         let original = f.status();
         assert!(!original.guard.enabled && !original.config_fallback);
         let meminfo = fs::read_to_string("/proc/meminfo").unwrap();

@@ -301,3 +301,61 @@ fn full_subscription_pool_leaves_control_and_shutdown_available() {
     }
     assert!(daemon.0.wait().unwrap().success());
 }
+
+/// systemd restarts the service only after a failure. An exit code of 0 is a
+/// deliberate stop, whether a client or systemd asked for it.
+#[test]
+fn deliberate_stops_do_not_restart_the_service() {
+    let unit = include_str!("../../../packaging/linux/nerocore.service");
+    let settings: Vec<_> = unit.lines().filter_map(|l| l.split_once('=')).collect();
+    let get = |key| settings.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+    assert_eq!(get("Restart"), Some("on-failure"));
+    assert_eq!(get("ExecStart"), Some("@BINDIR@/nerocore-daemon"));
+    assert!(get("StartLimitBurst").is_some() && get("StartLimitIntervalSec").is_some());
+    for (key, _) in &settings {
+        // Nothing may restart a clean exit, or lower the memory lock limit
+        // that the freeze guard needs.
+        assert!(
+            !["RestartForceExitStatus", "LimitMEMLOCK"].contains(key),
+            "{key}"
+        );
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = temp.path().join("runtime");
+    let config = temp.path().join("nerocore");
+    fs::create_dir(&runtime).unwrap();
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "version=1\n[notifications]\nenabled=false\n",
+    )
+    .unwrap();
+    let run = runtime.join("nerocore");
+    for (how, expected) in [("client", Some(0)), ("SIGTERM", Some(0)), ("SIGKILL", None)] {
+        let mut daemon = Daemon(
+            Command::new(env!("CARGO_BIN_EXE_nerocore-daemon"))
+                .env("XDG_CONFIG_HOME", temp.path())
+                .env("XDG_RUNTIME_DIR", &runtime)
+                .env("XDG_STATE_HOME", temp.path().join("state"))
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !matches!(query(&run, Request::Status), Ok(Response::Status(s)) if s.pid == daemon.0.id())
+        {
+            assert!(Instant::now() < deadline && daemon.0.try_wait().unwrap().is_none());
+            thread::sleep(Duration::from_millis(30));
+        }
+        match how {
+            "client" => assert_eq!(query(&run, Request::Stop).unwrap(), Response::Stopping),
+            "SIGTERM" => {
+                let pid = daemon.0.id().to_string();
+                let sent = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
+                assert!(sent.success());
+            }
+            _ => daemon.0.kill().unwrap(),
+        }
+        assert_eq!(daemon.0.wait().unwrap().code(), expected, "{how}");
+    }
+}

@@ -6,7 +6,7 @@ Version 0.1.0 is a Linux x86_64 release candidate. Windows and macOS integration
 
 ## Install on Linux
 
-The release archive contains the four programs, a desktop entry and the documentation. Installation needs no root access, network or language runtime. Requirements:
+The release archive contains the four programs, a desktop entry, a systemd user service and the documentation. Installation needs no root access, network or language runtime. Requirements:
 
 - x86_64 Linux with glibc 2.43 or newer. Older distributions must build from source.
 - A D-Bus session notification service for desktop warnings. Pressure-based recovery is disabled without one.
@@ -20,7 +20,7 @@ cd nerocore-0.1.0-x86_64-unknown-linux-gnu
 ./install.sh                     # or: PREFIX=/opt/nerocore ./install.sh
 ```
 
-The installer copies `nerocore`, `nerocore-daemon`, `nerocore-gui` and `nerocore-agent` to `~/.local/bin`, adds a NeroCore entry to the application menu and installs the documentation under `~/.local/share/doc/nerocore`. A normal install starts nothing and writes no configuration. Stop a running daemon before upgrading. Install all four programs together, because the protocol version must match.
+The installer copies `nerocore`, `nerocore-daemon`, `nerocore-gui` and `nerocore-agent` to `~/.local/bin`, adds a NeroCore entry to the application menu, puts `nerocore.service` in `~/.local/share/systemd/user` and installs the documentation under `~/.local/share/doc/nerocore`. A normal install starts and enables nothing and writes no configuration. Stop a running daemon before upgrading. Install all four programs together, because the protocol version must match.
 
 ## First run
 
@@ -37,6 +37,16 @@ nerocore-gui                      # optional dashboard
 
 `nerocore doctor` shows the configuration path, daemon connectivity and collection health. Monitoring continues when the terminal or dashboard closes. Enable **Launch at login** in the dashboard settings to start NeroCore with the desktop session.
 
+### Restart after a crash
+
+On Linux, `nerocore daemon start`, the dashboard, the tray and **Launch at login** run an installed daemon as the systemd user service `nerocore.service`. If the daemon crashes, systemd starts it again after two seconds. It gives up after five starts within two minutes. A daemon you stop stays stopped. Closing the terminal or launcher that started it does not end it. `nerocore doctor` shows whether the daemon runs as a service, and why not. Logs are in `journalctl --user -u nerocore.service`.
+
+NeroCore starts the daemon directly, without automatic restarts, when:
+
+- systemd's user manager is not running, or it does not find the unit. It looks in `~/.local/share/systemd/user`, but not under a `PREFIX` such as `/opt/nerocore`.
+- The unit runs another copy of the daemon, as with a development build.
+- `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME` or `XDG_RUNTIME_DIR` is not at its default, or the session bus or `HOME` differs from the user manager's. The service would not see these values.
+
 ## Remove
 
 ```sh
@@ -44,7 +54,7 @@ nerocore-gui                      # optional dashboard
 ~/.local/share/nerocore/uninstall.sh --purge    # also delete them
 ```
 
-The uninstaller closes the dashboard and tray, stops the daemon and removes the login entry if it points to this installation. Then it removes every installed file. A graphics driver may keep a shader cache, such as `~/.cache/mesa_shader_cache`, that other programs share. It is left in place.
+The uninstaller closes the dashboard and tray, stops the daemon and removes the login entry if it points to this installation. Then it removes every installed file, including the service. A graphics driver may keep a shader cache, such as `~/.cache/mesa_shader_cache`, that other programs share. It is left in place.
 
 ## Build from source on Linux
 
@@ -75,7 +85,7 @@ To build the release archive, run `packaging/linux/build.sh`. It writes `dist/ne
 | `processes`, `top --limit 10` | Show the latest scan or rank by resident memory. CPU and RSS growth need two scans of the same identity. Growth scores flag candidates for investigation. |
 | `daemon start`, `daemon stop`, `daemon restart` | Manage the current user's daemon. |
 | `config show`, `config validate` | Print effective file settings or validate the local TOML file. |
-| `doctor` | Show paths, daemon connectivity, native event support and collection health. |
+| `doctor` | Show paths, daemon connectivity, whether the daemon runs as a service, native event support and collection health. |
 
 Use `--json` for structured output, including `nerocore --json processes`. Monitor writes one JSON object per line. Sizes are bytes, CPU values are basis points and missing measurements carry a reason. Exit codes are 0 for success, 1 for operational or validation failure, 2 for argument errors, 3 for unavailable or lost live connections and 4 for declined confirmation.
 

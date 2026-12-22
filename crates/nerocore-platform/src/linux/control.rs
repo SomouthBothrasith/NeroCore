@@ -1134,6 +1134,15 @@ time.sleep(120)
     }
 
     #[test]
+    fn services_are_never_application_scopes() {
+        let parent = "user.slice/user-1000.slice/user@1000.service/app.slice/";
+        let find = |leaf: &str| scope_in(&format!("0::/{parent}{leaf}\n"), parent).is_some();
+        assert!(find("app-browser-7.scope"));
+        // The daemon's own service, `packaging/linux/nerocore.service`.
+        assert!(!find(super::super::service::UNIT));
+    }
+
+    #[test]
     fn guard_support_explains_what_is_missing() {
         let root = tempfile::tempdir().unwrap();
         let (cgroup, proc) = (root.path().join("cgroup"), root.path().join("proc"));
