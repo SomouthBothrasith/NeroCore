@@ -1,8 +1,8 @@
 use crate::monitor::Shared;
 use nerocore_engine::{config::Monitor, metrics::Metric};
-use nerocore_ipc::local::Stream;
 #[cfg(unix)]
 use nerocore_ipc::local::short_of_resources;
+use nerocore_ipc::local::{Stream, set_timeout};
 use nerocore_ipc::{
     KillerStatus, ProcessList, Request, Response, Status, confirm_stop, local::Endpoint, receive,
     refuse, send_response,
@@ -13,8 +13,60 @@ use std::{
     net::Shutdown,
     sync::{Arc, Mutex, atomic::Ordering},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+/// For a whole request, however it is cut up. A client that sends slowly must
+/// not keep others from pausing.
+const REQUEST_TIME: Duration = Duration::from_secs(2);
+/// For a whole answer, which can have several megabytes.
+const ANSWER_TIME: Duration = Duration::from_secs(10);
+
+/// A connection that has to be done at a certain time.
+struct Timed<'a> {
+    stream: &'a mut Stream,
+    until: Instant,
+}
+
+impl<'a> Timed<'a> {
+    fn new(stream: &'a mut Stream, time: Duration) -> Self {
+        Self {
+            stream,
+            until: Instant::now() + time,
+        }
+    }
+
+    fn limit(&mut self) -> io::Result<()> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        // The limit for one step stays, so that a client that does not read
+        // is still noticed early.
+        set_timeout(self.stream, left.min(REQUEST_TIME))
+    }
+}
+
+impl io::Read for Timed<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.limit()?;
+        self.stream.read(buffer)
+    }
+}
+
+impl io::Write for Timed<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.limit()?;
+        self.stream.write(buffer)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+fn answer(stream: &mut Stream, response: &Response) -> io::Result<()> {
+    send_response(Timed::new(stream, ANSWER_TIME), response)
+}
 
 /// Before trying again when a connection could not be accepted.
 #[cfg(unix)]
@@ -122,9 +174,9 @@ impl Service {
     }
 
     fn handle(&self, mut stream: Stream) -> io::Result<()> {
-        let (version, request) = match receive(&mut stream) {
+        let (version, request) = match receive(Timed::new(&mut stream, REQUEST_TIME)) {
             Ok(r) => r,
-            Err(e) => return refuse(stream, &e),
+            Err(e) => return refuse(Timed::new(&mut stream, ANSWER_TIME), &e),
         };
         match request {
             Request::Control(op) => {
@@ -134,19 +186,17 @@ impl Service {
                     .map_err(|_| "recovery unavailable".to_string())
                     .and_then(|mut c| c.handle(&self.shared, *op))
                     .unwrap_or_else(Response::Error);
-                send_response(stream, &result)
+                answer(&mut stream, &result)
             }
-            Request::History => {
-                send_response(stream, &Response::History(self.shared.journal.get()?))
-            }
+            Request::History => answer(&mut stream, &Response::History(self.shared.journal.get()?)),
             Request::Memory => {
                 let report = match nerocore_platform::native::memory_report() {
                     Ok(report) => Metric::Value(Box::new(report)),
                     Err(reason) => Metric::Missing(reason),
                 };
-                send_response(stream, &Response::Memory(report))
+                answer(&mut stream, &Response::Memory(report))
             }
-            Request::Status => send_response(stream, &Response::Status(Box::new(self.status()?))),
+            Request::Status => answer(&mut stream, &Response::Status(Box::new(self.status()?))),
             Request::Processes => {
                 let batch = self
                     .shared
@@ -163,13 +213,13 @@ impl Service {
                     truncated: batch.truncated,
                     error: batch.error,
                 };
-                send_response(stream, &Response::Processes(list))
+                answer(&mut stream, &Response::Processes(list))
             }
             Request::Subscribe => {
                 // Nonblocking permits, automatically returned on disconnect or error.
                 let Some(_slot) = self.subscriptions.iter().find_map(|s| s.try_lock().ok()) else {
-                    return send_response(
-                        stream,
+                    return answer(
+                        &mut stream,
                         &Response::Error(
                             "subscription limit reached; close another monitor and retry".into(),
                         ),
@@ -178,7 +228,7 @@ impl Service {
                 while !self.shared.stop.load(Ordering::Relaxed) {
                     let status = self.status()?;
                     let sent = status.sequence;
-                    send_response(&mut stream, &Response::Status(Box::new(status)))?;
+                    answer(&mut stream, &Response::Status(Box::new(status)))?;
 
                     // A new sample may already have arrived during the write.
                     // Never keep the state lock during socket I/O.
@@ -198,7 +248,7 @@ impl Service {
                 Ok(())
             }
             Request::Stop => {
-                confirm_stop(stream, version)?;
+                confirm_stop(Timed::new(&mut stream, ANSWER_TIME), version)?;
                 self.shared.stop.store(true, Ordering::Relaxed);
                 Ok(())
             }
@@ -278,5 +328,52 @@ impl Service {
             let _ = handle.join();
         }
         result
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use nerocore_engine::config::Config;
+    use nerocore_platform::storage::Paths;
+    use std::{io::Write, os::unix::net::UnixStream, time::Instant};
+
+    fn service(dir: &std::path::Path) -> Service {
+        let paths = Paths {
+            config: dir.join("config.toml"),
+            logs: dir.join("logs"),
+            history: dir.join("history"),
+            incidents: dir.join("incidents"),
+            runtime: dir.join("run"),
+        };
+        let config = Config::default();
+        let control = crate::control::Controller::native(&paths, config.clone());
+        Service::new(control, Shared::default(), &config.monitor, false)
+    }
+
+    #[test]
+    fn a_client_that_sends_slowly_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = service(dir.path());
+        let (mut client, server) = UnixStream::pair().unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let sender = thread::spawn(move || {
+            let _ = client.write_all(&60_000u32.to_be_bytes());
+            for _ in 0..12 {
+                // Often enough for a limit that starts again with each byte.
+                let _ = client.write_all(b" ");
+                thread::sleep(Duration::from_millis(500));
+            }
+        });
+        let start = Instant::now();
+        let _ = service.handle(server);
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            start.elapsed()
+        );
+        sender.join().unwrap();
     }
 }

@@ -39,6 +39,11 @@ fn authorize(uid: u32) -> io::Result<()> {
     Ok(())
 }
 pub type Stream = UnixStream;
+/// The longest wait for each read and each write.
+pub fn set_timeout(s: &mut Stream, timeout: Duration) -> io::Result<()> {
+    s.set_read_timeout(Some(timeout))?;
+    s.set_write_timeout(Some(timeout))
+}
 pub fn path(dir: &Path) -> PathBuf {
     dir.join("daemon.sock")
 }
