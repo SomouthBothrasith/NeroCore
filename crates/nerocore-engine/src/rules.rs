@@ -69,6 +69,19 @@ pub struct Rule {
     pub accept_limit_risk: bool,
 }
 
+/// Linux adds this to the path of a running program whose file was replaced
+/// or removed, as a package upgrade does.
+const DELETED: &str = " (deleted)";
+
+/// The path a running program was installed at, even after an upgrade.
+/// Use it only to protect or measure a process. An approval to act needs the
+/// exact path.
+pub fn installed_path(path: &Path) -> &Path {
+    path.to_str()
+        .and_then(|s| s.strip_suffix(DELETED))
+        .map_or(path, Path::new)
+}
+
 pub fn valid_path(path: &Path) -> bool {
     path.is_absolute()
         && path.file_name().is_some()
@@ -76,7 +89,7 @@ pub fn valid_path(path: &Path) -> bool {
             .components()
             .any(|p| matches!(p, Component::ParentDir | Component::CurDir))
         && path.to_str().is_some_and(|s| {
-            s.len() <= 4096 && !s.chars().any(char::is_control) && !s.ends_with(" (deleted)")
+            s.len() <= 4096 && !s.chars().any(char::is_control) && !s.ends_with(DELETED)
         })
 }
 
@@ -197,7 +210,10 @@ impl Policy {
         Ok(())
     }
 
+    /// Whether a path or a rule protects this executable. A program that was
+    /// upgraded while running stays protected.
     pub fn protected_path(&self, path: &Path) -> bool {
+        let path = installed_path(path);
         self.protected.iter().any(|p| p == path)
             || self
                 .rules
@@ -246,12 +262,13 @@ impl Policy {
                 let Metric::Value(exe) = &parent.executable else {
                     return Err(Denial::IncompleteAncestry);
                 };
+                let exe = installed_path(exe);
                 for r in self
                     .rules
                     .iter()
-                    .filter(|r| r.track_children && r.executables.contains(exe))
+                    .filter(|r| r.track_children && r.executables.iter().any(|p| p == exe))
                 {
-                    if r.protected || self.protected.contains(exe) {
+                    if r.protected || self.protected_path(exe) {
                         return Err(Denial::Protected);
                     }
                     inherited |= r.disabled_until <= now;
@@ -351,6 +368,37 @@ mod tests {
         assert_eq!(cfg.resolve(&t, "42", 0), Err(Denial::ChildOnly));
         cfg.rules[0].protected = true;
         assert_eq!(cfg.resolve(&t, "42", 0), Err(Denial::Protected));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn an_upgrade_while_running_keeps_protection_and_grants_nothing() {
+        let mut cfg = policy();
+        // An approval never extends to a replaced program.
+        let upgraded = row(7, "/a/bin (deleted)");
+        assert_eq!(
+            cfg.resolve(&target(&upgraded), "42", 0),
+            Err(Denial::Identity)
+        );
+        // A child with its own rule still inherits protection.
+        let mut own = cfg.rules[0].clone();
+        own.name = "child".into();
+        own.executables = vec!["/child".into()];
+        own.track_children = false;
+        cfg.rules.push(own);
+        let parents = [upgraded];
+        let mut child = row(8, "/child");
+        child.parent_pid = Metric::Value(7);
+        let t = Target {
+            parents: &parents,
+            ..target(&child)
+        };
+        assert_eq!(cfg.resolve(&t, "42", 0).unwrap().name, "child");
+        cfg.rules[0].protected = true;
+        assert_eq!(cfg.resolve(&t, "42", 0), Err(Denial::Protected));
+        assert!(cfg.protected_path(Path::new("/a/bin (deleted)")));
+        assert!(!cfg.protected_path(Path::new("/other (deleted)")));
+        cfg.protected.push("/listed".into());
+        assert!(cfg.protected_path(Path::new("/listed (deleted)")));
     }
     #[test]
     fn enforcement_needs_a_named_nerocore_scope() {

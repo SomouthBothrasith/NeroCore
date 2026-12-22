@@ -518,6 +518,13 @@ fn targets_follow_rules_scores_and_protection() {
         60,
         "disposable first"
     );
+    // Upgrading protected programs while they run keeps them protected.
+    list.pop();
+    for c in &mut list[..2] {
+        c.executable = format!("{} (deleted)", c.executable.display()).into();
+    }
+    assert_eq!(choose(&list, &policy).unwrap().identity.pid, 40);
+    assert!(choose(&list[..3], &policy).is_none());
     policy.rules.clear();
     policy.protected.clear();
     assert_eq!(choose(&list, &policy).unwrap().identity.pid, 10);

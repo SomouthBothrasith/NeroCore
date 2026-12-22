@@ -1,7 +1,10 @@
 //! Decides and acts. See the parent module.
 use super::Plan;
 use crate::history::timestamp;
-use nerocore_engine::{pressure::Level, rules::Policy};
+use nerocore_engine::{
+    pressure::Level,
+    rules::{Policy, installed_path},
+};
 use nerocore_ipc::{Event, Outcome, Record};
 use nerocore_platform::control::{GuardCandidate, GuardMemory, GuardSystem};
 use std::{
@@ -65,6 +68,7 @@ fn allowed<'a>(
     let by_pid: HashMap<u32, &GuardCandidate> =
         candidates.iter().map(|c| (c.identity.pid, c)).collect();
     let tracked = |exe: &Path| {
+        let exe = installed_path(exe);
         policy
             .rules
             .iter()

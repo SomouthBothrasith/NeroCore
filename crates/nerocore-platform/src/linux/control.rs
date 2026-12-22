@@ -3,7 +3,7 @@
 use super::process::{read_stat, stat};
 use nerocore_engine::{
     metrics::Metric,
-    rules::{Action, Policy, Rule},
+    rules::{Action, Policy, Rule, installed_path},
     snapshot::{ProcessIdentity, ProcessMetrics, Protection},
 };
 use rustix::process::{self, Pid, PidfdFlags, Signal};
@@ -129,6 +129,8 @@ fn protected_in(
     let Metric::Value(exe) = &row.executable else {
         return Protection::System;
     };
+    // A program that was upgraded while running keeps its protection.
+    let exe = installed_path(exe);
     let name = exe.file_name().and_then(|s| s.to_str()).unwrap_or("");
     if id.pid == std::process::id()
         || crate::monitor_executable(name)
@@ -1110,6 +1112,25 @@ time.sleep(120)
         }
         child.wait().unwrap();
         assert!(!guard.running(target.identity));
+    }
+
+    #[test]
+    fn session_programs_stay_protected_after_an_upgrade() {
+        let id = ProcessIdentity {
+            pid: 4_194_305,
+            start_ticks: 1,
+        };
+        let status = "State:\tS (sleeping)\nUid:\t7\t7\t7\t7\nCapEff:\t0000000000000000\n";
+        for (exe, expected) in [
+            ("/usr/bin/Xwayland", Protection::System),
+            ("/usr/bin/Xwayland (deleted)", Protection::System),
+            ("/usr/bin/nerocore-gui (deleted)", Protection::NeroCore),
+            ("/usr/bin/editor (deleted)", Protection::Unprotected),
+        ] {
+            let mut row = ProcessMetrics::new(id.pid);
+            row.executable = Metric::Value(exe.into());
+            assert_eq!(protected_in(id, &row, status, "7", true), expected, "{exe}");
+        }
     }
 
     #[test]
