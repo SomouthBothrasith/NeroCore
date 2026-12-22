@@ -81,7 +81,7 @@ fn scan(n: usize) -> ProcessList {
     }
 }
 
-fn harness() -> (App, SyncSender<Message>, Receiver<Job>) {
+pub fn harness() -> (App, SyncSender<Message>, Receiver<Job>) {
     let (jobs, job_rx) = sync_channel(16);
     let (tx, replies) = sync_channel(64);
     let app = App::new(
@@ -92,7 +92,7 @@ fn harness() -> (App, SyncSender<Message>, Receiver<Job>) {
     (app, tx, job_rx)
 }
 
-fn frame(
+pub fn frame(
     ctx: &egui::Context,
     app: &mut App,
     size: [f32; 2],
@@ -107,7 +107,7 @@ fn frame(
     ctx.run(input, |ctx| app.draw(ctx))
 }
 
-fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+pub fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
     egui::Event::Key {
         key,
         physical_key: None,
@@ -117,7 +117,7 @@ fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
     }
 }
 
-fn loaded(tx: &SyncSender<Message>, rows: usize) {
+pub fn loaded(tx: &SyncSender<Message>, rows: usize) {
     let mut history = HistoryPage {
         enabled: true,
         ..Default::default()
@@ -140,6 +140,9 @@ fn loaded(tx: &SyncSender<Message>, rows: usize) {
     tx.send(Message::Sample(Box::new(status(1, 5)))).unwrap();
     tx.send(Message::History(history)).unwrap();
     tx.send(Message::Scan(scan(rows))).unwrap();
+    let report = ram::tests::report(&ram::tests::figures());
+    tx.send(Message::Memory(Instant::now(), Some(Metric::Value(report))))
+        .unwrap();
 }
 
 #[test]
@@ -382,7 +385,13 @@ fn confirmed_actions_use_the_identity_shown_in_the_dialog() {
 }
 
 /// Click the control showing exactly `label` in the last frame.
-fn click(ctx: &egui::Context, app: &mut App, out: &egui::FullOutput, size: [f32; 2], label: &str) {
+pub fn click(
+    ctx: &egui::Context,
+    app: &mut App,
+    out: &egui::FullOutput,
+    size: [f32; 2],
+    label: &str,
+) {
     let at = out
         .shapes
         .iter()
@@ -481,7 +490,7 @@ fn settings_from_another_client_do_not_overwrite_edits() {
 }
 
 /// Every string egui painted in a frame, for asserting on what users see.
-fn painted(out: &egui::FullOutput) -> String {
+pub fn painted(out: &egui::FullOutput) -> String {
     let mut all = String::new();
     for s in &out.shapes {
         collect(&s.shape, &mut all);
@@ -975,7 +984,8 @@ fn dashboard_memory_stays_within_budget() {
 fn check_glyphs(ctx: &egui::Context, text: &str) {
     let font = egui::FontId::proportional(14.);
     ctx.fonts_mut(|fonts| {
-        for ch in text.chars().filter(|c| !c.is_control()) {
+        // egui draws "?" for missing glyphs and reports "?" itself as missing.
+        for ch in text.chars().filter(|c| !c.is_control() && *c != '?') {
             assert!(
                 fonts.has_glyph(&font, ch),
                 "missing glyph {ch:?} U+{:04X}",

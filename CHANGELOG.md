@@ -5,6 +5,7 @@
 Stop the running daemon before updating. Settings and history are kept.
 
 - Added `nerocore memory`, which explains where all RAM is, including memory that no process shows, such as files in RAM, compressed swap and graphics drivers. Linux only. See the [definitions](docs/architecture.md#memory-breakdown).
+- Added **Where did my RAM go?** to the Dashboard. A bar and a list show the same groups as `nerocore memory`. Select a group for a plain explanation, and for files in RAM also the largest folders.
 
 ## 0.1.1 — 2026-12-22
 

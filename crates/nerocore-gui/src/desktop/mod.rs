@@ -14,6 +14,7 @@ mod instance;
 mod instance;
 mod memory;
 mod processes;
+mod ram;
 mod seal;
 mod settings;
 mod tray;
@@ -21,6 +22,7 @@ use client::{Client, Job, Message};
 use eframe::egui::{self, Color32 as Color, RichText as Text, Ui, Vec2};
 use egui_phosphor::regular as icon;
 use nerocore_engine::{
+    breakdown::Kind,
     config::{Config, Theme},
     metrics::Metric,
     pressure::Level,
@@ -80,6 +82,9 @@ struct Palette {
     green: Color,
     yellow: Color,
     red: Color,
+    /// The groups of RAM in the order of [`Kind`]. Every pair stays apart for
+    /// people with red-green colour blindness, which a test checks.
+    ram: [Color; 8],
 }
 impl Palette {
     fn new(light: bool) -> Self {
@@ -107,6 +112,16 @@ impl Palette {
             ]
         }
         .map(rgb);
+        let ram = if light {
+            [
+                0x315dc4, 0x21763c, 0x58290a, 0xa09600, 0x4e186c, 0x913f82, 0xc9d1de, 0x7b8798,
+            ]
+        } else {
+            [
+                0x86a7ff, 0x89da9b, 0x9d5c36, 0xe7bf4a, 0x8754ab, 0xb76c84, 0x4a5160, 0x99a2b0,
+            ]
+        }
+        .map(rgb);
         Self {
             bg,
             side,
@@ -119,7 +134,11 @@ impl Palette {
             green,
             yellow,
             red,
+            ram,
         }
+    }
+    fn ram(self, kind: Kind) -> Color {
+        self.ram[kind as usize]
     }
     fn pressure(self, l: Level) -> Color {
         match l {
@@ -554,6 +573,7 @@ struct App {
     procs: processes::View,
     hist: history::View,
     prefs: settings::View,
+    ram: ram::View,
     release: memory::Release,
 }
 impl App {
@@ -588,6 +608,7 @@ impl App {
             procs: Default::default(),
             hist: history::View::new(),
             prefs: settings::View::new(),
+            ram: Default::default(),
             release: memory::Release::new(Instant::now()),
         }
     }
@@ -609,6 +630,10 @@ impl App {
                 true,
             );
         }
+    }
+    fn refresh(&mut self) {
+        self.ram.refresh();
+        self.act(Job::Refresh);
     }
     fn operate(&mut self, op: Operation) {
         self.act(Job::Action(op));
@@ -704,6 +729,7 @@ impl App {
                     self.scan = None;
                     self.budget = None;
                     self.decisions.clear();
+                    self.ram.restarted();
                 }
                 self.received = Instant::now();
                 self.offline.clear();
@@ -729,6 +755,7 @@ impl App {
                 self.generation += 1;
                 self.scan = Some(p);
             }
+            Message::Memory(at, answer) => self.ram.receive(at, answer),
             Message::Offline(s) => self.offline = s,
             Message::Budget(target, report) => {
                 if self.procs.selected == Some(target.identity)
@@ -845,7 +872,7 @@ impl App {
             }
         }
         if ctx.input_mut(|x| x.consume_key(egui::Modifiers::NONE, egui::Key::F5)) {
-            self.act(Job::Refresh);
+            self.refresh();
         }
         let online = self.online();
         CONNECTED_PID.store(
@@ -952,7 +979,7 @@ impl App {
                             .on_hover_text("Refresh   F5")
                             .clicked()
                         {
-                            self.act(Job::Refresh);
+                            self.refresh();
                         }
                         ui.colored_label(
                             p.dim,
