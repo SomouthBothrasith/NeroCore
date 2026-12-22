@@ -1,6 +1,7 @@
 use nerocore_engine::{
     apps::App,
     breakdown::{Kind, Report},
+    killers,
     metrics::{Metric, Unavailable},
 };
 use nerocore_ipc::{Event, GuardStatus, ProcessList, Status};
@@ -139,13 +140,10 @@ pub fn guard(g: &GuardStatus, out: &mut impl Write) -> io::Result<()> {
                 } => (target.pid, guard_step(kill, processes), outcome),
                 _ => return Ok(()),
             };
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
             write!(
                 out,
                 "  Last action  {}s ago · PID {pid} · {step} · {outcome:?}",
-                now.saturating_sub(r.unix_seconds)
+                seconds_since(r.unix_seconds)
             )?;
             if let (Some(before), Some(after)) = (r.before_bytes, r.available_bytes) {
                 write!(out, " · available {} to {}", mib(before), mib(after))?;
@@ -154,6 +152,36 @@ pub fn guard(g: &GuardStatus, out: &mut impl Write) -> io::Result<()> {
         }
         None => writeln!(out, "  Last action  none"),
     }
+}
+
+/// Other tools and the kernel, which can end programs without NeroCore. This
+/// is information, never a fault.
+pub fn killers(s: &Status, out: &mut impl Write) -> io::Result<()> {
+    let k = &s.killers;
+    let total = s
+        .latest
+        .map_or(Metric::default(), |m| m.data.oom_kills_total);
+    let kernel = killers::kernel_text(total, k.kernel_kills);
+    if k.tools == Metric::Missing(Unavailable::Unsupported) && kernel.is_none() {
+        return Ok(());
+    }
+    writeln!(out, "Other out-of-memory killers")?;
+    writeln!(out, "  {}", killers::tools_text(&k.tools))?;
+    match kernel {
+        Some(text) => writeln!(out, "  {text}")?,
+        None => writeln!(out, "  It is not known whether Linux ended any process.")?,
+    }
+    if let Some(at) = k.last_kernel_kill {
+        writeln!(out, "  Last seen  {}s ago", seconds_since(at))?;
+    }
+    Ok(())
+}
+
+fn seconds_since(unix_seconds: u64) -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        .saturating_sub(unix_seconds)
 }
 
 pub fn stale(s: &Status) -> bool {
@@ -467,8 +495,52 @@ pub fn pressure(s: &Status, as_json: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// What a history or audit record says, without its measurements.
+fn event_text(event: Event) -> String {
+    match event {
+        Event::Recovery {
+            target,
+            action,
+            outcome,
+        } => format!("PID {} · {action:?} · {outcome:?}", target.pid),
+        Event::BudgetWarning { target } => format!("Budget reached by PID {}", target.pid),
+        Event::Observation => "Observation".into(),
+        Event::Transition { from } => format!("Transition from {from:?}"),
+        Event::Growth {
+            identity,
+            score,
+            from_bytes,
+            to_bytes,
+            elapsed_ms,
+        } => format!(
+            "PID {} · growth score {score}/100 · {} to {} MiB over {:.1}s · leak unconfirmed",
+            identity.pid,
+            from_bytes >> 20,
+            to_bytes >> 20,
+            elapsed_ms as f64 / 1000.0
+        ),
+        Event::Guard {
+            target,
+            kill,
+            outcome,
+            processes,
+        } => format!(
+            "Freeze guard · PID {} · {} · {outcome:?}",
+            target.pid,
+            guard_step(kill, processes)
+        ),
+        Event::KernelKills { count } => format!(
+            "Linux ended {count} process{} because memory ran out, not NeroCore",
+            if count == 1 { "" } else { "es" }
+        ),
+        Event::WarningQueued => "Warning queued".into(),
+        Event::WarningDelivered => "Warning accepted by desktop service".into(),
+        Event::WarningFailed => "Warning delivery failed".into(),
+        Event::FollowUp => "Follow-up observation".into(),
+    }
+}
+
 pub fn history(page: nerocore_ipc::HistoryPage, as_json: bool) -> io::Result<()> {
-    use nerocore_ipc::Event;
     if as_json {
         return json(&page);
     }
@@ -491,43 +563,7 @@ pub fn history(page: nerocore_ipc::HistoryPage, as_json: bool) -> io::Result<()>
     }
     writeln!(out, "UNIX TIME    PRESSURE    EVENT / OBSERVED MEMORY")?;
     for r in page.events {
-        let description = match r.event {
-            Event::Recovery {
-                target,
-                action,
-                outcome,
-            } => format!("PID {} · {action:?} · {outcome:?}", target.pid),
-            Event::BudgetWarning { target } => format!("Budget reached by PID {}", target.pid),
-            Event::Observation => "Observation".into(),
-            Event::Transition { from } => format!("Transition from {from:?}"),
-            Event::Growth {
-                identity,
-                score,
-                from_bytes,
-                to_bytes,
-                elapsed_ms,
-            } => format!(
-                "PID {} · growth score {score}/100 · {} to {} MiB over {:.1}s · leak unconfirmed",
-                identity.pid,
-                from_bytes >> 20,
-                to_bytes >> 20,
-                elapsed_ms as f64 / 1000.0
-            ),
-            Event::Guard {
-                target,
-                kill,
-                outcome,
-                processes,
-            } => format!(
-                "Freeze guard · PID {} · {} · {outcome:?}",
-                target.pid,
-                guard_step(kill, processes)
-            ),
-            Event::WarningQueued => "Warning queued".into(),
-            Event::WarningDelivered => "Warning accepted by desktop service".into(),
-            Event::WarningFailed => "Warning delivery failed".into(),
-            Event::FollowUp => "Follow-up observation".into(),
-        };
+        let description = event_text(r.event);
         write!(out, "{}   {:?}   {description}", r.unix_seconds, r.level)?;
         if let Some(n) = r.available_bytes {
             if let Some(before) = r.before_bytes {
@@ -640,6 +676,76 @@ mod tests {
         let mut out = Vec::new();
         super::memory(&Report { memory, folders }, &mut out).unwrap();
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn other_killers_are_shown_with_reasons_for_gaps() {
+        use nerocore_engine::killers::Killer;
+        use nerocore_ipc::KillerStatus;
+        let shown = |total, killers| {
+            let data = nerocore_engine::snapshot::SystemMetrics {
+                oom_kills_total: total,
+                ..Default::default()
+            };
+            let status = Status {
+                pressure: None,
+                forecast: Default::default(),
+                contributors: vec![],
+                largest: vec![],
+                pid: 1,
+                sequence: 1,
+                uptime: Duration::ZERO,
+                latest: Some(nerocore_engine::metrics::Sample {
+                    collected_at: Duration::ZERO,
+                    data,
+                }),
+                sample_age: None,
+                collection_error: None,
+                config_fallback: false,
+                native_pressure_events: false,
+                process_count: 0,
+                process_age: None,
+                scan_error: None,
+                truncated: false,
+                interval_ms: 1,
+                scan_interval_ms: 1,
+                guard: Default::default(),
+                killers,
+            };
+            let mut out = Vec::new();
+            super::killers(&status, &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let text = shown(
+            Metric::Value(3),
+            KillerStatus {
+                tools: Metric::Value(vec![Killer::SystemdOomd]),
+                kernel_kills: Metric::Value(1),
+                last_kernel_kill: Some(seconds_since(0) - 60),
+            },
+        );
+        for want in [
+            "systemd-oomd is also running",
+            "ended 3 processes",
+            "1 of them",
+            "Last seen  6",
+        ] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+        let text = shown(Metric::default(), KillerStatus::default());
+        assert!(text.contains("not been looked for yet"), "{text}");
+        assert!(text.contains("not known whether Linux"), "{text}");
+        let unsupported = Metric::Missing(Unavailable::Unsupported);
+        let elsewhere = KillerStatus {
+            tools: Metric::Missing(Unavailable::Unsupported),
+            kernel_kills: unsupported,
+            last_kernel_kill: None,
+        };
+        assert_eq!(shown(unsupported, elsewhere), "");
+        assert_eq!(
+            event_text(Event::KernelKills { count: 2 }),
+            "Linux ended 2 processes because memory ran out, not NeroCore"
+        );
     }
 
     #[test]

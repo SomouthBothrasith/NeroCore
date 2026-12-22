@@ -5,6 +5,7 @@ use crate::{
 };
 use nerocore_engine::{
     config::Notifications,
+    killers::{KillCounter, kernel_notice},
     metrics::Metric,
     pressure::{Assessment, Level},
     snapshot::SystemSnapshot,
@@ -22,9 +23,19 @@ use std::{
 struct Notice {
     record: Record,
     batch: Option<Arc<Batch>>,
-    /// A freeze guard message. It is not a pressure warning.
-    guard: Option<String>,
+    /// A title and text of its own, from the freeze guard or about the kernel.
+    /// It is not a pressure warning.
+    message: Option<(&'static str, String)>,
+    /// Dropped with the notice, which tells the observer that it is done.
+    _ticket: Option<Arc<()>>,
 }
+
+/// Room for two waiting notices. At most one of them is about the kernel, so
+/// it cannot take the place of a pressure warning.
+const QUEUE: usize = 2;
+/// The shortest time between two records of kernel kills. A container that is
+/// killed again and again would otherwise push other events out of the history.
+const KERNEL_RECORDS: Duration = Duration::from_secs(60);
 
 /// Sends freeze guard messages through the desktop warning thread. The
 /// default sends nothing, as when notifications are off.
@@ -48,7 +59,8 @@ impl GuardNotices {
                     utilization_bps: None,
                 },
                 batch: None,
-                guard: Some(text),
+                message: Some(("NeroCore freeze guard", text)),
+                _ticket: None,
             });
         }
     }
@@ -58,12 +70,9 @@ impl GuardNotices {
 fn desktop(conn: &dbus::blocking::Connection, notice: &Notice) -> Result<(), dbus::Error> {
     use dbus::arg::PropMap;
     let level = notice.record.level;
-    let (title, mut message) = match notice.record.event {
-        _ if notice.guard.is_some() => (
-            "NeroCore freeze guard".to_string(),
-            notice.guard.clone().unwrap_or_default(),
-        ),
-        Event::BudgetWarning { target } => (
+    let (title, mut message) = match (&notice.message, notice.record.event) {
+        (Some((title, text)), _) => (title.to_string(), text.clone()),
+        (None, Event::BudgetWarning { target }) => (
             "Application memory budget reached".into(),
             format!("Review the group containing PID {}.", target.pid),
         ),
@@ -119,9 +128,9 @@ fn deliver(
     send: impl Fn(&Notice) -> bool,
 ) {
     while let Ok(n) = rx.recv() {
-        // Guard messages are already in the audit and never count as a
-        // delivered pressure warning.
-        if n.guard.is_some() {
+        // These are recorded elsewhere and never count as a delivered
+        // pressure warning.
+        if n.message.is_some() {
             send(&n);
             continue;
         }
@@ -182,7 +191,8 @@ impl BudgetWarnings {
                 .try_send(Notice {
                     record,
                     batch: None,
-                    guard: None,
+                    message: None,
+                    _ticket: None,
                 })
                 .is_err()
             {
@@ -205,6 +215,23 @@ pub struct Observer {
     last_level: Level,
     before: Option<u64>,
     follow_up: Option<Option<u64>>,
+    kernel: KernelKills,
+}
+
+/// What is known about the kernel's own kills, and what is still to be told.
+#[derive(Default)]
+struct KernelKills {
+    counter: KillCounter,
+    /// Kills since the daemon started, once the counter was read.
+    seen: Metric<u64>,
+    /// When the count last rose.
+    last: Option<u64>,
+    unrecorded: u64,
+    recorded: Option<Duration>,
+    unnoticed: u64,
+    noticed: Option<Duration>,
+    /// Held by a notice until it is delivered.
+    ticket: Arc<()>,
 }
 
 impl Observer {
@@ -225,9 +252,9 @@ impl Observer {
         Self::with_sender(cfg, log, |notice| {
             #[cfg(not(target_os = "linux"))]
             {
-                let body = match notice.record.event {
-                    _ if notice.guard.is_some() => notice.guard.clone().unwrap_or_default(),
-                    Event::BudgetWarning { target } => format!(
+                let body = match (&notice.message, notice.record.event) {
+                    (Some((_, text)), _) => text.clone(),
+                    (None, Event::BudgetWarning { target }) => format!(
                         "Memory budget reached for the group containing PID {}",
                         target.pid
                     ),
@@ -264,7 +291,7 @@ impl Observer {
         let delivered = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let tx = if cfg.enabled {
             let ack = delivered.clone();
-            let (tx, rx) = mpsc::sync_channel(1);
+            let (tx, rx) = mpsc::sync_channel(QUEUE);
             let sink = log.clone();
             // Never wait for a desktop service on the sampling or shutdown path.
             thread::Builder::new()
@@ -284,10 +311,93 @@ impl Observer {
             last_level: Level::Normal,
             before: None,
             follow_up: None,
+            kernel: KernelKills::default(),
         })
     }
 
     pub fn observe(
+        &mut self,
+        s: &SystemSnapshot,
+        a: &Assessment,
+        batch: impl FnOnce() -> Option<Arc<Batch>>,
+    ) {
+        self.observe_pressure(s, a, batch);
+        self.observe_kernel(s);
+    }
+
+    /// Kills by the kernel since the daemon started, and when the last one was
+    /// seen.
+    pub fn kernel_kills(&self) -> (Metric<u64>, Option<u64>) {
+        (self.kernel.seen, self.kernel.last)
+    }
+
+    fn record_kernel(&mut self, available_bytes: Option<u64>) {
+        self.log.record(Record {
+            unix_seconds: timestamp(),
+            event: Event::KernelKills {
+                count: std::mem::take(&mut self.kernel.unrecorded),
+            },
+            level: self.last_level,
+            before_bytes: None,
+            available_bytes,
+            utilization_bps: None,
+        });
+    }
+
+    fn observe_kernel(&mut self, s: &SystemSnapshot) {
+        let at = s.collected_at;
+        let total = s.data.oom_kills_total;
+        let available_bytes = match s.data.available_bytes {
+            Metric::Value(n) => Some(n),
+            _ => None,
+        };
+        let cooldown = self.cooldown;
+        let k = &mut self.kernel;
+        let new = k.counter.observe(total);
+        k.seen = match (k.seen, total) {
+            (Metric::Value(n), _) => Metric::Value(n.saturating_add(new)),
+            (_, total) => total.map(|_| 0),
+        };
+        let due = |last: Option<Duration>, wait| last.is_none_or(|t| at.saturating_sub(t) >= wait);
+        if new > 0 {
+            k.last = Some(timestamp());
+            k.unrecorded = k.unrecorded.saturating_add(new);
+            // Kills during the cooldown are recorded, but not announced later.
+            if self.tx.is_some() && due(k.noticed, cooldown) {
+                k.unnoticed = k.unnoticed.saturating_add(new);
+            }
+        }
+        if k.unrecorded > 0 && due(k.recorded, KERNEL_RECORDS) {
+            k.recorded = Some(at);
+            self.record_kernel(available_bytes);
+        }
+        let k = &mut self.kernel;
+        if k.unnoticed > 0
+            && Arc::strong_count(&k.ticket) == 1
+            && let Some(tx) = &self.tx
+        {
+            let notice = Notice {
+                record: Record {
+                    unix_seconds: timestamp(),
+                    event: Event::KernelKills { count: k.unnoticed },
+                    level: self.last_level,
+                    before_bytes: None,
+                    available_bytes,
+                    utilization_bps: None,
+                },
+                batch: None,
+                message: Some(kernel_notice(k.unnoticed)),
+                _ticket: Some(k.ticket.clone()),
+            };
+            // If other notices fill the queue, the next sample tries again.
+            if tx.try_send(notice).is_ok() {
+                k.unnoticed = 0;
+                k.noticed = Some(at);
+            }
+        }
+    }
+
+    fn observe_pressure(
         &mut self,
         s: &SystemSnapshot,
         a: &Assessment,
@@ -346,7 +456,8 @@ impl Observer {
             let notice = Notice {
                 record,
                 batch: batch(),
-                guard: None,
+                message: None,
+                _ticket: None,
             };
             let event = if tx.try_send(notice).is_ok() {
                 self.follow_up = Some(available_bytes);
@@ -355,6 +466,14 @@ impl Observer {
                 Event::WarningFailed
             };
             self.log.record(Record { event, ..record });
+        }
+    }
+}
+
+impl Drop for Observer {
+    fn drop(&mut self) {
+        if self.kernel.unrecorded > 0 {
+            self.record_kernel(None);
         }
     }
 }
@@ -415,7 +534,7 @@ mod tests {
     use crate::history::{self, HistoryView};
     use nerocore_engine::{
         config::{History, Pressure},
-        metrics::Sample,
+        metrics::{Sample, Unavailable},
         prediction::{Contributor, Predictor},
         pressure::Classifier,
         snapshot::{ProcessIdentity, SystemMetrics},
@@ -558,6 +677,173 @@ mod tests {
         }
     }
 
+    fn sample(seconds: u64, kills: Metric<u64>) -> SystemSnapshot {
+        Sample {
+            collected_at: Duration::from_secs(seconds),
+            data: SystemMetrics {
+                available_bytes: Metric::Value(900 << 20),
+                oom_kills_total: kills,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn assessment(level: Level) -> Assessment {
+        Assessment {
+            level,
+            confidence: nerocore_engine::pressure::Confidence::High,
+            changed: false,
+            reason: String::new(),
+            suggestion: String::new(),
+        }
+    }
+
+    fn kernel_counts(page: &nerocore_ipc::HistoryPage) -> Vec<u64> {
+        page.events
+            .iter()
+            .filter_map(|r| match r.event {
+                Event::KernelKills { count } => Some(count),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn kernel_kills_are_recorded_and_announced_within_limits() {
+        for enabled in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = paths(dir.path());
+            let view = HistoryView::default();
+            let (log, disk) = history::start(History::default(), &paths, view.clone()).unwrap();
+            let (sent, notices) = mpsc::channel();
+            let cfg = Notifications {
+                enabled,
+                cooldown_seconds: 120,
+            };
+            let mut observer = Observer::with_sender(cfg, log, move |n| {
+                sent.send((n.record.event, n.message.clone())).unwrap();
+                true
+            })
+            .unwrap();
+            let delivered = observer.delivered.clone();
+            assert_eq!(observer.kernel_kills(), (Metric::default(), None));
+            let mut feed = |t, kills| {
+                observer.observe(&sample(t, kills), &assessment(Level::Normal), || None);
+                // Let the worker finish, so the queue is never the limit here.
+                while Arc::strong_count(&observer.kernel.ticket) > 1 {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                observer.kernel_kills()
+            };
+            let v = Metric::Value;
+            // Kills from before the start are only the starting point.
+            assert_eq!(feed(0, v(5)), (v(0), None));
+            assert_eq!(feed(2, v(5)).0, v(0));
+            let (seen, last) = feed(4, v(6));
+            assert_eq!(seen, v(1));
+            assert!(last.is_some());
+            // Within a minute they are added up, and nothing is announced.
+            assert_eq!(feed(6, v(8)).0, v(3));
+            assert_eq!(feed(8, Metric::Missing(Unavailable::Io)).0, v(3));
+            assert_eq!(feed(30, v(9)).0, v(4));
+            assert_eq!(feed(64, v(9)).0, v(4));
+            // A lower total is a new starting point.
+            assert_eq!(feed(66, v(1)).0, v(4));
+            // The cooldown has passed.
+            assert_eq!(feed(124, v(3)).0, v(6));
+            // Not yet recorded when the daemon stops.
+            assert_eq!(feed(126, v(10)).0, v(13));
+            drop(observer);
+            disk.join().unwrap();
+
+            assert_eq!(kernel_counts(&view.get().unwrap()), [1, 3, 2, 7]);
+            let notices: Vec<_> = notices.iter().collect();
+            if enabled {
+                let events: Vec<_> = notices.iter().map(|n| n.0).collect();
+                assert_eq!(
+                    events,
+                    [
+                        Event::KernelKills { count: 1 },
+                        Event::KernelKills { count: 2 }
+                    ]
+                );
+                assert_eq!(notices[1].1, Some(kernel_notice(2)));
+            } else {
+                assert!(notices.is_empty());
+            }
+            // Recovery waits for a delivered pressure warning. This is none.
+            assert_eq!(delivered.load(std::sync::atomic::Ordering::Acquire), 0);
+            let page = view.get().unwrap();
+            assert!(!page.events.iter().any(|r| matches!(
+                r.event,
+                Event::WarningQueued
+                    | Event::WarningDelivered
+                    | Event::WarningFailed
+                    | Event::FollowUp
+            )));
+            // Both files have it: the history and the always-on audit.
+            for dir in [paths.history, paths.logs.join("audit")] {
+                let text: String = fs::read_dir(dir)
+                    .unwrap()
+                    .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+                    .collect();
+                assert_eq!(text.matches("KernelKills").count(), 4);
+            }
+        }
+    }
+
+    #[test]
+    fn a_kernel_notice_cannot_displace_a_pressure_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let view = HistoryView::default();
+        let (log, disk) =
+            history::start(History::default(), &paths(dir.path()), view.clone()).unwrap();
+        let (started, entered) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let mut observer = Observer::with_sender(Notifications::default(), log, move |n| {
+            started.send(n.message.is_some()).unwrap();
+            gate.recv_timeout(Duration::from_secs(5)).is_ok()
+        })
+        .unwrap();
+        // The first warning hangs in the notification service.
+        observer.observe(
+            &sample(0, Metric::Value(0)),
+            &assessment(Level::High),
+            || None,
+        );
+        let wait = || entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!wait());
+        // Kernel kills keep coming, long after every cooldown.
+        for t in 1..=100 {
+            let s = sample(t * 1000, Metric::Value(t));
+            observer.observe(&s, &assessment(Level::Normal), || None);
+        }
+        observer.observe(
+            &sample(200_000, Metric::Value(100)),
+            &assessment(Level::High),
+            || None,
+        );
+        for _ in 0..4 {
+            release.send(()).unwrap();
+        }
+        assert!(wait(), "one kernel notice");
+        assert!(!wait(), "then the second pressure warning");
+        // The kills that did not fit are announced together afterwards.
+        while Arc::strong_count(&observer.kernel.ticket) > 1 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        observer.observe(
+            &sample(200_002, Metric::Value(100)),
+            &assessment(Level::Normal),
+            || None,
+        );
+        assert!(wait());
+        drop(observer);
+        disk.join().unwrap();
+        let events = view.get().unwrap().events;
+        assert!(!events.iter().any(|r| r.event == Event::WarningFailed));
+    }
+
     #[test]
     fn blocked_delivery_and_failed_storage_cannot_block_sampling() {
         let dir = tempfile::tempdir().unwrap();
@@ -649,7 +935,8 @@ mod desktop_tests {
                         utilization_bps: None,
                     },
                     batch: None,
-                    guard: None,
+                    message: None,
+                    _ticket: None,
                 },
             )
             .unwrap();

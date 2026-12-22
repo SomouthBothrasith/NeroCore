@@ -47,6 +47,7 @@ pub fn status(pid: u32, sequence: u64) -> Status {
         interval_ms: 2000,
         scan_interval_ms: 15000,
         guard: Default::default(),
+        killers: Default::default(),
     }
 }
 
@@ -636,6 +637,64 @@ fn freeze_guard_is_shown_and_turning_it_on_is_confirmed() {
     frame(&ctx, &mut app, [1280., 1000.], vec![]);
     let text = painted(&frame(&ctx, &mut app, [1280., 1000.], vec![]));
     assert!(text.contains("The freeze guard does not"), "{text}");
+}
+
+#[test]
+fn other_killers_and_kernel_kills_are_shown() {
+    use nerocore_engine::{killers::Killer, metrics::Unavailable};
+    let page = |page, killers: Option<nerocore_ipc::KillerStatus>| {
+        let (mut app, tx, _jobs) = harness();
+        let ctx = egui::Context::default();
+        style(&ctx);
+        if let Some(killers) = killers {
+            loaded(&tx, 5);
+            let mut live = status(1, 6);
+            live.latest.as_mut().unwrap().data.oom_kills_total = Metric::Value(4);
+            live.killers = killers;
+            tx.send(Message::Sample(Box::new(live))).unwrap();
+            let mut history = HistoryPage {
+                enabled: true,
+                ..Default::default()
+            };
+            history.events.push_back(Record {
+                unix_seconds: wall() - 130,
+                event: Event::KernelKills { count: 3 },
+                level: Level::Normal,
+                before_bytes: None,
+                available_bytes: Some(2 << 30),
+                utilization_bps: None,
+            });
+            tx.send(Message::History(history)).unwrap();
+        }
+        app.page = page;
+        frame(&ctx, &mut app, [1280., 4000.], vec![]);
+        painted(&frame(&ctx, &mut app, [1280., 4000.], vec![]))
+    };
+    let known = nerocore_ipc::KillerStatus {
+        tools: Metric::Value(vec![Killer::SystemdOomd, Killer::Nohang]),
+        kernel_kills: Metric::Value(3),
+        last_kernel_kill: Some(wall() - 130),
+    };
+    let text = page(2, Some(known.clone()));
+    for want in [
+        "Other out-of-memory killers",
+        "systemd-oomd and nohang are also running",
+        "3 of them while NeroCore was running",
+        "Last seen: 2m ago",
+    ] {
+        assert!(text.contains(want), "missing {want:?} in:\n{text}");
+    }
+    let text = page(3, Some(known));
+    for want in ["Processes ended by Linux", "3 processes", "2m ago"] {
+        assert!(text.contains(want), "missing {want:?} in:\n{text}");
+    }
+    assert!(page(2, None).contains("Unknown while the daemon is offline"));
+    let elsewhere = nerocore_ipc::KillerStatus {
+        tools: Metric::Missing(Unavailable::Unsupported),
+        kernel_kills: Metric::Missing(Unavailable::Unsupported),
+        last_kernel_kill: None,
+    };
+    assert!(!page(2, Some(elsewhere)).contains("Other out-of-memory killers"));
 }
 
 #[test]

@@ -72,6 +72,11 @@ impl Processes {
             ..Default::default()
         }
     }
+
+    /// The tools that NeroCore looks for exist only on Linux.
+    pub fn killers(&mut self) -> Metric<Vec<nerocore_engine::killers::Killer>> {
+        Metric::Missing(Unavailable::Unsupported)
+    }
 }
 impl ProcessScanner for Processes {
     fn scan_processes(

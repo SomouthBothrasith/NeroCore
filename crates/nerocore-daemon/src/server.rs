@@ -2,7 +2,8 @@ use crate::monitor::Shared;
 use nerocore_engine::{config::Monitor, metrics::Metric};
 use nerocore_ipc::local::Stream;
 use nerocore_ipc::{
-    ProcessList, Request, Response, Status, local::Endpoint, read_request, send_response,
+    KillerStatus, ProcessList, Request, Response, Status, local::Endpoint, read_request,
+    send_response,
 };
 use nerocore_platform::native::now;
 use std::{
@@ -107,6 +108,11 @@ impl Service {
                 .lock()
                 .map_err(|_| io::Error::other("guard state unavailable"))?
                 .clone(),
+            killers: KillerStatus {
+                tools: batch.killers.clone(),
+                kernel_kills: state.kernel_kills.0,
+                last_kernel_kill: state.kernel_kills.1,
+            },
         })
     }
 

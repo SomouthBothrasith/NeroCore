@@ -85,6 +85,7 @@ fn kind(e: &Event) -> &'static str {
         Event::Observation => "observation",
         Event::Transition { .. } => "transition",
         Event::Growth { .. } => "growth",
+        Event::KernelKills { .. } => "kernel_kills",
         Event::WarningQueued => "warning_queued",
         Event::WarningDelivered => "warning_delivered",
         Event::WarningFailed => "warning_failed",
@@ -92,7 +93,7 @@ fn kind(e: &Event) -> &'static str {
     }
 }
 
-const HEADER: &str = "source,unix_seconds,event,level,pid,start_ticks,action,outcome,from_level,growth_score,from_bytes,to_bytes,elapsed_ms,before_bytes,available_bytes,utilization_percent";
+const HEADER: &str = "source,unix_seconds,event,level,pid,start_ticks,action,outcome,from_level,growth_score,from_bytes,to_bytes,elapsed_ms,before_bytes,available_bytes,utilization_percent,processes";
 
 /// Records hold no names, paths, arguments or free text. Redaction also
 /// removes process identities. Missing measurements are empty fields.
@@ -137,9 +138,14 @@ pub fn csv(records: &[(&str, &Record)], redact: bool) -> String {
             } => Some((score, from_bytes, to_bytes, elapsed_ms)),
             _ => None,
         };
+        let processes = match r.event {
+            Event::Guard { processes, .. } => Some(processes.into()),
+            Event::KernelKills { count } => Some(count),
+            _ => None,
+        };
         let _ = writeln!(
             out,
-            "{source},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{source},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             r.unix_seconds,
             kind(&r.event),
             format!("{:?}", r.level).to_lowercase(),
@@ -155,6 +161,7 @@ pub fn csv(records: &[(&str, &Record)], redact: bool) -> String {
             o(r.before_bytes.map(|n| n.to_string())),
             o(r.available_bytes.map(|n| n.to_string())),
             o(r.utilization_bps.map(|n| format!("{:.2}", n as f64 / 100.))),
+            o(processes.map(|n: u64| n.to_string())),
         );
     }
     out
@@ -406,6 +413,32 @@ impl App {
         automation::section(
             ui,
             p,
+            "Processes ended by Linux",
+            "Linux ends processes itself when memory runs out on the whole computer or in one app or container with a limit. NeroCore did not do this and does not know which processes they were.",
+            |ui| {
+                let kills = self.history.events.iter().rev();
+                let kills = kills.filter_map(|r| match r.event {
+                    Event::KernelKills { count } => Some((r, count)),
+                    _ => None,
+                });
+                let mut none = true;
+                for (r, count) in kills.take(30) {
+                    none = false;
+                    ui.label(format!(
+                        "{}  ·  {count} process{}  ·  available RAM {}",
+                        when(now, r.unix_seconds),
+                        if count == 1 { "" } else { "es" },
+                        size(r.available_bytes)
+                    ));
+                }
+                if none {
+                    ui.colored_label(p.dim, "None recorded.");
+                }
+            },
+        );
+        automation::section(
+            ui,
+            p,
             "Recovery actions and observed changes",
             "Observed change compares available memory before an action with the next fresh sample. Other activity also changes memory, so NeroCore does not claim it caused the difference.",
             |ui| {
@@ -587,19 +620,21 @@ mod tests {
                 elapsed_ms: 60000,
             },
         );
-        let records = [("audit", &action), ("event", &growth)];
+        let kernel = rec(9, Level::High, Event::KernelKills { count: 3 });
+        let records = [("audit", &action), ("event", &growth), ("event", &kernel)];
         let text = csv(&records, false);
         let lines: Vec<_> = text.lines().collect();
         assert_eq!(lines[0], HEADER);
         assert_eq!(
             lines[1],
-            "audit,7,recovery,critical,42,99,close,rechecked,,,,,,100,70,"
+            "audit,7,recovery,critical,42,99,close,rechecked,,,,,,100,70,,"
         );
         assert_eq!(
             lines[2],
-            "event,8,growth,high,42,99,,,,80,1,2,60000,,80,50.25"
+            "event,8,growth,high,42,99,,,,80,1,2,60000,,80,50.25,"
         );
-        assert!(lines.iter().all(|l| l.split(',').count() == 16));
+        assert!(lines.iter().all(|l| l.split(',').count() == 17));
+        assert_eq!(lines[3], "event,9,kernel_kills,high,,,,,,,,,,,90,50.25,3");
         let redacted = csv(&records, true);
         assert!(!redacted.contains("42") && !redacted.contains(",99,"));
         let v: serde_json::Value = serde_json::from_str(&json(&records, false)).unwrap();
@@ -607,6 +642,7 @@ mod tests {
         assert_eq!(first["event"]["Recovery"]["target"]["pid"], 42);
         assert!(first["utilization_percent"].is_null());
         assert_eq!(v["records"][1]["utilization_percent"], 50.25);
+        assert_eq!(v["records"][2]["event"]["KernelKills"]["count"], 3);
         let r: serde_json::Value = serde_json::from_str(&json(&records, true)).unwrap();
         assert!(r["records"][0]["event"]["Recovery"]["target"].is_null());
         assert!(r["records"][1]["event"]["Growth"]["identity"].is_null());

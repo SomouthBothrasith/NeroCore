@@ -114,6 +114,21 @@ pub struct Status {
     pub interval_ms: u64,
     pub scan_interval_ms: u64,
     pub guard: GuardStatus,
+    pub killers: KillerStatus,
+}
+
+/// What else ends programs when memory runs low. The kernel's total since the
+/// computer started is `oom_kills_total` in the latest sample.
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct KillerStatus {
+    /// Tools that ran as system services during the last process scan.
+    pub tools: Metric<Vec<nerocore_engine::killers::Killer>>,
+    /// Processes the kernel ended since the daemon started. Missing until the
+    /// counter was read.
+    pub kernel_kills: Metric<u64>,
+    /// When the daemon last saw that count rise.
+    pub last_kernel_kill: Option<u64>,
 }
 
 /// The freeze guard's settings in effect, whether it can act here and what it
@@ -298,6 +313,12 @@ pub enum Event {
         #[serde(default = "one")]
         processes: u32,
     },
+    /// The kernel's out-of-memory killer ended `count` processes. They can
+    /// have reached the limit of one cgroup while the computer had free memory.
+    /// Which processes is not known. Kills in quick succession share a record.
+    KernelKills {
+        count: u64,
+    },
     WarningQueued,
     WarningDelivered,
     WarningFailed,
@@ -351,6 +372,36 @@ mod tests {
         let mut data = Vec::new();
         send_response(&mut data, &Response::Stopping).unwrap();
         assert_eq!(read_response(&data[..]).unwrap(), Response::Stopping);
+    }
+
+    #[test]
+    fn records_of_earlier_versions_still_load() {
+        for (line, event) in [
+            (
+                r#"{"unix_seconds":5,"event":"WarningDelivered","level":"High","before_bytes":null,"available_bytes":9,"utilization_bps":7000}"#,
+                Event::WarningDelivered,
+            ),
+            // 0.1.0 had no process count.
+            (
+                r#"{"unix_seconds":5,"event":{"Guard":{"target":{"pid":4,"start_ticks":2},"kill":true,"outcome":"Succeeded"}},"level":"High","before_bytes":null,"available_bytes":9,"utilization_bps":null}"#,
+                Event::Guard {
+                    target: ProcessIdentity {
+                        pid: 4,
+                        start_ticks: 2,
+                    },
+                    kill: true,
+                    outcome: Outcome::Succeeded,
+                    processes: 1,
+                },
+            ),
+            (
+                r#"{"unix_seconds":5,"event":{"KernelKills":{"count":3}},"level":"High","before_bytes":null,"available_bytes":9,"utilization_bps":null}"#,
+                Event::KernelKills { count: 3 },
+            ),
+        ] {
+            let record: Record = serde_json::from_str(line).unwrap();
+            assert_eq!(record.event, event);
+        }
     }
 
     /// The largest rows and apps a scan can hold, with long program paths.

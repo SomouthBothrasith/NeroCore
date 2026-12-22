@@ -251,6 +251,7 @@ fn run(args: Args) -> io::Result<()> {
                             s.native_pressure_events, s.process_age, s.scan_error
                         )?;
                         output::guard(&s.guard, &mut out)?;
+                        output::killers(s, &mut out)?;
                     }
                     Err(e) => writeln!(
                         out,

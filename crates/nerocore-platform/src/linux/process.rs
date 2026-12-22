@@ -1,6 +1,7 @@
 use super::*;
 use crate::ProcessScanner;
 use nerocore_engine::{
+    killers::{Finder, Killer},
     metrics::Sample,
     snapshot::{ProcessIdentity, ProcessMetrics, ProcessSnapshot, Protection},
 };
@@ -14,6 +15,7 @@ pub struct Processes {
     next: CpuMap,
     private_offset: usize,
     units: apps::Units,
+    killers: Metric<Vec<Killer>>,
 }
 
 #[derive(Default)]
@@ -152,6 +154,11 @@ impl Processes {
         self.units.take()
     }
 
+    /// The other tools that end programs, as found by the last scan.
+    pub fn killers(&mut self) -> Metric<Vec<Killer>> {
+        std::mem::take(&mut self.killers)
+    }
+
     fn collect(
         &mut self,
         path: &Path,
@@ -200,13 +207,8 @@ impl Processes {
             data: row,
         })
     }
-}
 
-impl ProcessScanner for Processes {
-    fn scan_processes(
-        &mut self,
-        visit: &mut dyn FnMut(ProcessSnapshot),
-    ) -> Result<(), Unavailable> {
+    fn scan(&mut self, mut visit: impl FnMut(ProcessSnapshot)) -> Result<(), Unavailable> {
         self.next.clear();
         self.units.begin();
         let mut budget = PrivateBudget {
@@ -239,6 +241,22 @@ impl ProcessScanner for Processes {
         std::mem::swap(&mut self.previous, &mut self.next);
         self.next.clear();
         Ok(())
+    }
+}
+
+impl ProcessScanner for Processes {
+    fn scan_processes(
+        &mut self,
+        visit: &mut dyn FnMut(ProcessSnapshot),
+    ) -> Result<(), Unavailable> {
+        let mut finder = Finder::new(rustix::process::getuid().as_raw());
+        let result = self.scan(|row| {
+            let pid = row.data.pid;
+            finder.row(&row.data, || read(format!("/proc/{pid}/cgroup")).ok());
+            visit(row);
+        });
+        self.killers = finder.finish(result.err());
+        result
     }
 }
 
@@ -276,6 +294,26 @@ mod tests {
         assert_eq!(status(&path), (Metric::Value("0".into()), unsupported));
         fs::write(&path, "Name: example\n").unwrap();
         assert_eq!(status(&path).0, Metric::Missing(Unavailable::Unsupported));
+    }
+
+    #[test]
+    fn a_scan_also_looks_for_other_killers() {
+        let mut scanner = Processes::default();
+        assert_eq!(scanner.killers(), Metric::default());
+        let mut init = false;
+        scanner
+            .scan_processes(&mut |row| {
+                init |= row.data.pid == 1 && matches!(row.data.owner_id, Metric::Value(_));
+            })
+            .unwrap();
+        match scanner.killers() {
+            Metric::Value(_) => (),
+            // Nothing found, on a system that hides other users' processes.
+            hidden => {
+                assert!(!init);
+                assert_eq!(hidden, Metric::Missing(Unavailable::PermissionDenied));
+            }
+        }
     }
 
     #[test]

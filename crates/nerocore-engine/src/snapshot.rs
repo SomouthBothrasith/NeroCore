@@ -36,6 +36,10 @@ pub struct SystemMetrics {
     pub psi_some_us_total: Metric<u64>,
     pub psi_full_us_total: Metric<u64>,
     pub major_faults_total: Metric<u64>,
+    /// Processes the kernel's out-of-memory killer ended since the computer
+    /// started. Kills inside a memory-limited cgroup count too. Kills by other
+    /// programs, including NeroCore, do not.
+    pub oom_kills_total: Metric<u64>,
     /// Physical footprint of compressed memory.
     pub compressed_bytes: Metric<u64>,
     pub cpu_bps: Metric<u16>,

@@ -47,10 +47,10 @@ The daemon manages up to 13 threads on Linux and 12 elsewhere, including the mai
 | Thread | Work | Bound |
 | --- | --- | --- |
 | main | Samples system memory, classifies pressure, forecasts and publishes the snapshot | Never blocks on a lock. A busy reader causes one skipped publish. |
-| `process-scan` | Scans processes, measures apps, scores growth, sums budgets | One pending scan request. Up to 4096 rows and 512 apps per batch. |
+| `process-scan` | Scans processes, measures apps, looks for other out-of-memory killers, scores growth, sums budgets | One pending scan request. Up to 4096 rows and 512 apps per batch. |
 | `recovery` | Plans and authorizes recovery and dispatches approved actions | Woken immediately on a rise to Critical or Emergency, otherwise once a second. |
 | `freeze-guard` | Checks severe shortages independently on Linux | Off by default. When armed, a busy guard plan makes the sampler retry at the fastest interval (100 ms) without waiting for the lock. |
-| `desktop-warning` | Delivers desktop warnings | One queued and one in-flight warning. A two-second D-Bus timeout. |
+| `desktop-warning` | Delivers desktop warnings | Two queued notices and one in flight. At most one is about kernel kills, so it cannot take the place of a pressure warning. A two-second D-Bus timeout. |
 | `history` | Writes the history and audit journals | 64-record queue. Overflow is counted and dropped. |
 | `local-ipc` | Accepts client connections | Up to 6 concurrent client threads, including up to 4 subscriptions. |
 
@@ -152,4 +152,4 @@ The dashboard and the tray agent each hold a lock file and a private socket (`da
 | Runtime sockets and locks | `$XDG_RUNTIME_DIR/nerocore/` | Removed or replaced on restart. |
 | Exports | Chosen by the user | 0600, never overwrites an existing file. |
 
-Journals store numeric measurements, levels and process identities (PID plus creation time). They never store process names, paths, command lines or environment variables. Desktop warnings include up to three process names unless notifications are disabled. NeroCore sends no telemetry, opens no network connections and needs no network access.
+Journals store numeric measurements, levels, process identities (PID plus creation time) and the number of processes that the kernel ended. They never store process names, paths, command lines or environment variables. Desktop warnings include up to three process names unless notifications are disabled. NeroCore sends no telemetry, opens no network connections and needs no network access.

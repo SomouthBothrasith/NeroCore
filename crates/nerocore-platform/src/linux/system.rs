@@ -177,6 +177,7 @@ impl SystemSampler for System {
         m.swap_in_bytes_total = swap("pswpin");
         m.swap_out_bytes_total = swap("pswpout");
         m.major_faults_total = metric(vm.and_then(|s| field(s, "pgmajfault")));
+        m.oom_kills_total = metric(vm.and_then(|s| field(s, "oom_kill")));
         let pressure = contents(buf, Path::new("/proc/pressure/memory"));
         m.psi_some_us_total = psi(pressure, "some ");
         m.psi_full_us_total = psi(pressure, "full ");
@@ -231,5 +232,7 @@ mod tests {
         ] {
             assert_eq!(actual, metric(kib(&text, key)));
         }
+        let vm = read("/proc/vmstat").unwrap();
+        assert_eq!(m.oom_kills_total, metric(field(&vm, "oom_kill")));
     }
 }

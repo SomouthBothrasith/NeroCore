@@ -65,3 +65,29 @@ These rules always apply, whether or not the guard is on:
 - The global pause (`nerocore automation pause`) also stops the guard. `dry_run = true` records what it would do and ends nothing.
 - Its close threshold must be below the free memory left at Critical pressure, so the Critical warning comes first.
 - It cannot act without scopes. `nerocore doctor`, `nerocore guard show` and the dashboard explain why the guard is unavailable, for example when the desktop does not start applications in their own scopes, and `doctor` fails while an unavailable guard is on.
+
+## Other out-of-memory killers
+
+NeroCore is not the only program that can end an application when memory is low. `nerocore doctor`, its `--json` output (`daemon.killers`) and the dashboard (Automation, **Other out-of-memory killers**) show what else was found. This is information, not a fault, and `doctor` stays healthy. NeroCore never changes, stops or configures these tools. Linux only.
+
+| Killer | What it does | How NeroCore finds it |
+| --- | --- | --- |
+| Linux kernel | Ends a process when memory cannot be freed for the whole computer, or inside a control group that reached its limit | The `oom_kill` counter in `/proc/vmstat` |
+| systemd-oomd | Ends whole control groups, depending on its settings, when memory stalls or swap fills | A process named `systemd-oomd` |
+| earlyoom | Ends one process when free memory and swap fall below its limits | A process named `earlyoom` |
+| nohang | Like earlyoom, with more rules | A process named `nohang`, or a Python process in `nohang.service` or `nohang-desktop.service` |
+
+**They do not coordinate.** Each tool uses its own limits, so whichever reaches its limit first acts first, and two can act in the same shortage. If another tool frees memory before the freeze guard acts, the guard reads the higher value and does nothing. The guard can count memory freed by another tool as its own success. If you use one of these tools, you may not need the freeze guard.
+
+**Only system services count.** The process must belong to root, a system account (user ID 1 to 999) or a systemd dynamic account (61184 to 65519). A program with the same name that you or another user started without root is not shown, because the name alone proves nothing. That includes your own copy of earlyoom or nohang, although it can end your applications. nohang without systemd is found only if its process is named `nohang`. If `/proc` hides the processes of other users, NeroCore says that it cannot tell.
+
+**The kernel's counter.** It rises by one for each process that the kernel's out-of-memory killer selects.
+
+- It covers the whole computer, including containers and applications that reached a memory limit of their own while plenty of RAM was free. That includes a limit that you set with the `enforce` step. The counter does not say which limit was reached or which process ended, so NeroCore does not say either.
+- It also rises when someone asks the kernel for a kill with the SysRq key `f`.
+- It does not rise when a program ends another one. Kills by systemd-oomd, earlyoom, nohang and NeroCore's freeze guard and rules are normal signals, also through `cgroup.kill`.
+- It leaves out a process that was already exiting, and other processes that shared the memory of the one selected.
+
+The first reading after the daemon starts is only a starting point. When the counter rises, NeroCore records the number of processes in the history and the warning audit, without names. Kills within one minute share a record. If desktop notifications are on, it sends one, then none until `notifications.cooldown_seconds` has passed. This notification never counts as the pressure warning that recovery waits for. Kills are not added to the recovery audit (`nerocore audit`), which holds only what NeroCore did. Kills while the daemon was not running are part of the total in `doctor`, but have no record.
+
+To see which process the kernel ended, run `journalctl -k -g "Killed process"`. For systemd-oomd, run `journalctl -u systemd-oomd`. Both may need administrator rights.

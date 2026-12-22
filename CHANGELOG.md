@@ -6,6 +6,8 @@ Stop the running daemon before updating. Settings and history are kept.
 
 - Added `nerocore memory`, which explains where all RAM is, including memory that no process shows, such as files in RAM, compressed swap and graphics drivers. Linux only. See the [definitions](docs/architecture.md#memory-breakdown).
 - Added `nerocore apps`, which shows how much RAM each app uses with shared memory counted once, and its file cache, swap and number of processes. Programs that Linux does not measure as an app are shown as estimates. See [how apps are found](docs/architecture.md#memory-per-app).
+- `nerocore doctor` and the Automation page now show whether systemd-oomd, earlyoom or nohang also runs, and how many processes Linux itself ended because memory ran out. When Linux ends more, NeroCore records the number and sends a notification, at most one per warning cooldown. See [other out-of-memory killers](docs/recovery.md#other-out-of-memory-killers).
+- The CSV export has a new last column, `processes`.
 - `nerocore processes --json` and `nerocore top --json` now include each process's swap and app, and the list of apps.
 
 ## 0.1.1 — 2026-12-22

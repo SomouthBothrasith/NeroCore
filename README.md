@@ -88,7 +88,7 @@ To build the release archive, run `packaging/linux/build.sh`. It writes `dist/ne
 | `processes`, `top --limit 10` | Show the latest scan or rank by resident memory. CPU and RSS growth need two scans of the same identity. Growth scores flag candidates for investigation. |
 | `daemon start`, `daemon stop`, `daemon restart` | Manage the current user's daemon. |
 | `config show`, `config validate` | Print effective file settings or validate the local TOML file. |
-| `doctor` | Show paths, daemon connectivity, whether the daemon runs as a service, native event support and collection health. |
+| `doctor` | Show paths, daemon connectivity, whether the daemon runs as a service, native event support, collection health and other out-of-memory killers. |
 
 Use `--json` for structured output, including `nerocore --json processes`. Monitor writes one JSON object per line. Sizes are bytes, CPU values are basis points and missing measurements carry a reason. Exit codes are 0 for success, 1 for operational or validation failure, 2 for argument errors, 3 for unavailable or lost live connections and 4 for declined confirmation.
 
@@ -127,7 +127,7 @@ retention_days = 7
 max_storage_mb = 50
 ```
 
-The daemon writes local event batches under the per-user state directory. The optional history contains timestamps, pressure levels, memory measurements and, for growth events, process identifiers and scores. Disabling history stops collecting and serving that archive and leaves existing files in place. A separate capped warning audit remains under `logs/audit`. Use `nerocore --json doctor` for paths. See the [pressure algorithm](docs/pressure.md) for thresholds and limitations.
+The daemon writes local event batches under the per-user state directory. The optional history contains timestamps, pressure levels, memory measurements, the number of processes that Linux ended because of memory and, for growth events, process identifiers and scores. Disabling history stops collecting and serving that archive and leaves existing files in place. A separate capped warning audit remains under `logs/audit`. Use `nerocore --json doctor` for paths. See the [pressure algorithm](docs/pressure.md) for thresholds and limitations.
 
 ## Policies and recovery
 
