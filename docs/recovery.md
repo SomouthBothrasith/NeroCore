@@ -50,7 +50,7 @@ The guard runs in its own thread in the daemon. It checks memory every second, a
 4. Waits up to `term_wait_seconds`, checking every 100 ms. If memory recovers while the application closes, it stops waiting. If memory falls below the kill threshold, or the application is still running when the wait ends, it sends SIGKILL, to a whole scope through `cgroup.kill`. It then asks the kernel to free the killed processes' memory at once (`process_mrelease`, Linux 5.15 and later). A pause during the wait prevents the kill.
 5. Waits up to one second for the memory to return. It then writes the target, signals, outcome and available memory before and after to the recovery audit (`nerocore audit`), and sends a desktop notification if notifications are on.
 
-If memory is still low after that, the next step depends on whether the action helped. It helped if the application ended and available memory rose by at least 64 MiB, measured from just before the signal to the end of step 5.
+If memory is still low after that, the next step depends on whether the action helped. It helped if the application ended and usable memory rose by at least 64 MiB, measured from just before the signal to the end of step 5. Linux keeps recently freed memory on per-CPU lists for some seconds and does not count it as available. The guard includes these lists here, and before it ends anything else in the same shortage. They never delay its first action.
 
 - **It helped.** The guard stays ready. Its next check can end another application, after the same steps and checks.
 - **It did not help.** The guard ends nothing more until memory recovers. Memory held by temporary files in RAM (tmpfs) or shared memory is not freed by ending a process.

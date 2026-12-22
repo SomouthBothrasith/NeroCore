@@ -19,8 +19,8 @@ const POLL: Duration = Duration::from_millis(100);
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 /// The longest wait for the kernel to return an ended process's memory.
 const RELEASE_WAIT: Duration = Duration::from_secs(1);
-/// The least rise in available memory, from just before the signal to the
-/// last reading after the application ended, that counts as help. This is a
+/// The least rise in usable memory, from just before the signal to the last
+/// reading after the application ended, that counts as help. This is a
 /// net change: memory that other applications took meanwhile counts against
 /// it, so the guard stops rather than end more applications without a
 /// visible gain.
@@ -115,6 +115,10 @@ pub struct Engine<S> {
     actions: VecDeque<Duration>,
     /// Why the last action did not help. Hold back until memory recovers.
     halted: Option<&'static str>,
+    /// The guard already ended something in this shortage. Part of the memory
+    /// that returned may not be counted as available yet, so look for it
+    /// before ending anything else.
+    acted: bool,
     /// A dry run was recorded, or a reason for holding back was reported,
     /// for the current shortage.
     previewed: bool,
@@ -128,6 +132,7 @@ impl<S: GuardSystem> Engine<S> {
             list: Vec::with_capacity(256),
             actions: VecDeque::new(),
             halted: None,
+            acted: false,
             previewed: false,
             reported: false,
         }
@@ -137,6 +142,7 @@ impl<S: GuardSystem> Engine<S> {
     /// in RAM, and list candidates once so their storage already exists.
     /// Returns the bytes locked, or why nothing could be.
     pub fn prepare(&mut self) -> Result<u64, String> {
+        self.system.uncounted();
         let locked = self.system.lock();
         let _ = self.system.candidates(&mut self.list);
         self.list.clear();
@@ -205,8 +211,17 @@ impl<S: GuardSystem> Engine<S> {
         }
     }
 
+    /// The figures with free memory that is not counted as available yet.
+    fn usable(&mut self, m: GuardMemory) -> GuardMemory {
+        GuardMemory {
+            available: m.available.saturating_add(self.system.uncounted()),
+            ..m
+        }
+    }
+
     fn recovered(&mut self) {
         self.halted = None;
+        self.acted = false;
         self.previewed = false;
         self.reported = false;
     }
@@ -239,6 +254,9 @@ impl<S: GuardSystem> Engine<S> {
         }
         if let Some(reason) = self.halted {
             report.stopped = Some(reason.into());
+            return report;
+        }
+        if self.acted && !low(&self.usable(mem), term, g.swap_percent) {
             return report;
         }
         let now = self.system.now();
@@ -320,11 +338,13 @@ impl<S: GuardSystem> Engine<S> {
         let Ok(mem) = self.system.memory() else {
             return report;
         };
-        if !low(&mem, term, g.swap_percent) || !armed() {
+        let usable = self.usable(mem);
+        let deciding = if self.acted { usable } else { mem };
+        if !low(&deciding, term, g.swap_percent) || !armed() {
             return report;
         }
         let before = mem.available;
-        let mut killed = before < kill;
+        let mut killed = deciding.available < kill;
         self.actions.push_back(now);
         let mut processes = match self.send(&target, &mut unit, killed) {
             Ok(n) => n,
@@ -335,6 +355,7 @@ impl<S: GuardSystem> Engine<S> {
                 return report;
             }
         };
+        let repeated = std::mem::replace(&mut self.acted, true);
         report.records.push(record(
             killed,
             Outcome::Attempt,
@@ -349,6 +370,7 @@ impl<S: GuardSystem> Engine<S> {
                 Duration::from_secs(g.term_wait_seconds)
             };
         let mut latest = mem;
+        let mut settled = usable;
         let mut ended = false;
         loop {
             if !self.running(&target, &unit) {
@@ -358,18 +380,29 @@ impl<S: GuardSystem> Engine<S> {
             if let Ok(m) = self.system.memory() {
                 latest = m;
             }
+            // Judge a later action by the same figures that led to it.
+            let seen = if repeated && !killed {
+                self.usable(latest)
+            } else {
+                latest
+            };
             // Headroom returned while the application closes on its own.
-            if !killed && !low(&latest, term, g.swap_percent) {
+            if !killed && !low(&seen, term, g.swap_percent) {
                 break;
             }
             let now = self.system.now();
-            if !killed && (latest.available < kill || now >= deadline) {
+            if !killed && (seen.available < kill || now >= deadline) {
                 if !armed() {
                     break;
                 }
                 match self.send(&target, &mut unit, true) {
                     Ok(n) => processes = n,
                     Err(_) => {
+                        // It may already be exiting after the close request.
+                        let until = now + EXIT_WAIT;
+                        while self.running(&target, &unit) && self.system.now() < until {
+                            self.system.sleep(POLL);
+                        }
                         ended = !self.running(&target, &unit);
                         if !ended {
                             report.records.push(record(
@@ -404,7 +437,8 @@ impl<S: GuardSystem> Engine<S> {
             while self.system.now() < until {
                 if let Ok(m) = self.system.memory() {
                     latest = m;
-                    if !low(&latest, term, g.swap_percent) {
+                    settled = self.usable(m);
+                    if !low(&settled, term, g.swap_percent) {
                         break;
                     }
                 }
@@ -435,8 +469,8 @@ impl<S: GuardSystem> Engine<S> {
             before >> 20,
             latest.available >> 20
         );
-        if low(&latest, term, g.swap_percent) {
-            let helped = latest.available.saturating_sub(before) >= HELPED_BYTES;
+        if low(&latest, term, g.swap_percent) && (!ended || low(&settled, term, g.swap_percent)) {
+            let helped = settled.available.saturating_sub(usable.available) >= HELPED_BYTES;
             self.halted = match (ended, helped) {
                 (false, _) => Some(STILL_RUNNING),
                 (true, false) => Some(NO_GAIN),

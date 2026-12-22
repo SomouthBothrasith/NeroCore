@@ -54,6 +54,10 @@ pub trait GuardSystem: Send {
     fn now(&self) -> Duration;
     fn sleep(&mut self, duration: Duration);
     fn memory(&mut self) -> Result<GuardMemory, String>;
+    /// Free bytes that `memory` does not count as available yet. Linux keeps
+    /// recently freed pages on per-CPU lists for a while and takes them back
+    /// before it runs out. Zero if unknown.
+    fn uncounted(&mut self) -> u64;
     /// Replace `out` with the user's own unprivileged processes in desktop
     /// application scopes. NeroCore, session services and system processes
     /// are never listed.

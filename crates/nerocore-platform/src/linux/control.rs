@@ -222,6 +222,7 @@ pub struct Guard {
     /// Reused for every file read, so a memory check allocates nothing.
     buffer: String,
     status: String,
+    zones: String,
     /// Directory entries of `/proc`, read without allocating.
     entries: Vec<u8>,
     /// A path relative to `/proc`.
@@ -238,6 +239,7 @@ impl Default for Guard {
         Self {
             buffer: String::with_capacity(16 << 10),
             status: String::with_capacity(4 << 10),
+            zones: String::with_capacity(64 << 10),
             entries: Vec::with_capacity(32 << 10),
             path: String::with_capacity(64),
             scope_parent: scope_parent(),
@@ -283,6 +285,14 @@ impl Guard {
             self.mrelease = false;
         }
     }
+}
+
+/// Pages on the per-CPU free lists in `/proc/zoneinfo`.
+fn listed_pages(zoneinfo: &str) -> u64 {
+    zoneinfo
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("count:")?.trim().parse().ok())
+        .fold(0, u64::saturating_add)
 }
 
 /// Read `/proc/PID/FILE` into `buffer` without allocating.
@@ -349,6 +359,15 @@ impl GuardSystem for Guard {
             swap_total: k("SwapTotal:")?,
             swap_free: k("SwapFree:")?,
         })
+    }
+    fn uncounted(&mut self) -> u64 {
+        self.zones.clear();
+        let read =
+            fs::File::open("/proc/zoneinfo").and_then(|mut f| f.read_to_string(&mut self.zones));
+        match read {
+            Ok(_) => listed_pages(&self.zones).saturating_mul(rustix::param::page_size() as u64),
+            Err(_) => 0,
+        }
     }
     fn candidates(&mut self, out: &mut Vec<GuardCandidate>) -> Result<(), String> {
         use rustix::fs::{Mode, OFlags, RawDir};
@@ -456,6 +475,7 @@ impl GuardSystem for Guard {
         ranges.push((top - STACK_LOCK, STACK_LOCK));
         ranges.push(pages(self.buffer.as_ptr() as usize, self.buffer.capacity()));
         ranges.push(pages(self.status.as_ptr() as usize, self.status.capacity()));
+        ranges.push(pages(self.zones.as_ptr() as usize, self.zones.capacity()));
         ranges.push(pages(
             self.entries.as_ptr() as usize,
             self.entries.capacity(),
@@ -1024,9 +1044,11 @@ time.sleep(120)
     fn guard_checks_allocate_nothing_and_listing_is_bounded() {
         let mut guard = Guard::default();
         guard.memory().unwrap();
+        guard.uncounted();
         let before = heap::count();
         for _ in 0..1000 {
             guard.memory().unwrap();
+            guard.uncounted();
         }
         assert_eq!(heap::count() - before, 0, "memory checks allocate");
         let mut list = Vec::with_capacity(MAX_CANDIDATES);
@@ -1112,6 +1134,16 @@ time.sleep(120)
         }
         child.wait().unwrap();
         assert!(!guard.running(target.identity));
+    }
+
+    #[test]
+    fn per_cpu_free_lists_are_counted_once() {
+        let text = "Node 0, zone   Normal\n  pages free     155252\n        high     21764\n      nr_free_pages 155252\n  pagesets\n    cpu: 0\n              count:    1556\n              high:     1637\n              batch:    63\n              high_max: 35876\n  vm stats threshold: 64\n    cpu: 1\n              count:    1488\n              high:     1511\n";
+        assert_eq!(listed_pages(text), 1556 + 1488);
+        assert_eq!(listed_pages("  pagesets\n    cpu: 0\n   count: many\n"), 0);
+        let mut guard = Guard::default();
+        let total = guard.memory().unwrap().total;
+        assert!(guard.uncounted() < total);
     }
 
     #[test]

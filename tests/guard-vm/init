@@ -29,6 +29,17 @@ enabled=false
 [policy]
 protected=["/bin/pulse"]
 EOF
+if [ "$job" = chain ]; then
+    # A close threshold of 20% leaves room to see memory rise and still be low.
+    sed -i 's/^enabled=true$/enabled=true\nterm_percent=20\nkill_percent=10/' "$HOME/.config/nerocore/config.toml"
+    cat >>"$HOME/.config/nerocore/config.toml" <<EOF
+[pressure]
+elevated_percent=40
+high_percent=50
+critical_percent=60
+emergency_percent=70
+EOF
+fi
 chown -R 1000:1000 /home/test /run/user/1000
 echo "GUEST $mode $job swap=$swap swap_percent=${swap_percent:-10}"
 bench "$mode" "$job" || echo "BENCH FAILED"
