@@ -238,12 +238,13 @@ fn run(command: Command, json: bool) -> io::Result<()> {
             let direct_reason = (service == Some(false))
                 .then(nerocore_platform::daemon::direct_reason)
                 .flatten();
+            let copies = nerocore_platform::daemon::other_copies();
             if json {
                 output::json(&json!({
                     "healthy":healthy,"config":paths.config,"logs":paths.logs,"history":paths.history,
                     "socket":nerocore_ipc::local::path(dir),"config_error":settings.err().map(|e|e.to_string()),
                     "daemon":daemon.as_ref().ok(),"daemon_error":daemon.as_ref().err().map(|e|e.to_string()),
-                    "service":service,"direct_start_reason":direct_reason,
+                    "service":service,"direct_start_reason":direct_reason,"other_copies":copies,
                 }))?;
             } else {
                 let mut out = io::stdout();
@@ -253,6 +254,13 @@ fn run(command: Command, json: bool) -> io::Result<()> {
                     paths.config.display(),
                     nerocore_ipc::local::path(dir).display()
                 )?;
+                for copy in copies {
+                    writeln!(
+                        out,
+                        "Another copy of NeroCore is installed: {}. Remove one of them, because the wrong version can start.",
+                        copy.display()
+                    )?;
+                }
                 if let Err(e) = settings {
                     writeln!(out, "Invalid configuration: {e}")?;
                 }

@@ -34,7 +34,19 @@ Update Cargo.lock intentionally when dependencies change. Describe the test envi
    timeout 90 unshare --user --map-current-user --net target/release/examples/linux_package target/package-a/*.tar.gz
    ```
 
-4. Measure on a quiet host and record the hardware, OS and load. For write accounting, put `TMPDIR` on a disk-backed filesystem. The desktop checks use Cage and a private D-Bus session. Substitute an accessible render node for the GPU test.
+4. Make the packages from the tested archives, without compiling again. Both runs must give identical files. Then install, update, remove and lint them on every listed distribution. This needs network access for the package managers.
+
+   ```sh
+   for dir in target/package-a target/package-b; do
+     packaging/linux/build-container.sh "$dir" packaging/linux/build-packages.sh /out
+     sha256sum "$dir"/*.deb "$dir"/*.rpm
+   done
+   packaging/linux/test-packages.sh target/package-a
+   ```
+
+   [nfpm.yaml](packaging/linux/package/nfpm.yaml) lists the files and dependencies of both formats. A new library in [check-abi.sh](packaging/linux/check-abi.sh) must be added there too. The manual pages are written from the `--help` texts. [lintian-overrides](packaging/linux/package/lintian-overrides) and [rpmlintrc](packaging/linux/package/rpmlintrc) explain the accepted messages.
+
+5. Measure on a quiet host and record the hardware, OS and load. For write accounting, put `TMPDIR` on a disk-backed filesystem. The desktop checks use Cage and a private D-Bus session. Substitute an accessible render node for the GPU test.
 
    ```sh
    cargo build --release --locked -p nerocore-platform --example measure
@@ -46,4 +58,4 @@ Update Cargo.lock intentionally when dependencies change. Describe the test envi
    unshare --user --map-current-user --net target/release/examples/measure target/package-a/nerocore-*/bin tray
    ```
 
-5. Update [validation](docs/validation.md), the changelog and the [known limitations](docs/limitations.md). List only platforms you actually tested, with the evidence.
+6. Update [validation](docs/validation.md), the changelog and the [known limitations](docs/limitations.md). List only platforms you actually tested, with the evidence.
