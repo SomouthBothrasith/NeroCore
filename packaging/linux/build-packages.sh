@@ -44,7 +44,7 @@ if grep -n '@[A-Z]*@' nerocore.service org.nerocore.NeroCore.desktop; then
     exit 1
 fi
 
-"$here/man-pages.sh" bin man
+mv archive/share/man/man1 man
 # The name that Debian and Fedora expect.
 mv doc/CHANGELOG.md doc/changelog
 gzip -9n man/* doc/changelog doc/THIRD-PARTY-LICENSES.txt

@@ -1,0 +1,66 @@
+# Maintainer: NeroCore contributors <SomouthBothrasith@users.noreply.github.com>
+# Upstream keeps this file in packaging/aur. update.sh sets the version and checksums.
+
+pkgname=nerocore
+pkgver=0.9.0
+pkgrel=1
+pkgdesc='Memory pressure monitor with a desktop dashboard'
+arch=('x86_64')
+url='https://github.com/SomouthBothrasith/NeroCore'
+license=('MIT')
+# The programs link the first three. The dashboard opens the libraries on the
+# next two lines while it starts, so tools such as namcap do not see them.
+depends=('dbus' 'glibc' 'libgcc'
+         'libglvnd' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'libxkbcommon'
+         'libxkbcommon-x11' 'libxrender' 'wayland'
+         'hicolor-icon-theme')
+makedepends=('cargo')
+optdepends=('notification-daemon: show warnings, if your desktop has no notifications of its own')
+install=$pkgname.install
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
+
+prepare() {
+    cd "NeroCore-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target host-tuple
+}
+
+build() {
+    cd "NeroCore-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    # Otherwise Cargo removes what makepkg wants to put in the debug package.
+    export CARGO_PROFILE_RELEASE_DEBUG=2
+    cargo build --frozen --release --workspace
+    packaging/linux/man-pages.sh target/release target/man
+    packaging/linux/third-party-licenses.sh "$(rustc --print host-tuple)" >target/THIRD-PARTY-LICENSES.txt
+}
+
+check() {
+    cd "NeroCore-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    # These tests use made-up figures and temporary folders. They do not touch
+    # a NeroCore that is running, and use no memory on purpose.
+    cargo test --frozen --workspace --no-fail-fast
+}
+
+package() {
+    cd "NeroCore-$pkgver"
+    install -Dm755 -t "$pkgdir/usr/bin" target/release/nerocore{,-agent,-daemon,-gui}
+    install -Dm644 -t "$pkgdir/usr/share/man/man1" target/man/*.1
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE target/THIRD-PARTY-LICENSES.txt
+
+    local doc="$pkgdir/usr/share/doc/nerocore"
+    install -Dm644 -t "$doc" README.md CHANGELOG.md CONTRIBUTING.md LICENSE
+    cp -r --no-preserve=mode docs "$doc/docs"
+
+    cd packaging/linux
+    install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" org.nerocore.NeroCore.svg
+    install -Dm644 -t "$pkgdir/usr/share/applications" org.nerocore.NeroCore.desktop
+    install -Dm644 -t "$pkgdir/usr/lib/systemd/user" nerocore.service
+    sed -i -e 's|@BINDIR@|/usr/bin|g' -e 's|@ICON@|org.nerocore.NeroCore|g' \
+        "$pkgdir/usr/share/applications/org.nerocore.NeroCore.desktop" \
+        "$pkgdir/usr/lib/systemd/user/nerocore.service"
+}

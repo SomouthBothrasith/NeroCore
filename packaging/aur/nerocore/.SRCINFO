@@ -1,0 +1,27 @@
+pkgbase = nerocore
+	pkgdesc = Memory pressure monitor with a desktop dashboard
+	pkgver = 0.9.0
+	pkgrel = 1
+	url = https://github.com/SomouthBothrasith/NeroCore
+	install = nerocore.install
+	arch = x86_64
+	license = MIT
+	makedepends = cargo
+	depends = dbus
+	depends = glibc
+	depends = libgcc
+	depends = libglvnd
+	depends = libx11
+	depends = libxcb
+	depends = libxcursor
+	depends = libxi
+	depends = libxkbcommon
+	depends = libxkbcommon-x11
+	depends = libxrender
+	depends = wayland
+	depends = hicolor-icon-theme
+	optdepends = notification-daemon: show warnings, if your desktop has no notifications of its own
+	source = nerocore-0.9.0.tar.gz::https://github.com/SomouthBothrasith/NeroCore/archive/refs/tags/v0.9.0.tar.gz
+	sha256sums = 0000000000000000000000000000000000000000000000000000000000000000
+
+pkgname = nerocore

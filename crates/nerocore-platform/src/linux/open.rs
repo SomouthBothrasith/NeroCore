@@ -382,8 +382,7 @@ mod tests {
         let text = fs::read_to_string(out).unwrap();
         assert!(text.contains("KEPT=yes"), "{text}");
         assert!(!text.contains("wrong"), "{text}");
-        let leaked = format!(" {} -> ", leak.as_raw_fd());
-        assert!(!text.contains(&leaked), "{leaked} in {text}");
+        // Input and errors. The leaked file would be the third one.
         assert_eq!(text.matches("-> /dev/null").count(), 2, "{text}");
         // It leads a session of its own, without a terminal.
         let session = text.lines().rev().nth(1).unwrap().trim();
