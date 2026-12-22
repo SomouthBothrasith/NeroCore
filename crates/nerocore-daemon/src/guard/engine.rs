@@ -19,8 +19,17 @@ const POLL: Duration = Duration::from_millis(100);
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 /// The longest wait for the kernel to return an ended process's memory.
 const RELEASE_WAIT: Duration = Duration::from_secs(1);
+/// The least rise in available memory, from just before the signal to the
+/// last reading after the application ended, that counts as help. This is a
+/// net change: memory that other applications took meanwhile counts against
+/// it, so the guard stops rather than end more applications without a
+/// visible gain.
+const HELPED_BYTES: u64 = 64 << 20;
 
-pub const HALTED: &str = "The last application the freeze guard ended did not free enough memory. It will not end another until available memory recovers. Memory may be held by temporary files in RAM (tmpfs) or shared memory.";
+/// Why the guard halts when the application ended but memory did not rise enough.
+pub const NO_GAIN: &str = "Available memory did not rise enough after the freeze guard ended an application. The guard will not end another until available memory recovers. Memory may be held by temporary files in RAM (tmpfs) or shared memory, or other applications may be using it up.";
+/// Why the guard halts when the application did not end.
+pub const STILL_RUNNING: &str = "The application the freeze guard tried to end is still running. The guard will not end another until available memory recovers.";
 
 /// What one evaluation did, for the audit, status and the desktop.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -104,8 +113,8 @@ pub struct Engine<S> {
     list: Vec<GuardCandidate>,
     /// Times of recent actions, for the allowance.
     actions: VecDeque<Duration>,
-    /// An action did not restore headroom. Hold back until memory recovers.
-    halted: bool,
+    /// Why the last action did not help. Hold back until memory recovers.
+    halted: Option<&'static str>,
     /// A dry run was recorded, or a reason for holding back was reported,
     /// for the current shortage.
     previewed: bool,
@@ -118,7 +127,7 @@ impl<S: GuardSystem> Engine<S> {
             system,
             list: Vec::with_capacity(256),
             actions: VecDeque::new(),
-            halted: false,
+            halted: None,
             previewed: false,
             reported: false,
         }
@@ -197,7 +206,7 @@ impl<S: GuardSystem> Engine<S> {
     }
 
     fn recovered(&mut self) {
-        self.halted = false;
+        self.halted = None;
         self.previewed = false;
         self.reported = false;
     }
@@ -228,8 +237,8 @@ impl<S: GuardSystem> Engine<S> {
             self.recovered();
             return report;
         }
-        if self.halted {
-            report.stopped = Some(HALTED.into());
+        if let Some(reason) = self.halted {
+            report.stopped = Some(reason.into());
             return report;
         }
         let now = self.system.now();
@@ -427,9 +436,23 @@ impl<S: GuardSystem> Engine<S> {
             latest.available >> 20
         );
         if low(&latest, term, g.swap_percent) {
-            self.halted = true;
-            report.stopped = Some(HALTED.into());
-            notice = format!("{notice} {HALTED}");
+            let helped = latest.available.saturating_sub(before) >= HELPED_BYTES;
+            self.halted = match (ended, helped) {
+                (false, _) => Some(STILL_RUNNING),
+                (true, false) => Some(NO_GAIN),
+                (true, true) => None,
+            };
+            report.stopped = self.halted.map(Into::into);
+            // After a helpful action the next evaluation may act again. If the
+            // allowance is used up, that evaluation reports the limit.
+            notice.push(' ');
+            notice.push_str(match self.halted {
+                Some(reason) => reason,
+                None if self.actions.len() < g.max_actions => {
+                    "Memory is still low, so the guard may end another application."
+                }
+                None => "Memory is still low.",
+            });
         }
         report.notice = Some(notice);
         report

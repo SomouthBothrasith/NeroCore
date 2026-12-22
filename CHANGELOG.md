@@ -4,6 +4,7 @@
 
 - Fixed protection being lost when a protected program is upgraded while it runs. The freeze guard could end it, and rule-based recovery could act on its children despite `track_children`. Budgets now count such a program too.
 - Fixed a long memory shortage filling the recovery audit with a repeated decision every second, which pushed out records of real actions.
+- Fixed the freeze guard giving up after an action that helped but left memory low. It can now end another application, within its action limit. It still stops until memory recovers if the application did not end or available memory rose by less than 64 MiB, and the notification says which.
 - Fixed the experimental macOS daemon failing requests that had not fully arrived when it accepted the connection.
 
 ## 0.1.0 — 2026-12-21
