@@ -75,7 +75,7 @@ Sizes are whole numbers with `M` or `G`. The units are binary, so 1G is 1024M. T
 | Setting | Effect |
 | --- | --- |
 | `--limit` (`memory.max`) | The job cannot use more. When Linux cannot free enough of the job's memory, it ends a process in the job. |
-| `--soft` (`memory.high`) | Above it, Linux takes back file cache and slows the job down. The default is 90% of the limit. A job that needs more memory than this for good can become so slow that it seems to hang. Use the same value as `--limit` to turn the slowdown off. |
+| `--soft` (`memory.high`) | Off by default. Above it, Linux takes back file cache and then makes the job wait. A job that needs this memory can become so slow that it seems to hang: in one test, the last 7 MiB below a 64 MiB limit took 18 seconds instead of half a second. Use it only for jobs whose memory is mostly file cache. |
 | Swap (`memory.swap.max`) | Always 0. Otherwise the job could go on filling swap after it reached its limit. |
 
 File cache and files that the job writes to a tmpfs such as `/tmp` count towards the limit. Several jobs, or a job and your other applications, can still use up the RAM together. `nerocore run` warns when the limit is above the RAM that is available at the start.

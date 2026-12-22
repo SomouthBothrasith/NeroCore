@@ -46,14 +46,16 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// Without a soft limit, it is 90% of the hard limit in whole MiB.
+    /// Without a soft limit, nothing slows the job down before the hard limit.
+    /// A job cannot swap, so Linux could only make it wait above a soft limit,
+    /// and one that needs the memory would seem to hang instead of ending.
     pub fn new(hard: u64, soft: Option<u64>) -> Result<Self, String> {
         for (name, bytes) in [("limit", Some(hard)), ("soft limit", soft)] {
             if bytes.is_some_and(|b| b < MIN) {
                 return Err(format!("the {name} must be at least {}", size_text(MIN)));
             }
         }
-        let soft = soft.unwrap_or(hard / 10 * 9 / MIB * MIB);
+        let soft = soft.unwrap_or(hard);
         if soft > hard {
             return Err("the soft limit must not be above the limit".into());
         }
@@ -204,8 +206,8 @@ mod tests {
     #[test]
     fn limits_have_a_floor_and_a_default_soft_limit() {
         let limits = Limits::new(8 << 30, None).unwrap();
-        assert_eq!((limits.hard, limits.soft), (8 << 30, 7372 * MIB));
-        assert_eq!(Limits::new(MIN, None).unwrap().soft, 57 * MIB);
+        assert_eq!((limits.hard, limits.soft), (8 << 30, 8 << 30));
+        assert_eq!(Limits::new(8 << 30, Some(7 << 30)).unwrap().soft, 7 << 30);
         assert!(Limits::new(i64::MAX as u64, None).is_ok());
         // Equal limits turn the slowdown off.
         assert_eq!(Limits::new(MIN, Some(MIN)).unwrap().soft, MIN);

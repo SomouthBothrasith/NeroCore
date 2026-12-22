@@ -97,10 +97,10 @@ Use `--json` for structured output, including `nerocore --json processes`. Monit
 
 ```sh
 nerocore run --limit 8G -- make -j12
-nerocore run --limit 4G --soft 3G --name rust -- cargo build --release
+nerocore run --limit 4G --name rust -- cargo build --release
 ```
 
-The job cannot use more than the limit, so it cannot fill the RAM alone. 1G is 1024M. Above the soft limit, 90% by default, Linux slows the job down. If it still reaches the limit, Linux ends a process in it and systemd stops the rest, and unsaved work in the job is lost. The job cannot use swap. If the limit cannot be set, the command does not run. The daemon is not needed.
+The job cannot use more than the limit, so it cannot fill the RAM alone. 1G is 1024M. If it reaches the limit, Linux ends a process in it and systemd stops the rest, and unsaved work in the job is lost. The job cannot use swap. If the limit cannot be set, the command does not run. The daemon is not needed.
 
 The exit code is that of the command, or 128 plus the signal that ended it. 125 means that NeroCore failed, 126 that the command cannot be run and 127 that it was not found. See [the details](docs/recovery.md#run-a-command-with-a-memory-limit).
 

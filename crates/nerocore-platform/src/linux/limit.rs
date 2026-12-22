@@ -564,7 +564,7 @@ mod tests {
     const G: u64 = 1 << 30;
 
     fn limits() -> Limits {
-        Limits::new(8 * G, None).unwrap()
+        Limits::new(8 * G, Some(7372 << 20)).unwrap()
     }
 
     #[test]

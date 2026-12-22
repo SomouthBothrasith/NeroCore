@@ -12,7 +12,7 @@ pub struct Run {
     /// The most memory the job may use, such as 8G or 512M. 1G is 1024M. At least 64M.
     #[arg(long, value_name = "SIZE", value_parser = parse_size)]
     limit: u64,
-    /// Slow the job down above this size. The default is 90% of the limit.
+    /// Slow the job down above this size. By default, nothing slows it down.
     #[arg(long, value_name = "SIZE", value_parser = parse_size)]
     soft: Option<u64>,
     /// Add a name to the job's systemd scope, to find it more easily.
@@ -138,10 +138,14 @@ fn started_text(e: &nerocore_platform::linux::limit::Effective, unit: &str) -> S
             size_text(bytes)
         )
     });
+    let slower = if e.limits.soft < e.limits.hard {
+        format!(", slower above {}", size_text(e.limits.soft))
+    } else {
+        String::new()
+    };
     format!(
-        "limit {}, slower above {}, {swap} ({unit}){outer}",
-        size_text(e.limits.hard),
-        size_text(e.limits.soft)
+        "limit {}{slower}, {swap} ({unit}){outer}",
+        size_text(e.limits.hard)
     )
 }
 
@@ -171,9 +175,15 @@ mod tests {
             };
             started_text(&e, "x.scope")
         };
+        assert_eq!(text(Some(0), None), "limit 8 GiB, no swap (x.scope)");
+        let e = Effective {
+            limits: Limits::new(8 << 30, Some(7 << 30)).unwrap(),
+            swap: Some(0),
+            outer: None,
+        };
         assert_eq!(
-            text(Some(0), None),
-            "limit 8 GiB, slower above 7372 MiB, no swap (x.scope)"
+            started_text(&e, "x.scope"),
+            "limit 8 GiB, slower above 7 GiB, no swap (x.scope)"
         );
         assert!(text(None, None).contains("swap is not limited"));
         assert!(text(Some(1 << 30), None).contains("up to 1 GiB of swap"));
