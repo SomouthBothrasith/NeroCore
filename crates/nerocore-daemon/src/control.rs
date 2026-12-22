@@ -829,6 +829,14 @@ mod tests {
         s.incident = Some(Duration::ZERO);
         s.warned_ms = 1;
     }
+    /// Wait for the clock to move. A sample taken in the same tick as an action
+    /// does not count as later, and Windows ticks last about 16 ms.
+    fn next_tick() {
+        let start = now();
+        while now() == start {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
     fn setup(change: &'static str) -> (tempfile::TempDir, Controller, Shared, Arc<AtomicUsize>) {
         let tmp = tempfile::tempdir().unwrap();
         let paths = Paths {
@@ -923,6 +931,7 @@ mod tests {
                     }
                 ) == (change == "timeout")
             );
+            next_tick();
             sample(&s, 4096);
             c.tick(&s).unwrap();
             assert!(c.pending.is_none());
@@ -1353,6 +1362,9 @@ mod tests {
             };
             // More seconds of shortage than the audit view has room for.
             for _ in 0..RECENT + 10 {
+                if c.pending.is_some() {
+                    next_tick();
+                }
                 sample(&shared, 10);
                 scanned(&shared);
                 c.tick(&shared).unwrap();
