@@ -272,8 +272,9 @@ impl<S: GuardSystem> Engine<S> {
         report.stopped = Some(reason);
     }
 
-    /// Check memory and act if it is nearly exhausted. `armed` is asked
-    /// again before every signal, so a pause takes effect mid-action.
+    /// Check memory and act if it is nearly exhausted. `armed` says whether
+    /// `plan` is still in effect. It is asked again before every signal, so a
+    /// pause and changed settings take effect mid-action.
     pub fn evaluate(&mut self, plan: &Plan, level: Level, armed: &dyn Fn() -> bool) -> Report {
         let mut report = Report::default();
         if !plan.armed() || !armed() {
@@ -410,6 +411,7 @@ impl<S: GuardSystem> Engine<S> {
         let mut latest = mem;
         let mut settled = usable;
         let mut ended = false;
+        let mut outdated = false;
         loop {
             if !self.running(&target, &unit) {
                 ended = true;
@@ -431,6 +433,7 @@ impl<S: GuardSystem> Engine<S> {
             let now = self.system.now();
             if !killed && (seen.available < kill || now >= deadline) {
                 if !armed() {
+                    outdated = true;
                     break;
                 }
                 match self.send(&target, &mut unit, true) {
@@ -510,6 +513,8 @@ impl<S: GuardSystem> Engine<S> {
         if low(&latest, term, g.swap_percent) && (!ended || low(&settled, term, g.swap_percent)) {
             let helped = settled.available.saturating_sub(usable.available) >= HELPED_BYTES;
             self.halted = match (ended, helped) {
+                // The next evaluation decides with the new settings.
+                _ if outdated => None,
                 (false, _) => Some(STILL_RUNNING),
                 (true, false) => Some(NO_GAIN),
                 (true, true) => None,
@@ -520,6 +525,7 @@ impl<S: GuardSystem> Engine<S> {
             notice.push(' ');
             notice.push_str(match self.halted {
                 Some(reason) => reason,
+                None if outdated => "The guard stopped there because its settings changed.",
                 None if self.actions.len() < g.max_actions => {
                     "Memory is still low, so the guard may end another application."
                 }
@@ -585,13 +591,6 @@ mod worker {
                 let mut engine = Engine::new(system);
                 let mut plan: Option<Plan> = None;
                 let mut prepared = false;
-                let armed = || {
-                    !shared.stop.load(Ordering::Acquire)
-                        && shared
-                            .guard_plan
-                            .lock()
-                            .is_ok_and(|p| p.as_ref().is_some_and(|p| p.armed()))
-                };
                 while !shared.stop.load(Ordering::Acquire) {
                     // Copy the settings only when they change, so a check
                     // while memory is plentiful allocates nothing.
@@ -618,6 +617,15 @@ mod worker {
                             .ok()
                             .and_then(|s| s.pressure.as_ref().map(|p| p.level))
                             .unwrap_or(Level::Emergency);
+                        // Not only a pause ends an action. A dry run or a new
+                        // protection must not wait for the next one either.
+                        let armed = || {
+                            !shared.stop.load(Ordering::Acquire)
+                                && shared
+                                    .guard_plan
+                                    .lock()
+                                    .is_ok_and(|p| p.as_ref() == Some(plan))
+                        };
                         let report = engine.evaluate(plan, level, &armed);
                         publish(&shared, &report);
                         if let Some(text) = report.notice {

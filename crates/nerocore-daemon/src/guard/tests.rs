@@ -79,6 +79,8 @@ struct World {
     unlisted: Vec<(String, u32)>,
     /// Processes that are not candidates, such as a service.
     others: HashMap<u32, GuardAncestor>,
+    /// Runs once, right after the first signal.
+    after_signal: Option<Box<dyn FnOnce() + Send>>,
     /// The final check of a scope fails, as if a process in it changed.
     scope_refused: bool,
 }
@@ -207,6 +209,9 @@ impl GuardSystem for Mock {
             return Err("final identity or eligibility check failed".into());
         }
         w.answer(target.identity.pid, kill);
+        if let Some(then) = w.after_signal.take() {
+            then();
+        }
         Ok(())
     }
     fn scope_members(&mut self, scope: &str) -> Result<Vec<u32>, String> {
@@ -1070,6 +1075,57 @@ fn a_refused_lock_is_reported_and_the_guard_still_acts() {
     shared.stop.store(true, Ordering::Release);
     worker.thread().unpark();
     worker.join().unwrap();
+}
+
+#[test]
+fn settings_that_change_during_the_wait_prevent_the_kill() {
+    let mut dry = plan();
+    dry.guard.dry_run = true;
+    let mut protected = plan();
+    protected.policy.protected = vec!["/usr/bin/big".into(), "/usr/bin/small".into()];
+    let mut off = plan();
+    off.guard.enabled = false;
+    for (name, next) in [("dry run", dry), ("protected", protected), ("off", off)] {
+        let shared = Shared::default();
+        // Between the thresholds, and the target ignores the request to close.
+        let mock = shortage(500 * MIB, Answer::Ignores, GIB);
+        *shared.guard_plan.lock().unwrap() = Some(plan());
+        let published = shared.guard_plan.clone();
+        mock.world().after_signal = Some(Box::new(move || {
+            *published.lock().unwrap() = Some(next);
+        }));
+        let worker = spawn_with(shared.clone(), GuardNotices::default(), mock.clone()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shared.guard_records.lock().unwrap().len() < 2 {
+            assert!(Instant::now() < deadline, "{name}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The next check uses the new settings.
+        worker.thread().unpark();
+        std::thread::sleep(Duration::from_millis(100));
+        let signals: Vec<(u32, bool)> = mock.world().signals.iter().map(|s| (s.1, s.2)).collect();
+        assert_eq!(signals, [(200, false)], "{name}");
+        shared.stop.store(true, Ordering::Release);
+        worker.thread().unpark();
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn changed_settings_do_not_hold_the_guard_back() {
+    let mock = shortage(500 * MIB, Answer::Ignores, 4 * GIB);
+    let mut engine = Engine::new(mock.clone());
+    let changed = std::cell::Cell::new(false);
+    let same = || mock.world().signals.is_empty() || changed.get();
+    let report = engine.evaluate(&plan(), Level::Emergency, &same);
+    assert_eq!(
+        outcomes(&report),
+        [(false, Outcome::Attempt), (false, Outcome::Rechecked)]
+    );
+    assert_eq!(report.stopped, None);
+    changed.set(true);
+    let report = engine.evaluate(&plan(), Level::Emergency, &same);
+    assert!(outcomes(&report).contains(&(true, Outcome::Succeeded)));
 }
 
 #[test]
