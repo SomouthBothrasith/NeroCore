@@ -605,7 +605,7 @@ impl App {
             dialog: None,
             decisions: Vec::new(),
             budget: None,
-            procs: Default::default(),
+            procs: processes::View::new(),
             hist: history::View::new(),
             prefs: settings::View::new(),
             ram: Default::default(),

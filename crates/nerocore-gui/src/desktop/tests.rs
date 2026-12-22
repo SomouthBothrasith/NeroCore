@@ -229,6 +229,8 @@ fn keyboard_navigation_switches_pages_and_moves_selection() {
         vec![key(egui::Key::Num2, egui::Modifiers::CTRL)],
     );
     assert_eq!(app.page, 1);
+    assert!(app.procs.group, "a new window shows whole apps");
+    app.procs.group = false;
     frame(
         &ctx,
         &mut app,

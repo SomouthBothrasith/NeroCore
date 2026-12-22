@@ -102,6 +102,14 @@ pub struct View {
 }
 
 impl View {
+    /// What a new window shows: whole apps, largest first.
+    pub fn new() -> Self {
+        Self {
+            group: true,
+            ..Default::default()
+        }
+    }
+
     /// Drop the sorted and grouped rows. The next frame rebuilds them.
     pub fn forget(&mut self) {
         self.lines = Vec::new();
