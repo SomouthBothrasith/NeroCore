@@ -15,11 +15,30 @@ native samplers → daemon scheduler → core analysis → snapshot → local IP
 | Crate | Responsibility |
 | --- | --- |
 | `nerocore-engine` | Platform-free metric types, configuration, pressure classification, forecasting, growth scoring, rules and the recovery planner. It contains no unsafe code and takes time and observations as inputs, so tests replay them. |
-| `nerocore-platform` | Native collectors, process identity, pressure events, capability checks, actions and per-user storage paths. Linux uses procfs, PSI, pidfds and cgroup v2. Windows and macOS adapters are experimental. |
+| `nerocore-platform` | Native collectors, process identity, pressure events, capability checks, actions, per-user storage paths and starting the daemon. Linux uses procfs, PSI, pidfds and cgroup v2. Windows and macOS adapters are experimental. |
 | `nerocore-daemon` | Scheduling, live state, warnings, history, authorization, recovery execution and the IPC server. |
 | `nerocore-ipc` | Versioned messages, bounded framing and the private local transport. |
 | `nerocore-cli` | Terminal and JSON views, diagnostics, confirmations and daemon lifecycle. |
 | `nerocore-gui` | The egui dashboard, the windowless `nerocore-agent` tray and hotkey executable, preferences and login integration. |
+
+## Starting the daemon
+
+The CLI, dashboard, tray and login entry share one function, [`daemon::start`](../crates/nerocore-platform/src/daemon.rs). It starts the systemd user service [`nerocore.service`](../packaging/linux/nerocore.service) when all of these are true, and the sibling `nerocore-daemon` binary otherwise:
+
+1. `HOME` is set, `XDG_RUNTIME_DIR` is `/run/user/UID` and the other XDG folders are at their defaults. This is checked before any `systemctl` call, so an isolated client or test never contacts the user's real service.
+2. The user manager answers, its folders are also at their defaults, and it has the same `HOME` and session bus.
+3. The unit is loaded and runs exactly one program, the daemon next to this client.
+
+Windows, macOS and development builds always start the binary directly.
+
+| | Service | Direct start |
+| --- | --- | --- |
+| Crash or kill | Restarted after 2 seconds, at most 5 starts in 2 minutes | Stays down |
+| Requested stop | The daemon exits with 0, so `Restart=on-failure` leaves it stopped | Stays stopped |
+| Control group | `app.slice/nerocore.service` | That of the program that started it |
+| Startup check in the CLI | The unit's main PID must answer | The child's PID must answer |
+
+A start by the user first clears the start limit, which is only meant for crashes. The unit is not enabled and has no `[Install]` section. **Launch at login** starts it through the login entry. The unit leaves the memory lock limit at the user manager's default, which the freeze guard needs. The guard acts only on `.scope` units, so it never targets the service.
 
 ## Daemon threads
 

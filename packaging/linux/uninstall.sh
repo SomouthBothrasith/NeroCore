@@ -49,6 +49,7 @@ while IFS= read -r f; do
     esac
 done <"$manifest"
 rm -f -- "$manifest"
+systemctl --user daemon-reload >/dev/null 2>&1 || true
 # Remove the package's own directories if they are now empty.
 find "$prefix/share/doc/nerocore" -depth -type d -empty -exec rmdir {} \; 2>/dev/null || true
 rmdir "$datadir" 2>/dev/null || true

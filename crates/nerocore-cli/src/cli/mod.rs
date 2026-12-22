@@ -177,11 +177,20 @@ fn run(args: Args) -> io::Result<()> {
                         && !output::stale(s)
                         && !(s.guard.enabled && s.guard.unavailable.is_some())
                 });
+            // Not part of the health check: a direct start is a normal setup.
+            let service = daemon
+                .as_ref()
+                .ok()
+                .and_then(|s| nerocore_platform::daemon::is_service(s.pid));
+            let direct_reason = (service == Some(false))
+                .then(nerocore_platform::daemon::direct_reason)
+                .flatten();
             if json {
                 output::json(&json!({
                     "healthy":healthy,"config":paths.config,"logs":paths.logs,"history":paths.history,
                     "socket":nerocore_ipc::local::path(dir),"config_error":settings.err().map(|e|e.to_string()),
                     "daemon":daemon.as_ref().ok(),"daemon_error":daemon.as_ref().err().map(|e|e.to_string()),
+                    "service":service,"direct_start_reason":direct_reason,
                 }))?;
             } else {
                 let mut out = io::stdout();
@@ -197,6 +206,9 @@ fn run(args: Args) -> io::Result<()> {
                 match &daemon {
                     Ok(s) => {
                         output::status(s, false)?;
+                        if let Some(line) = output::service(service, direct_reason.as_deref()) {
+                            writeln!(out, "{line}")?;
+                        }
                         writeln!(
                             out,
                             "Native pressure events  {} · Process scan  {:?} · Error  {:?}",

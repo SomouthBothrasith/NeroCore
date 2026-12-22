@@ -5,8 +5,8 @@ set -eu
 for option in ${SWAPS:-no yes}; do
     case "$option" in yes|no) ;; *) exit 2 ;; esac
 done
-for option in ${JOBS:-spike leak multi outside}; do
-    case "$option" in spike|leak|multi|outside) ;; *) exit 2 ;; esac
+for option in ${JOBS:-spike leak multi outside chain}; do
+    case "$option" in spike|leak|multi|outside|chain) ;; *) exit 2 ;; esac
 done
 modes=${MODES:-"none guard"}
 for option in $modes; do
@@ -44,12 +44,17 @@ printf 'root:x:0:\ntest:x:1000:\n' >"$root/etc/group"
 
 failed=0
 for swap in ${SWAPS:-no yes}; do
-    for job in ${JOBS:-spike leak multi outside}; do
+    for job in ${JOBS:-spike leak multi outside chain}; do
         for mode in $modes; do
+            # Two helpful actions in a row. Only the guard does this, and with
+            # swap it would first wait for swap to fill.
+            if [ "$job" = chain ] && [ "$swap-$mode" != no-guard ]; then continue; fi
             test "$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)" -gt 4194304
             log=$work/$swap-$job-$mode.log
+            ram=1024
+            if [ "$job" = chain ]; then ram=2048; fi
             echo "Booting $swap-$job-$mode"
-            set -- -accel kvm -cpu host -smp 2 -m 1024 -no-reboot -nodefaults -display none -serial stdio -nic none \
+            set -- -accel kvm -cpu host -smp 2 -m "$ram" -no-reboot -nodefaults -display none -serial stdio -nic none \
                 -smbios type=1,product=NeroCore-Test-Guest -kernel "$KERNEL" -initrd "$work/initramfs" \
                 -append "console=ttyS0 quiet panic=1 nerocore_vm_test=1 zswap.enabled=0 mode=$mode job=$job swap=$swap swap_percent=${SWAP_PERCENT:-10}"
             if [ -n "${QEMU_DATA:-}" ]; then set -- "$@" -L "$QEMU_DATA"; fi
@@ -60,7 +65,8 @@ for swap in ${SWAPS:-no yes}; do
             fi
             if ! timeout 35 env LD_LIBRARY_PATH="${QEMU_LIB:-}" "$QEMU" "$@" >"$log" 2>&1 ||
                 ! grep -q "RESULT $mode $job .*recovered=Some.*protected_ok=true service_ok=true" "$log" ||
-                ! grep -q 'PULSE max_us=' "$log"; then
+                ! grep -q 'PULSE max_us=' "$log" ||
+                { [ "$job" = chain ] && ! grep -q 'RESULT guard chain ended=2 ' "$log"; }; then
                 echo "Incomplete or failed case, see $log" >&2
                 tail -12 "$log"
                 failed=1

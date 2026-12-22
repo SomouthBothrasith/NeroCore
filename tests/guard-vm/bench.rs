@@ -13,13 +13,13 @@ fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 
-fn pressure(delay: u64) {
+fn pressure(delay: u64, limit: usize) {
     while !std::path::Path::new("/go").exists() {
         sleep(ms(1));
     }
     // Keep allocated pages live. Hold surviving siblings in place on the first exit.
     let mut chunks = Vec::new();
-    while chunks.len() < 768 && !std::path::Path::new("/hold").exists() {
+    while chunks.len() < limit && !std::path::Path::new("/hold").exists() {
         let mut block = vec![0u8; 2 * MIB];
         for b in block.chunks_mut(4096) {
             b[0] = 1;
@@ -179,6 +179,70 @@ fn run(mode: &str, job: &str) {
     }
 }
 
+/// Several applications, each in its own scope, leave about 80 MiB available
+/// before the guard starts. Ending one returns 220 MiB, which helps but stays
+/// below the guest's close threshold, 20% of 2 GiB. Ending a second one
+/// recovers. The kernel may count much of it as available only later.
+fn chain() {
+    const LEFT: u64 = 80 * 1024;
+    const SIZE: u64 = 220;
+    let mut heartbeat = user("/bin/pulse", &[], Some("pulse"));
+    sleep(ms(300));
+    let spare = memory().0 - LEFT;
+    let count = spare / (SIZE * 1024);
+    // The first application takes what the equal ones leave over.
+    let rest = spare / 1024 - count * SIZE;
+    let mut workers = Vec::new();
+    for i in 0..=count {
+        let chunks = if i == 0 { rest } else { SIZE } / 2;
+        let scope = format!("load{i}");
+        workers.push(user(
+            "/bin/hog",
+            &["0", &chunks.to_string()],
+            Some(&scope),
+        ));
+    }
+    fs::write("/go", "").unwrap();
+    // Wait until the applications hold their memory.
+    let start = Instant::now();
+    while memory().0 > LEFT + 24 * 1024 && start.elapsed() < ms(5000) {
+        sleep(ms(5));
+    }
+    sleep(ms(300));
+    println!("START apps={} memory_kib={:?}", workers.len(), memory());
+    let mut service = user("/bin/nerocore-daemon", &[], None);
+    let start = Instant::now();
+    let mut ended = Vec::new();
+    // Long enough for a third action, which must not happen.
+    while start.elapsed() < ms(9000) {
+        workers.retain_mut(|w| match w.try_wait().unwrap() {
+            Some(status) => {
+                let signal = status.signal().unwrap_or(0);
+                sleep(ms(200));
+                ended.push((signal, start.elapsed().as_millis(), memory().0));
+                false
+            }
+            None => true,
+        });
+        sleep(ms(5));
+    }
+    // Two applications' memory, less what the kernel does not count yet.
+    let recovered = Some(memory().0).filter(|kib| *kib > LEFT + SIZE * 1024);
+    fs::write("/done", "").unwrap();
+    let pulse = heartbeat.wait().unwrap();
+    let service_ok = service.try_wait().unwrap().is_none();
+    let kernel = fs::read_to_string("/proc/vmstat").unwrap();
+    for line in kernel.lines().filter(|s| s.starts_with("oom_kill ")) {
+        println!("KERNEL {line}");
+    }
+    println!(
+        "RESULT guard chain ended={} end={ended:?} recovered={recovered:?} protected_ok={} service_ok={service_ok}",
+        ended.len(),
+        pulse.success()
+    );
+    let _ = user("/bin/nerocore", &["audit"], None).wait();
+}
+
 fn main() {
     // Fail closed before starting any process or allocating a workload.
     assert_eq!(
@@ -195,8 +259,12 @@ fn main() {
     );
     let args: Vec<_> = env::args().collect();
     match args[0].as_str() {
-        "/bin/hog" => pressure(args[1].parse().unwrap()),
+        "/bin/hog" => pressure(
+            args[1].parse().unwrap(),
+            args.get(2).map_or(768, |n| n.parse().unwrap()),
+        ),
         "/bin/pulse" => pulse(),
+        _ if args[2] == "chain" => chain(),
         _ => run(&args[1], &args[2]),
     }
 }

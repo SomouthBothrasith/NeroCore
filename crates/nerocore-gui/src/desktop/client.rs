@@ -1,10 +1,7 @@
 //! Only this worker touches the monitoring socket. Never replay mutations on reconnect.
 use super::*;
 use nerocore_ipc::{Request, local::query};
-use std::{
-    process::Stdio,
-    sync::mpsc::{self, Receiver, SyncSender},
-};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 
 /// What tells two history pages apart without keeping a copy. Pages only
 /// gain records at the end and lose them at the start, and every change
@@ -49,22 +46,16 @@ pub struct Client {
     pub replies: Receiver<Message>,
 }
 
-/// Launch the daemon installed next to this executable, detached from the GUI.
+/// Start this installation's daemon, detached from the GUI.
 pub fn start_daemon(dir: &Path) -> Result<(), String> {
     if matches!(query(dir, Request::Status), Ok(Response::Status(_))) {
         return Ok(());
     }
-    let mut cmd = nerocore_platform::background("nerocore-daemon").map_err(|e| e.to_string())?;
-    let exe = PathBuf::from(cmd.get_program());
-    let mut child = cmd
-        .env_clear_gpu_choice()
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Could not launch {} ({e})", exe.display()))?;
-    // Reap the child in the background so it never lingers as a zombie of the GUI.
-    std::thread::spawn(move || child.wait());
+    nerocore_platform::daemon::start(|command| {
+        command.env_clear_gpu_choice();
+    })
+    .map_err(|e| e.to_string())?
+    .detach();
     Ok(())
 }
 

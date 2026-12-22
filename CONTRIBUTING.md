@@ -25,7 +25,7 @@ Update Cargo.lock intentionally when dependencies change. Describe the test envi
    cmp target/package-a/*.tar.gz target/package-b/*.tar.gz
    ```
 
-3. Test a trusted local archive using Xvfb, Mesa software rendering and unprivileged user and network namespaces. The verifier checks the sibling checksum file, installs into a temporary home, exercises defaults, dry run, restart and reconnection, then tests removal with and without `--purge`.
+3. Test a trusted local archive using Xvfb, Mesa software rendering and unprivileged user and network namespaces. The verifier checks the sibling checksum file, installs into a temporary home, exercises defaults, the service file, dry run, restart and reconnection, then tests removal with and without `--purge`.
 
    ```sh
    cargo build --release --locked -p nerocore-cli --example linux_package

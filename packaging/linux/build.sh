@@ -47,13 +47,15 @@ cargo build --manifest-path "$root/Cargo.toml" --workspace --release --locked \
     --target "$target" --config 'profile.release.strip="debuginfo"'
 
 rm -rf -- "$stage"
-mkdir -p "$stage/bin" "$stage/share/applications" "$stage/share/icons/hicolor/scalable/apps" "$stage/share/doc/nerocore"
+mkdir -p "$stage/bin" "$stage/share/applications" "$stage/share/icons/hicolor/scalable/apps" \
+    "$stage/share/systemd/user" "$stage/share/doc/nerocore"
 for b in nerocore nerocore-daemon nerocore-gui nerocore-agent; do
     cp -- "$CARGO_TARGET_DIR/$target/release/$b" "$stage/bin/$b"
 done
 cp -- "$root/packaging/linux/install.sh" "$root/packaging/linux/uninstall.sh" "$stage/"
 cp -- "$root/packaging/linux/org.nerocore.NeroCore.desktop" "$stage/share/applications/"
 cp -- "$root/packaging/linux/org.nerocore.NeroCore.svg" "$stage/share/icons/hicolor/scalable/apps/"
+cp -- "$root/packaging/linux/nerocore.service" "$stage/share/systemd/user/"
 cp -- "$root/README.md" "$root/CHANGELOG.md" "$root/CONTRIBUTING.md" "$root/LICENSE" "$stage/share/doc/nerocore/"
 cp -R -- "$root/docs" "$stage/share/doc/nerocore/docs"
 

@@ -1,0 +1,14 @@
+[Unit]
+Description=NeroCore memory pressure monitor
+# After five starts within two minutes, systemd gives up.
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=@BINDIR@/nerocore-daemon
+# The daemon exits with 0 when it is asked to stop, so only a crash restarts it.
+Restart=on-failure
+RestartSec=2
+# The memory lock limit is left at the user manager's default (8 MiB in current
+# systemd). The freeze guard needs about 3.5 MiB.

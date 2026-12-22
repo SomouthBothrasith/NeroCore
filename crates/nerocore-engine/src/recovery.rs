@@ -362,6 +362,23 @@ actions=["release","pause","close","terminate"]
         );
     }
     #[test]
+    fn a_sample_from_the_same_tick_as_an_action_is_not_a_later_one() {
+        let c = config();
+        let mut p = Planner::default();
+        let at = Duration::from_secs(100);
+        let d = decide(&mut p, &c, evidence(at), false);
+        p.attempted(&c.automation, &d, at, true);
+        assert!(!p.rechecked(at));
+        assert!(p.rechecked(at + Duration::from_nanos(1)));
+        // Every wait has passed, but the sample is not newer than the action.
+        let mut e = evidence(at + Duration::from_secs(60));
+        e.sampled = at;
+        let d = decide(&mut p, &c, e, false);
+        assert!(!d.eligible && d.reason.contains("post-action"));
+        e.sampled += Duration::from_nanos(1);
+        assert!(decide(&mut p, &c, e, false).eligible);
+    }
+    #[test]
     fn recovered_headroom_cancels_escalation_and_failures_do_not_advance() {
         let mut c = config();
         c.policy.rules[0].actions = vec![Action::Close, Action::Terminate];
