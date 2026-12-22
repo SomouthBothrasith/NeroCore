@@ -68,7 +68,7 @@ These rules always apply, whether or not the guard is on:
 
 ## Run a command with a memory limit
 
-`nerocore run --limit SIZE [--soft SIZE] [--name NAME] -- COMMAND...` starts one command in its own systemd scope, so that a big job cannot use all of the RAM. It works without the daemon and is Linux only. This is the only command that creates a scope. NeroCore never moves a running application into one.
+`nerocore run --limit SIZE [--soft SIZE] [--name NAME] -- COMMAND...` starts one command in its own systemd scope, so that a big job cannot use all of the RAM. It works without the daemon and is Linux only. This and [**Open app with limit…**](#open-an-app-with-a-memory-limit) in the dashboard are the only features that create a scope. NeroCore never moves a running application into one.
 
 Sizes are whole numbers with `M` or `G`. The units are binary, so 1G is 1024M. The smallest limit is 64M.
 
@@ -99,6 +99,30 @@ Processes that the command leaves in the background stay in the scope and keep t
 
 The scope is a normal application scope named `nerocore-run-[NAME-]PID-ID.scope` in `app.slice`. `nerocore apps` lists it, rules apply to it, and **the freeze guard can end the job** when the whole computer runs out of memory, like any other application.
 
+## Open an app with a memory limit
+
+**Open app with limit…**, at the top of every page of the dashboard, does the same for an installed app: search for it, choose a limit and open it. It uses the same scope, checks and limits as `nerocore run`, without a soft limit and without swap. Linux only. The daemon is not needed.
+
+**If the app reaches the limit, Linux may close it and unsaved work may be lost.** With systemd 253 and later the whole app stops, even if only one of its processes, such as a browser tab, was ended.
+
+**Which apps are listed.** NeroCore reads the desktop entries in `$XDG_DATA_HOME/applications`, in `applications` below each folder in `$XDG_DATA_DIRS`, and in the export folders of Flatpak and Snap. It follows the [Desktop Entry Specification](https://specifications.freedesktop.org/desktop-entry-spec/latest/): the first file with an ID replaces the later ones, and hidden apps, apps for another desktop and apps whose `TryExec` is not installed are left out. Damaged files and files whose program is missing are only counted. The command is split by NeroCore and never given to a shell. Like GLib, it also accepts single quotes and quotes inside an argument. Files must be regular files of at most 512 KiB, and at most 4000 apps are listed.
+
+| App | What happens |
+| --- | --- |
+| Needs a terminal | It cannot be opened here. The dialog shows the `nerocore run` command to type instead. |
+| Can only be started by D-Bus | It cannot be opened here, because the session bus starts it outside of the limit. |
+| Seems to be running already | A warning. Many apps only open a new window in the running copy, where the limit does not apply. A copy is recognized by its program or systemd unit, so some are missed. |
+| Flatpak, Snap | A warning. Both normally move their apps to a scope of their own, where the limit does not apply. |
+| Chrome, Chromium and many apps built on them | They also move to a scope of their own. This is noticed after the start. |
+
+**After the start**, NeroCore follows the app's processes for a minute and compares them with the scope. After five seconds it says whether the limit applies, applies only to a part of the app, or does not apply because the app moved, and to which unit. If the program ended at once, it says so. An app that moved keeps running without a limit. NeroCore does not close it.
+
+**What the app inherits.** It starts in its `Path` folder or else in your home folder, with the environment of the dashboard except for the dashboard's own graphics driver choice, activation tokens and systemd service variables. It gets no open files, no terminal and no input, and its output is discarded.
+
+**Closing the dashboard** does not close the app, and its limit stays. Only the dashboard can say that this app reached its limit, so after it is closed nobody does. The daemon's notice that Linux ended a process still appears, without a name. One dashboard watches at most 16 such apps at a time.
+
+The scope is named `nerocore-run-APP-PID-ID.scope`, so the journal contains the app's ID, as it does when a desktop starts an app in a scope.
+
 ## Other out-of-memory killers
 
 NeroCore is not the only program that can end an application when memory is low. `nerocore doctor`, its `--json` output (`daemon.killers`) and the dashboard (Automation, **Other out-of-memory killers**) show what else was found. This is information, not a fault, and `doctor` stays healthy. NeroCore never changes, stops or configures these tools. Linux only.
@@ -116,7 +140,7 @@ NeroCore is not the only program that can end an application when memory is low.
 
 **The kernel's counter.** It rises by one for each process that the kernel's out-of-memory killer selects.
 
-- It covers the whole computer, including containers and applications that reached a memory limit of their own while plenty of RAM was free. That includes a limit that you set with `nerocore run` or the `enforce` step. Linux chooses the process to end, not NeroCore. The counter does not say which limit was reached or which process ended, so NeroCore does not say either.
+- It covers the whole computer, including containers and applications that reached a memory limit of their own while plenty of RAM was free. That includes a limit that you set with `nerocore run`, **Open app with limit…** or the `enforce` step. Linux chooses the process to end, not NeroCore. The counter does not say which limit was reached or which process ended, so NeroCore does not say either.
 - It also rises when someone asks the kernel for a kill with the SysRq key `f`.
 - It does not rise when a program ends another one. Kills by systemd-oomd, earlyoom, nohang and NeroCore's freeze guard and rules are normal signals, also through `cgroup.kill`.
 - It leaves out a process that was already exiting, and other processes that shared the memory of the one selected.

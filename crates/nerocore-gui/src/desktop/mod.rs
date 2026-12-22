@@ -15,6 +15,8 @@ mod instance;
 #[cfg(target_os = "linux")]
 mod libraries;
 mod memory;
+#[cfg(target_os = "linux")]
+mod open;
 mod processes;
 mod ram;
 mod records;
@@ -201,6 +203,11 @@ const USAGE: &str =
   --version       Print the version";
 
 pub fn main() -> ExitCode {
+    // This program becomes the apps that it opens with a limit.
+    #[cfg(target_os = "linux")]
+    if let Some(code) = nerocore_platform::linux::limit::gate() {
+        return code;
+    }
     memory::tune();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let paths = match Paths::discover() {
@@ -600,6 +607,8 @@ struct App {
     prefs: settings::View,
     ram: ram::View,
     records: records::View,
+    #[cfg(target_os = "linux")]
+    open: open::View,
     release: memory::Release,
 }
 impl App {
@@ -636,6 +645,8 @@ impl App {
             prefs: settings::View::new(),
             ram: Default::default(),
             records: Default::default(),
+            #[cfg(target_os = "linux")]
+            open: Default::default(),
             release: memory::Release::new(Instant::now()),
         }
     }
@@ -1013,6 +1024,8 @@ impl App {
                         {
                             self.refresh();
                         }
+                        #[cfg(target_os = "linux")]
+                        self.open_button(ui, compact);
                         ui.colored_label(
                             p.dim,
                             format!("{}  {}", icon::SHIELD, self.protection(online)),
@@ -1066,6 +1079,8 @@ impl App {
                 }
             });
         self.dialogs(ctx);
+        #[cfg(target_os = "linux")]
+        self.open_with_limit(ctx);
     }
     fn protection(&self, online: bool) -> &'static str {
         let (a, g) = (&self.saved.automation, &self.saved.guard);

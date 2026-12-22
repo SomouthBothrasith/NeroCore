@@ -8,7 +8,7 @@
 use super::{control, service};
 use nerocore_engine::limit::{Events, Kill, Limits, check_name};
 use rustix::{
-    event::{PollFd, PollFlags, poll},
+    event::{PollFd, PollFlags, Timespec, poll},
     io::{Errno, FdFlags, fcntl_getfd, fcntl_setfd},
     process::{Pid, PidfdFlags, Signal, geteuid, pidfd_open, pidfd_send_signal},
 };
@@ -328,6 +328,7 @@ impl Signals {
 pub struct Job {
     child: Child,
     unit: String,
+    dir: PathBuf,
     watch: Watch,
     systemctl: Vec<OsString>,
     systemd: u32,
@@ -427,6 +428,7 @@ impl Ready {
             Ok(watch) => Ok(Job {
                 child,
                 unit,
+                dir,
                 watch,
                 systemctl: self.host.systemctl,
                 systemd: self.systemd,
@@ -460,6 +462,41 @@ impl Job {
         // It has ended, so its scope may disappear at any moment.
         self.watch.read();
         let status = self.child.wait()?;
+        Ok(self.end(status))
+    }
+
+    /// Like [`Job::wait`], but until no process is left in the scope.
+    pub fn wait_all(mut self) -> io::Result<End> {
+        follow(&self.child, &mut self.watch, None)?;
+        self.watch.read();
+        let status = self.child.wait()?;
+        while self.watch.live && !members(&self.dir).is_empty() {
+            // A scope that disappears also ends this wait.
+            let mut fds = [PollFd::new(&self.watch.events, PollFlags::PRI)];
+            let timeout = Timespec {
+                tv_sec: 1,
+                tv_nsec: 0,
+            };
+            match poll(&mut fds, Some(&timeout)) {
+                Ok(_) | Err(Errno::INTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+            self.watch.read();
+        }
+        Ok(self.end(status))
+    }
+
+    /// The process that became the command.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// The folder of the scope's control group.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn end(&self, status: ExitStatus) -> End {
         let kill = match self.watch.last.map(Events::kill) {
             Some(Kill::None) if self.watch.live => Kill::None,
             Some(Kill::None) | None => match self.ask_systemd() {
@@ -472,7 +509,7 @@ impl Job {
                 kill
             }
         };
-        Ok(End { status, kill })
+        End { status, kill }
     }
 
     /// systemd looks for kills before it removes a scope, and keeps the scope
@@ -541,10 +578,36 @@ fn follow(child: &Child, watch: &mut Watch, signals: Option<&Signals>) -> io::Re
     }
 }
 
+/// The running processes of the control group at `dir` and those inside it.
+pub(super) fn members(dir: &Path) -> Vec<u32> {
+    fn add(dir: &Path, depth: usize, all: &mut Vec<u32>) {
+        let text = fs::read_to_string(dir.join("cgroup.procs")).unwrap_or_default();
+        all.extend(text.lines().filter_map(|l| l.parse::<u32>().ok()));
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            if depth > 0 && entry.file_type().is_ok_and(|t| t.is_dir()) {
+                add(&entry.path(), depth - 1, all);
+            }
+        }
+    }
+    let mut all = Vec::new();
+    add(dir, 4, &mut all);
+    all.retain(|pid| Path::new(&format!("/proc/{pid}")).exists());
+    all
+}
+
 /// RAM that programs can use now without swapping, in bytes.
 pub fn available_ram() -> Option<u64> {
+    meminfo("MemAvailable:")
+}
+
+/// All RAM that Linux can use, in bytes.
+pub fn total_ram() -> Option<u64> {
+    meminfo("MemTotal:")
+}
+
+fn meminfo(name: &str) -> Option<u64> {
     let text = fs::read_to_string("/proc/meminfo").ok()?;
-    let line = text.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+    let line = text.lines().find_map(|l| l.strip_prefix(name))?;
     let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
     kib.checked_mul(1024)
 }
