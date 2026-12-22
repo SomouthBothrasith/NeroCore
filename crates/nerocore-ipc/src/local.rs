@@ -62,6 +62,15 @@ pub fn verify(s: &UnixStream) -> io::Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(2)))
 }
 
+/// The computer or this process has no room for another connection just now.
+/// That must not end monitoring, least of all during a memory shortage.
+pub fn short_of_resources(e: &io::Error) -> bool {
+    use rustix::io::Errno;
+    [Errno::MFILE, Errno::NFILE, Errno::NOBUFS, Errno::NOMEM]
+        .iter()
+        .any(|code| e.raw_os_error() == Some(code.raw_os_error()))
+}
+
 pub struct Endpoint {
     socket: PathBuf,
     listener: UnixListener,

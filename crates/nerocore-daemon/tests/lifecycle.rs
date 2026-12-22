@@ -314,6 +314,48 @@ fn full_subscription_pool_leaves_control_and_shutdown_available() {
     assert!(daemon.0.wait().unwrap().success());
 }
 
+#[test]
+fn running_out_of_files_does_not_end_the_daemon() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = temp.path().join("runtime");
+    let config = temp.path().join("nerocore");
+    fs::create_dir(&runtime).unwrap();
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "version=1\n[notifications]\nenabled=false\n",
+    )
+    .unwrap();
+    let run = runtime.join("nerocore");
+    let mut daemon = Daemon(
+        Command::new("sh")
+            .args(["-c", "ulimit -n 14; exec \"$0\""])
+            .arg(env!("CARGO_BIN_EXE_nerocore-daemon"))
+            .env("XDG_CONFIG_HOME", temp.path())
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env("XDG_STATE_HOME", temp.path().join("state"))
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !matches!(query(&run, Request::Status), Ok(Response::Status(_))) {
+        assert!(Instant::now() < deadline && daemon.0.try_wait().unwrap().is_none());
+        thread::sleep(Duration::from_millis(30));
+    }
+    // Each one takes two files in the daemon until its request is late.
+    let clients: Vec<_> = (0..12)
+        .map(|_| UnixStream::connect(run.join("daemon.sock")).unwrap())
+        .collect();
+    thread::sleep(Duration::from_secs(1));
+    assert!(daemon.0.try_wait().unwrap().is_none(), "the daemon ended");
+    drop(clients);
+    while !matches!(query(&run, Request::Stop), Ok(Response::Stopping)) {
+        assert!(Instant::now() < deadline, "no answer");
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(daemon.0.wait().unwrap().success());
+}
+
 /// systemd restarts the service only after a failure. An exit code of 0 is a
 /// deliberate stop, whether a client or systemd asked for it.
 #[test]

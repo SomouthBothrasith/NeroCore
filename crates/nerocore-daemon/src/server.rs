@@ -1,6 +1,8 @@
 use crate::monitor::Shared;
 use nerocore_engine::{config::Monitor, metrics::Metric};
 use nerocore_ipc::local::Stream;
+#[cfg(unix)]
+use nerocore_ipc::local::short_of_resources;
 use nerocore_ipc::{
     KillerStatus, ProcessList, Request, Response, Status, confirm_stop, local::Endpoint, receive,
     refuse, send_response,
@@ -14,6 +16,9 @@ use std::{
     time::Duration,
 };
 
+/// Before trying again when a connection could not be accepted.
+#[cfg(unix)]
+const BUSY_WAIT: Duration = Duration::from_millis(100);
 const MAX_CLIENTS: usize = 6;
 // Leave capacity for short requests, including a pause or shutdown
 // while another client is still sending its request.
@@ -210,6 +215,10 @@ impl Service {
             let ready = match endpoint.wait_readable(Duration::from_millis(250)) {
                 Ok(ready) => ready,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if short_of_resources(&e) => {
+                    thread::sleep(BUSY_WAIT);
+                    continue;
+                }
                 Err(e) => break Err(e),
             };
             // Release finished workers' sockets even on an idle timeout.
@@ -252,6 +261,8 @@ impl Service {
                 {
                     continue;
                 }
+                #[cfg(unix)]
+                Err(e) if short_of_resources(&e) => thread::sleep(BUSY_WAIT),
                 Err(e) => break Err(e),
             }
         };
