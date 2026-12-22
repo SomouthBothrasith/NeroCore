@@ -268,6 +268,22 @@ fn alive(pid: u32) -> bool {
     })
 }
 
+/// The processes of the control group at `dir`.
+fn group_processes(dir: &Path) -> Result<Vec<u32>, String> {
+    let text = fs::read_to_string(dir.join("cgroup.procs"))
+        .map_err(|_| "application scope unreadable or gone")?;
+    Ok(text.lines().filter_map(|l| l.trim().parse().ok()).collect())
+}
+
+/// As [`group_processes`], for a group that can be ended as a whole. Ending it
+/// also ends the groups inside it, whose processes are not in this list.
+fn whole_group(dir: &Path) -> Result<Vec<u32>, String> {
+    if !super::budget::no_descendants(dir) {
+        return Err("the application scope has groups of its own".into());
+    }
+    group_processes(dir)
+}
+
 impl Guard {
     /// The cgroup directory of an application scope of this user.
     fn scope_dir(&self, scope: &str) -> Result<PathBuf, String> {
@@ -576,9 +592,7 @@ impl GuardSystem for Guard {
         Ok(())
     }
     fn scope_members(&mut self, scope: &str) -> Result<Vec<u32>, String> {
-        let text = fs::read_to_string(self.scope_dir(scope)?.join("cgroup.procs"))
-            .map_err(|_| "application scope unreadable or gone")?;
-        Ok(text.lines().filter_map(|l| l.trim().parse().ok()).collect())
+        whole_group(&self.scope_dir(scope)?)
     }
     fn signal_scope(
         &mut self,
@@ -646,7 +660,8 @@ impl GuardSystem for Guard {
         Ok(pinned.len())
     }
     fn scope_running(&mut self, scope: &str) -> bool {
-        self.scope_members(scope)
+        self.scope_dir(scope)
+            .and_then(|dir| group_processes(&dir))
             .is_ok_and(|pids| pids.into_iter().any(alive))
     }
     fn running(&mut self, id: ProcessIdentity) -> bool {
@@ -1182,6 +1197,23 @@ time.sleep(120)
         assert_eq!(own.parent_pid, std::os::unix::process::parent_id());
         // Above the kernel's PID limit.
         assert!(guard.ancestor(4_194_305).is_err());
+    }
+
+    #[test]
+    fn a_scope_with_groups_inside_is_never_ended_as_a_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        assert!(whole_group(dir).is_err());
+        fs::write(dir.join("cgroup.procs"), "12\n34\n").unwrap();
+        // Nothing says that there are no groups inside.
+        assert!(whole_group(dir).is_err());
+        let stat = |n| format!("nr_descendants {n}\nnr_dying_descendants 0\n");
+        fs::write(dir.join("cgroup.stat"), stat(0)).unwrap();
+        assert_eq!(whole_group(dir), Ok(vec![12, 34]));
+        fs::write(dir.join("cgroup.stat"), stat(1)).unwrap();
+        assert!(whole_group(dir).is_err());
+        // Its own processes are still found while the guard waits for them.
+        assert_eq!(group_processes(dir), Ok(vec![12, 34]));
     }
 
     #[test]

@@ -20,8 +20,13 @@ fn read(dir: &Path, key: &str) -> Option<String> {
 
 fn single(dir: &Path, id: ProcessIdentity) -> bool {
     fs::read_to_string(dir.join("cgroup.procs")).is_ok_and(|p| p.trim() == id.pid.to_string())
-        && fs::read_to_string(dir.join("cgroup.stat"))
-            .is_ok_and(|s| s.lines().any(|l| l == "nr_descendants 0"))
+        && no_descendants(dir)
+}
+
+/// Whether the group at `dir` surely has no groups inside it.
+pub(super) fn no_descendants(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("cgroup.stat"))
+        .is_ok_and(|s| s.lines().any(|l| l == "nr_descendants 0"))
 }
 
 fn open(dir: &Path, key: &str) -> Option<File> {
