@@ -182,17 +182,26 @@ impl Service {
             Request::Control(op) => {
                 // Saving can wait for a slow disk, most of all when memory is
                 // short. The guard must not go on meanwhile.
-                if matches!(*op, Operation::Pause { paused: true, .. })
-                    && let Ok(mut plan) = self.shared.guard_plan.lock()
-                    && let Some(plan) = plan.as_mut()
-                {
-                    plan.paused = true;
-                }
+                let pause = matches!(*op, Operation::Pause { paused: true, .. });
+                let hold = || {
+                    if pause
+                        && let Ok(mut plan) = self.shared.guard_plan.lock()
+                        && let Some(plan) = plan.as_mut()
+                    {
+                        plan.paused = true;
+                    }
+                };
+                hold();
                 let result = self
                     .control
                     .lock()
                     .map_err(|_| "recovery unavailable".to_string())
-                    .and_then(|mut c| c.handle(&self.shared, *op))
+                    .and_then(|mut c| {
+                        // The recovery worker may have published the old
+                        // settings while this request waited for the lock.
+                        hold();
+                        c.handle(&self.shared, *op)
+                    })
                     .unwrap_or_else(Response::Error);
                 answer(&mut stream, &result)
             }
@@ -420,5 +429,54 @@ mod tests {
         };
         assert!(automation.paused);
         worker.join().unwrap().unwrap();
+    }
+
+    /// The settings file is a pipe here, so that reading it blocks like a disk
+    /// that does not answer.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pause_holds_when_the_old_settings_are_published_once_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = service(dir.path());
+        let shared = service.shared.clone();
+        let plan = |paused| {
+            Some(crate::guard::Plan {
+                guard: Default::default(),
+                paused,
+                policy: Default::default(),
+            })
+        };
+        let wait = |paused| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while *shared.guard_plan.lock().unwrap() != plan(paused) {
+                assert!(Instant::now() < deadline, "the guard still runs");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        *shared.guard_plan.lock().unwrap() = plan(false);
+        let config = dir.path().join("config.toml");
+        let made = std::process::Command::new("mkfifo").arg(&config).status();
+        assert!(made.unwrap().success());
+        let control = service.control.clone();
+        let busy = control.lock().unwrap();
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let worker = thread::spawn(move || service.handle(server));
+        let pause = Operation::Pause {
+            paused: true,
+            confirmed: false,
+        };
+        send_request(&mut client, Request::Control(Box::new(pause))).unwrap();
+        wait(true);
+        // The recovery worker publishes what it knew before the request.
+        *shared.guard_plan.lock().unwrap() = plan(false);
+        drop(busy);
+        wait(true);
+        assert!(!worker.is_finished(), "the settings file did not block");
+        // Let it end: this reader sees an empty file, and later ones no pipe.
+        let writer = std::fs::OpenOptions::new().write(true).open(&config);
+        std::fs::remove_file(&config).unwrap();
+        drop(writer);
+        let _ = read_response(&mut client);
+        let _ = worker.join();
     }
 }
