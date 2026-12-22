@@ -23,7 +23,7 @@ pub fn start(prepare: impl FnOnce(&mut Command)) -> io::Result<Started> {
     let mut command = crate::background("nerocore-daemon")?;
     let exe = PathBuf::from(command.get_program());
     #[cfg(target_os = "linux")]
-    if let Ok(service) = service::find(&exe) {
+    if let Ok(service) = service::find(&exe, true) {
         service.start()?;
         return Ok(Started::Service(service));
     }
@@ -89,7 +89,7 @@ pub fn is_service(pid: u32) -> Option<bool> {
 pub fn direct_reason() -> Option<String> {
     #[cfg(target_os = "linux")]
     return match crate::background("nerocore-daemon") {
-        Ok(command) => service::find(command.get_program().as_ref()).err(),
+        Ok(command) => service::find(command.get_program().as_ref(), false).err(),
         Err(e) => Some(e.to_string()),
     };
     #[cfg(not(target_os = "linux"))]

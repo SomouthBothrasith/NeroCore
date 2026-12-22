@@ -20,8 +20,12 @@ pub fn path(_: &Path) -> PathBuf {
         .unwrap_or_else(|_| "unavailable".into())
         .into()
 }
-pub fn connect(_: &Path, request: Request) -> io::Result<Stream> {
-    let (mut stream, _) = pipe::connect("daemon")?;
+/// A connection to the endpoint of this user, without a request.
+pub(crate) fn open(_: &Path) -> io::Result<Stream> {
+    Ok(pipe::connect("daemon")?.0)
+}
+pub fn connect(dir: &Path, request: Request) -> io::Result<Stream> {
+    let mut stream = open(dir)?;
     if request == Request::Subscribe {
         stream.set_timeout(Duration::from_secs(65));
     }

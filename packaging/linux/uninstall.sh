@@ -32,8 +32,9 @@ fi
 if [ -x "$bindir/nerocore-gui" ]; then
     "$bindir/nerocore-gui" --quit >/dev/null 2>&1 || true
 fi
-if [ -x "$bindir/nerocore" ] && "$bindir/nerocore" status >/dev/null 2>&1; then
-    "$bindir/nerocore" daemon stop --yes >/dev/null
+if [ -x "$bindir/nerocore" ]; then
+    # Also a daemon of another version, which does not answer `status`.
+    "$bindir/nerocore" daemon stop --yes >/dev/null 2>&1 || true
 fi
 
 # A login entry that launches this copy would fail after removal.

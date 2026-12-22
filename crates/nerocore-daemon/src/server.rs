@@ -2,8 +2,8 @@ use crate::monitor::Shared;
 use nerocore_engine::{config::Monitor, metrics::Metric};
 use nerocore_ipc::local::Stream;
 use nerocore_ipc::{
-    KillerStatus, ProcessList, Request, Response, Status, local::Endpoint, read_request,
-    send_response,
+    KillerStatus, ProcessList, Request, Response, Status, confirm_stop, local::Endpoint, receive,
+    refuse, send_response,
 };
 use nerocore_platform::native::now;
 use std::{
@@ -117,14 +117,9 @@ impl Service {
     }
 
     fn handle(&self, mut stream: Stream) -> io::Result<()> {
-        let request = match read_request(&mut stream) {
+        let (version, request) = match receive(&mut stream) {
             Ok(r) => r,
-            Err(_) => {
-                return send_response(
-                    stream,
-                    &Response::Error("invalid frame or unsupported IPC version".into()),
-                );
-            }
+            Err(e) => return refuse(stream, &e),
         };
         match request {
             Request::Control(op) => {
@@ -198,7 +193,7 @@ impl Service {
                 Ok(())
             }
             Request::Stop => {
-                send_response(stream, &Response::Stopping)?;
+                confirm_stop(stream, version)?;
                 self.shared.stop.store(true, Ordering::Relaxed);
                 Ok(())
             }

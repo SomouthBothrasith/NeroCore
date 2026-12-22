@@ -224,3 +224,86 @@ fn isolated_start_never_calls_systemctl() {
         );
     }
 }
+
+#[test]
+fn a_daemon_of_the_old_version_is_named_and_restarted_only_after_confirmation() {
+    use std::{
+        io::{Read, Write},
+        sync::{Arc, Mutex},
+        thread,
+        time::{Duration, Instant},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let endpoint = nerocore_ipc::local::Endpoint::bind(&temp.path().join("nerocore")).unwrap();
+    // Answers as 0.2.0 does, and only understands its own version.
+    let stops = Arc::new(Mutex::new(0));
+    let seen = stops.clone();
+    let daemon = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            if !endpoint.wait_readable(Duration::from_millis(50)).unwrap() {
+                continue;
+            }
+            let mut s = endpoint.accept().unwrap();
+            let mut size = [0; 4];
+            s.read_exact(&mut size).unwrap();
+            let mut data = vec![0; u32::from_be_bytes(size) as usize];
+            s.read_exact(&mut data).unwrap();
+            let text = String::from_utf8(data).unwrap();
+            let stop = text == r#"{"version":8,"message":"stop"}"#;
+            let answer: &[u8] = if stop {
+                br#"{"version":8,"message":"stopping"}"#
+            } else {
+                br#"{"version":8,"message":{"error":"invalid frame or unsupported IPC version"}}"#
+            };
+            s.write_all(&(answer.len() as u32).to_be_bytes()).unwrap();
+            s.write_all(answer).unwrap();
+            *seen.lock().unwrap() += u32::from(text.contains("stop"));
+            if stop {
+                return;
+            }
+        }
+        panic!("never stopped");
+    });
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_nerocore"))
+            .env("XDG_RUNTIME_DIR", temp.path())
+            .env("XDG_CONFIG_HOME", temp.path())
+            .env("XDG_STATE_HOME", temp.path())
+            .stdin(std::process::Stdio::null())
+            .args(args)
+            .output()
+            .unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        (output.status.code(), String::from_utf8(text).unwrap())
+    };
+    let message = "NeroCore was updated. Restart monitoring to finish.";
+    for args in [
+        &["status"][..],
+        &["--json", "status"],
+        &["monitor"],
+        &["memory"],
+        &["guard", "show"],
+        &["automation", "pause"],
+        &["protect", "/opt/sample"],
+        // It must not start a second daemon beside the old one.
+        &["daemon", "start"],
+    ] {
+        let (code, text) = run(args);
+        assert_eq!(code, Some(3), "{args:?}: {text}");
+        assert!(text.contains(message), "{args:?}: {text}");
+        assert!(text.contains("nerocore daemon restart"), "{args:?}: {text}");
+        assert!(!text.contains("IPC"), "{args:?}: {text}");
+    }
+    let (code, text) = run(&["doctor"]);
+    assert!(code == Some(1) && text.contains(message), "{text}");
+    for args in [["daemon", "restart"], ["daemon", "stop"]] {
+        let (code, text) = run(&args);
+        assert!(code == Some(4) && text.contains("--yes"), "{text}");
+    }
+    assert_eq!(*stops.lock().unwrap(), 0, "asked to stop too early");
+    // `restart` ends it in the same way and then starts the new one.
+    let (code, text) = run(&["daemon", "stop", "--yes"]);
+    assert_eq!((code, text.trim()), (Some(0), "Monitoring stopped"));
+    daemon.join().unwrap();
+}

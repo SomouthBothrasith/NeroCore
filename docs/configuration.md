@@ -8,7 +8,7 @@ NeroCore needs no configuration file. Without one it monitors and warns only. Ru
 | Windows, experimental | `%APPDATA%\NeroCore\nerocore\config\config.toml` |
 | macOS, experimental | `~/Library/Application Support/org.NeroCore.nerocore/config.toml` |
 
-Unknown keys, out-of-range values and files over 64 KiB are rejected. A rejected file stays on disk untouched. The daemon then runs with the safe defaults below and `status`, `doctor` and the dashboard report the fallback. Rules, protection, automation switches and incident recording changed through the CLI or dashboard apply immediately. Other changes apply when the daemon restarts. Saving through NeroCore rewrites the file and drops comments.
+Unknown keys, out-of-range values and files over 64 KiB are rejected. A rejected file stays on disk untouched. The daemon then runs with the safe defaults below and `status`, `doctor` and the dashboard report the fallback. Rules, protection, automation switches and incident recording changed through the CLI or dashboard apply immediately. Other changes apply when the daemon restarts. Saving through NeroCore rewrites the file, drops comments and leaves out `[incidents]` while it is off, so that [older versions](../README.md#go-back-to-an-older-version) can read the file. While the daemon runs with safe defaults because the file was rejected, it deletes no history.
 
 ## Defaults and limits
 

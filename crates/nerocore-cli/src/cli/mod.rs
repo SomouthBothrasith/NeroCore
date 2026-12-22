@@ -9,7 +9,7 @@ use nerocore_engine::metrics::{Metric, Unavailable};
 use nerocore_ipc::{
     Request, Response, Status,
     local::{connect, query},
-    read_response,
+    other_version, read_response,
 };
 use nerocore_platform::storage::{Paths, load};
 use serde_json::json;
@@ -112,10 +112,17 @@ fn status(dir: &Path) -> io::Result<Box<Status>> {
 }
 
 fn live_error(e: io::Error) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::NotConnected,
-        format!("daemon unavailable ({e}). Check 'nerocore doctor' or run 'nerocore daemon start'"),
-    )
+    let text = if other_version(&e).is_some() {
+        outdated(&e)
+    } else {
+        format!("daemon unavailable ({e}). Check 'nerocore doctor' or run 'nerocore daemon start'")
+    };
+    io::Error::new(io::ErrorKind::NotConnected, text)
+}
+
+/// What to do about a daemon of another version. The command asks first.
+fn outdated(e: &io::Error) -> String {
+    format!("{e} Run 'nerocore daemon restart'.")
 }
 
 fn run(command: Command, json: bool) -> io::Result<()> {
@@ -152,6 +159,9 @@ fn run(command: Command, json: bool) -> io::Result<()> {
             let mut stream = connect(dir, Request::Subscribe).map_err(live_error)?;
             loop {
                 let response = read_response(&mut stream).map_err(|e| {
+                    if other_version(&e).is_some() {
+                        return e;
+                    }
                     let message = format!("monitor disconnected ({e}). Run 'nerocore monitor' again after restarting the daemon.");
                     io::Error::new(io::ErrorKind::NotConnected, message)
                 })?;
@@ -278,6 +288,7 @@ fn run(command: Command, json: bool) -> io::Result<()> {
                         output::guard(&s.guard, &mut out)?;
                         output::killers(s, &mut out)?;
                     }
+                    Err(e) if other_version(e).is_some() => writeln!(out, "{}", outdated(e))?,
                     Err(e) => writeln!(
                         out,
                         "Daemon unavailable ({e}). Try 'nerocore daemon start'."
@@ -337,6 +348,12 @@ pub fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => {
+            // Any command can be the first one after an update.
+            let e = if other_version(&e).is_some() {
+                live_error(e)
+            } else {
+                e
+            };
             report_error(&e.to_string(), json);
             ExitCode::from(match e.kind() {
                 io::ErrorKind::NotConnected => 3,
