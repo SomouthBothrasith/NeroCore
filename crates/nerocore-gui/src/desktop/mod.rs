@@ -12,6 +12,8 @@ mod instance;
 #[cfg(windows)]
 #[path = "instance_windows.rs"]
 mod instance;
+#[cfg(target_os = "linux")]
+mod libraries;
 mod memory;
 mod processes;
 mod ram;
@@ -450,6 +452,11 @@ fn open_dashboard(paths: &Paths, minimized: bool, page: Option<usize>) -> ExitCo
     let config = current_config(paths);
     if wants_agent(&config) {
         ensure_agent(&paths.runtime);
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(e) = libraries::missing() {
+        eprintln!("nerocore-gui: {e}");
+        return ExitCode::FAILURE;
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

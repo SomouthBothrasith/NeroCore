@@ -4,7 +4,8 @@ NeroCore reduces the risk of a memory-exhaustion freeze. It cannot guarantee tha
 
 ## Platforms
 
-- Only Arch Linux x86_64 with kernel 7.3 has been tested natively. Other distributions should work if they provide procfs, glibc 2.43 or newer and a D-Bus session, but they are unverified. The release archive is built on Arch. On older glibc, build from source.
+- Only Arch Linux x86_64 with kernel 7.3 has been tested natively. The release archive needs glibc 2.35 or newer. It was tested in containers of [other distributions](platforms.md#tested-linux-systems), but without their own kernel, systemd session, notifications, tray or graphics card. On older glibc, build from source.
+- Before Linux 6.4, a normal user cannot subscribe to memory stall events. NeroCore then notices a sudden stall at its next regular reading instead of at once.
 - Windows 10, Windows 11 and macOS adapters compile and pass Clippy but have never run natively. They are experimental. On those systems, only cooperative release and advisory budgets exist. See the [outstanding native checks](platforms.md#outstanding-native-verification).
 - No package-manager packages exist yet. The archive installs for one user.
 
