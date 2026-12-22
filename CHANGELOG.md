@@ -21,6 +21,15 @@ Settings, rules, protected apps and history are kept. Run `nerocore-gui --quit; 
 - If the settings file cannot be read, the daemon no longer deletes history that is older than the default 7 days.
 - When starting the service, NeroCore now lets systemd read a service file that an update replaced.
 - All four programs now have `--help` and `--version`. Before, `nerocore-daemon --help` started monitoring.
+- Fixed the freeze guard ending a child of a protected program with `track_children` when that program is a service or runs in a text login.
+- The freeze guard no longer ends a whole application scope that has control groups inside it, because it checks only the processes of the scope itself.
+- Turning on the freeze guard's dry run, or protecting an application, now also prevents the kill of an action that has already begun. A pause no longer waits for the disk.
+- Protecting a link, such as `/usr/bin/app`, now protects the program that it leads to. `nerocore protect` says when the file is a script or missing, because the program that a script starts is not protected.
+- The freeze guard and rules never end screen lockers and more compositors.
+- If one of its threads fails, the daemon now ends with an error, and systemd restarts the service. Before, the status went on saying that the freeze guard was on.
+- The daemon no longer ends when it runs out of open files or kernel memory while a client connects.
+- Clients that send slowly can no longer keep others from pausing automation.
+- The daemon no longer prints lines of a damaged settings file, which could put the paths of your programs into the system journal.
 
 ## 0.2.0 — 2026-12-22
 
