@@ -108,7 +108,7 @@ fn isolated_restart_stalled_reader_and_disconnect() {
         let Response::Memory(Metric::Value(report)) = query(&run, Request::Memory).unwrap() else {
             panic!()
         };
-        assert_eq!(report.memory.groups.len(), 8);
+        assert_eq!(report.memory.groups.len(), 9);
         assert_eq!(query(&run, Request::Stop).unwrap(), Response::Stopping);
         while child.0.try_wait().unwrap().is_none() {
             wait();

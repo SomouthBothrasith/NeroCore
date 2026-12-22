@@ -22,6 +22,7 @@ pub fn figures() -> Figures {
         zswap: v(1),
         zram: v(0),
         mem_free: v(1000),
+        mem_available: v(4000),
         free_lists: v(0),
         graphics: v(700),
         hugetlb: v(0),
@@ -125,6 +126,17 @@ fn every_group_has_a_name_a_size_and_a_share() {
         for g in &t.app.ram.report.as_ref().unwrap().1.memory.groups {
             assert!(text.contains(g.kind.label()), "missing {:?}", g.kind);
         }
+        // The titles show the same as the cards at the top: 4000 of 16000 MiB.
+        for want in [
+            "In use",
+            "11.72 GiB",
+            "75.0%",
+            "Available",
+            "3.91 GiB",
+            "25.0%",
+        ] {
+            assert!(text.contains(want), "missing {want:?} in:\n{text}");
+        }
         assert!(!text.contains(HOME), "paths are shown on request only");
     }
 }
@@ -179,7 +191,7 @@ fn labels_are_not_cut_in_any_window_width() {
             assert!(left > 0. && right < width, "{:?} at {width}", g.kind);
         }
         let x = |k: Kind| find(&out, k.label()).unwrap().1;
-        columns[usize::from(x(Kind::Apps) != x(Kind::Other))] = true;
+        columns[usize::from(x(Kind::Apps) != x(Kind::Free))] = true;
     }
     assert_eq!(columns, [true; 2], "one and two columns were both tested");
 }
@@ -203,7 +215,6 @@ fn rows_open_with_the_keyboard_and_the_mouse() {
     );
     let text = t.press(egui::Key::Enter);
     assert!(text.contains(Kind::Apps.explanation()), "{text}");
-    t.press(egui::Key::Tab);
     t.press(egui::Key::Tab);
     let text = t.press(egui::Key::Enter);
     // Closing the row above did not move the focus.
@@ -392,10 +403,10 @@ fn small_segments_stay_visible_and_the_bar_is_full() {
             [
                 Kind::Apps,
                 Kind::SharedMemory,
-                Kind::KernelReclaimable,
                 Kind::Kernel,
+                Kind::Other,
                 Kind::Free,
-                Kind::Other
+                Kind::KernelReclaimable,
             ]
         );
         assert!(

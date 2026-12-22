@@ -124,6 +124,11 @@ fn memory_groups_add_up_to_all_ram() {
     });
     assert_eq!(sizes.iter().sum::<u64>(), m.total_bytes);
     assert!(matches!(m.get(Kind::Apps), Metric::Value(1..)));
+    // Read moments apart, so other programs can change it a little.
+    let available = text.lines().find_map(|l| l.strip_prefix("MemAvailable:"));
+    let available = available.unwrap().trim().trim_end_matches(" kB");
+    let available = available.parse::<u64>().unwrap() * 1024;
+    assert!(m.available_bytes.abs_diff(available) < m.total_bytes / 20);
     let Metric::Value(folders) = report.folders else {
         panic!("mounts unreadable")
     };

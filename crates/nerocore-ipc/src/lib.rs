@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-pub const VERSION: u16 = 8;
+pub const VERSION: u16 = 9;
 pub const MAX_REQUEST: usize = 65536;
 pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 
@@ -356,11 +356,11 @@ mod tests {
         assert_eq!(read_request(&data[..]).unwrap(), Request::Status);
         assert!(read_request(&data[..data.len() - 1]).is_err());
         for payload in [
-            r#"{"version":7,"message":"status"}"#,
-            r#"{"version":8,"message":"stop","extra":0}"#,
-            r#"{"version":8,"message":"other"}"#,
-            r#"{"version":8,"message":{"control":{"budget":{"target":{"identity":{"pid":3,"start_ticks":4,"other":true},"executable":"/app"}}}}}"#,
-            r#"{"version":8,"message":{"control":{"pause":{"paused":false,"confirmed":false,"confirmed":true}}}}"#,
+            r#"{"version":8,"message":"status"}"#,
+            r#"{"version":9,"message":"stop","extra":0}"#,
+            r#"{"version":9,"message":"other"}"#,
+            r#"{"version":9,"message":{"control":{"budget":{"target":{"identity":{"pid":3,"start_ticks":4,"other":true},"executable":"/app"}}}}}"#,
+            r#"{"version":9,"message":{"control":{"pause":{"paused":false,"confirmed":false,"confirmed":true}}}}"#,
             "{",
         ] {
             let mut data = (payload.len() as u32).to_be_bytes().to_vec();

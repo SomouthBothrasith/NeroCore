@@ -75,7 +75,7 @@ Each connection carries one request. A subscription streams status until disconn
 | --- | --- |
 | Transport | Unix socket `daemon.sock` in a private runtime directory on Linux and macOS. Named pipes restricted to the account and logon session on Windows. No network socket. |
 | Access | Runtime directory 0700, socket 0600 and peer credential check. Only the same user may connect. |
-| Framing | 4-byte big-endian length, then UTF-8 JSON `{"version": 8, "message": …}` |
+| Framing | 4-byte big-endian length, then UTF-8 JSON `{"version": 9, "message": …}` |
 | Limits | Requests 64 KiB, responses 8 MiB, 2-second socket timeouts, up to 65 seconds for subscription reads. |
 | Validation | Unknown versions, unknown fields, duplicate fields, malformed and truncated frames are rejected. |
 
@@ -87,14 +87,15 @@ The protocol version changes whenever a message changes. Upgrade the CLI, daemon
 
 `memory` explains where all RAM is, including memory that no process shows. The daemon measures it in the client's thread when asked, never in the sampler. `nerocore memory` prints it. The arithmetic is in [`breakdown.rs`](../crates/nerocore-engine/src/breakdown.rs), the reading in [`linux/breakdown.rs`](../crates/nerocore-platform/src/linux/breakdown.rs). Windows and macOS answer that it is not available.
 
-Every byte is in exactly one group and the groups add up to `MemTotal`. Names in the table are fields of `/proc/meminfo` unless noted.
+Every byte is in exactly one group and the groups add up to `MemTotal`. They have two sides. The groups in use add up to `MemTotal - MemAvailable`, the same as **RAM in use** on the Dashboard and `nerocore status`. The available groups, which are Free, File cache and Kernel that can be freed, add up to `MemAvailable`. Names in the table are fields of `/proc/meminfo` unless noted.
 
 | Group | Definition | Notes |
 | --- | --- | --- |
 | Apps | `AnonPages` | Includes transparent huge pages. |
-| File cache, can be freed | `Buffers + Cached - Shmem` | `Cached` includes `Shmem` but not `Buffers` or `SwapCached`. A small part, such as locked files, cannot be freed at once. |
+| Kept by Linux | Free, file cache and reclaimable kernel memory added up, minus `MemAvailable` | Linux needs part of its cache right now and keeps a small reserve. This part is taken off File cache first, then off the kernel memory that can be freed, then off Free. If `MemAvailable` is higher than those groups, it is zero and the available side adds up to less. |
+| File cache, can be freed | `Buffers + Cached - Shmem`, without the part kept by Linux | `Cached` includes `Shmem` but not `Buffers` or `SwapCached`. A small part, such as locked files, cannot be freed at once. |
 | Files in RAM and shared memory | `Shmem` | tmpfs files, shared memory between programs and the buffers of some graphics drivers. |
-| Kernel, can be freed | `SReclaimable` | |
+| Kernel, can be freed | `SReclaimable` | See Kept by Linux. |
 | Kernel | `SUnreclaim + KernelStack + PageTables + SecPageTables + Percpu` | `SecPageTables` (virtual machines and IOMMU) is not part of `PageTables`. A few MiB of `Percpu` can come from boot memory outside `MemTotal`. |
 | Compressed swap | `Zswap` + the third value of each `/sys/block/zram*/mm_stat` | The zram pool is in no `meminfo` field. It includes zram devices that are not used for swap. |
 | Free | `MemFree` + pages on per-CPU free lists in `/proc/zoneinfo` | `MemFree` leaves these lists out. They can hold hundreds of MiB for some seconds after memory is freed. |

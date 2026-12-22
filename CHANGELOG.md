@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Stop the running daemon before updating. Settings and history are kept.
+
+- **Where did my RAM go?** and `nerocore memory` now have two parts, **In use** and **Available**, with the same totals as the cards at the top of the Dashboard. The part of the file cache that Linux does not give away has its own row, **Kept by Linux**. Before, the used rows added up to less than **RAM in use**.
+
 ## 0.2.0 — 2026-12-22
 
 See where all your memory is and what each app really uses.

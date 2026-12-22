@@ -58,6 +58,7 @@ fn figures(
     Ok(Figures {
         mem_total,
         mem_free: k("MemFree:"),
+        mem_available: k("MemAvailable:"),
         buffers: k("Buffers:"),
         cached: k("Cached:"),
         anon_pages: k("AnonPages:"),
@@ -306,16 +307,43 @@ mod tests {
         fields.iter_mut().find(|(n, _)| *n == name).unwrap().1 = mib;
     }
 
-    /// Group sizes in MiB, in display order. Always checks the total.
+    /// Group sizes in MiB. Always checks the total and that nothing is kept
+    /// back, which has a test of its own.
     fn groups(text: &str, zoneinfo: &str, zram: u64) -> [Option<u64>; 8] {
-        let b = breakdown(&figures(text, Ok(zoneinfo), Ok(zram)).unwrap());
-        let sizes = b.groups.map(|g| match g.bytes {
-            Metric::Value(n) => Some(n),
+        let mut f = figures(text, Ok(zoneinfo), Ok(zram)).unwrap();
+        f.mem_available = Metric::Value(f.mem_total);
+        let b = breakdown(&f);
+        assert_eq!(b.in_use_bytes + b.available_bytes, b.total_bytes);
+        assert_eq!(b.get(Kind::KeptByLinux), Metric::Value(0));
+        [
+            Kind::Apps,
+            Kind::FileCache,
+            Kind::SharedMemory,
+            Kind::KernelReclaimable,
+            Kind::Kernel,
+            Kind::CompressedSwap,
+            Kind::Free,
+            Kind::Other,
+        ]
+        .map(|kind| match b.get(kind) {
+            Metric::Value(n) => Some(n >> 20),
             Metric::Missing(_) => None,
-        });
-        assert_eq!(sizes.iter().flatten().sum::<u64>(), b.total_bytes);
-        assert_eq!(b.get(Kind::Other), Metric::Value(sizes[7].unwrap()));
-        sizes.map(|n| n.map(|n| n >> 20))
+        })
+    }
+
+    #[test]
+    fn available_memory_is_what_linux_reports() {
+        // 2048 free, 6510 file cache and 400 of the kernel are 8958 MiB. Linux
+        // expects a little more here, so nothing is kept back.
+        let b = breakdown(&figures(&meminfo(&normal()), Ok(""), Ok(0)).unwrap());
+        assert_eq!(b.get(Kind::KeptByLinux), Metric::Value(0));
+        assert_eq!(b.available_bytes, 8958 << 20);
+        let mut m = normal();
+        set(&mut m, "Cached", 7600);
+        let b = breakdown(&figures(&meminfo(&m), Ok(""), Ok(0)).unwrap());
+        assert_eq!(b.get(Kind::KeptByLinux), Metric::Value(558 << 20));
+        assert_eq!(b.available_bytes, 9000 << 20);
+        assert_eq!(b.in_use_bytes, (16384 - 9000) << 20);
     }
 
     #[test]

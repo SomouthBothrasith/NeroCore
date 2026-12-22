@@ -84,7 +84,7 @@ struct Palette {
     red: Color,
     /// The groups of RAM in the order of [`Kind`]. Every pair stays apart for
     /// people with red-green colour blindness, which a test checks.
-    ram: [Color; 8],
+    ram: [Color; 9],
 }
 impl Palette {
     fn new(light: bool) -> Self {
@@ -114,11 +114,13 @@ impl Palette {
         .map(rgb);
         let ram = if light {
             [
-                0x315dc4, 0x21763c, 0x58290a, 0xa09600, 0x4e186c, 0x913f82, 0xc9d1de, 0x7b8798,
+                0x315dc4, 0x58290a, 0x4e186c, 0x913f82, 0x7b8798, 0x6cba96, 0xc9d1de, 0x21763c,
+                0xa09600,
             ]
         } else {
             [
-                0x86a7ff, 0x89da9b, 0x9d5c36, 0xe7bf4a, 0x8754ab, 0xb76c84, 0x4a5160, 0x99a2b0,
+                0x86a7ff, 0x9d5c36, 0x8754ab, 0xb76c84, 0x99a2b0, 0x78d2e4, 0x4a5160, 0x89da9b,
+                0xe7bf4a,
             ]
         }
         .map(rgb);

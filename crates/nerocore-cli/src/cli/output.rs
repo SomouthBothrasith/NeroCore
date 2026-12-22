@@ -580,7 +580,18 @@ pub fn history(page: nerocore_ipc::HistoryPage, as_json: bool) -> io::Result<()>
 pub fn memory(r: &Report, out: &mut impl Write) -> io::Result<()> {
     let b = &r.memory;
     writeln!(out, "Total RAM  {}", bytes(Metric::Value(b.total_bytes)))?;
+    let mut side = None;
     for g in &b.groups {
+        if side.replace(g.kind.available()) != Some(g.kind.available()) {
+            let (title, n) = if g.kind.available() {
+                ("AVAILABLE", b.available_bytes)
+            } else {
+                ("IN USE", b.in_use_bytes)
+            };
+            let share = format!("{:.1}%", b.percent(n));
+            let n = bytes(Metric::Value(n));
+            writeln!(out, "\n{title:<32}{n:>14}{share:>8}")?;
+        }
         let share = match g.bytes {
             Metric::Value(n) => format!("{:.1}%", b.percent(n)),
             Metric::Missing(_) => "—".into(),
@@ -828,6 +839,12 @@ mod tests {
         );
         assert!(text.contains("could not be checked: 2."), "{text}");
         assert!(text.contains("250.0 MiB   25.0%"), "{text}");
+        // The titles have the totals of the groups below them.
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s}: {text}"));
+        assert!(at("IN USE") < at("Apps") && at("Kept by Linux") < at("AVAILABLE"));
+        assert!(at("AVAILABLE") < at("File cache, can be freed"));
+        assert!(text.contains("900.0 MiB   90.0%"), "{text}");
+        assert!(text.contains("100.0 MiB   10.0%"), "{text}");
         assert!(text.contains("64.0 MiB of it is set aside as huge pages."));
         assert!(!text.contains("graphics drivers."), "{text}");
         // A group without figures shows the reason, not zero.

@@ -5,8 +5,9 @@ use nerocore_engine::{
     metrics::Unavailable,
 };
 
-/// The shortest time between an answer and the next request.
-const PERIOD: Duration = Duration::from_secs(5);
+/// The shortest time between an answer and the next request. Shorter than the
+/// time between two samples, so that the totals follow the cards above.
+const PERIOD: Duration = Duration::from_millis(1500);
 /// The same in low-resource mode.
 const LOW_PERIOD: Duration = Duration::from_secs(15);
 /// Folders listed below files in RAM.
@@ -227,15 +228,20 @@ impl App {
                 report,
             };
             card.bar(ui, open);
-            let groups = &report.memory.groups;
+            let b = &report.memory;
+            let split = b.groups.partition_point(|g| !g.kind.available());
+            let (used, available) = b.groups.split_at(split);
+            let used = ("In use", b.in_use_bytes, used);
+            let available = ("Available", b.available_bytes, available);
             // Below this width the longest label would be cut in two columns.
             if ui.available_width() < 800. {
-                card.list(ui, groups, open);
+                card.side(ui, used, open);
+                ui.add_space(6.);
+                card.side(ui, available, open);
             } else {
                 ui.columns(2, |cols| {
-                    let (first, second) = groups.split_at(groups.len() / 2);
-                    card.list(&mut cols[0], first, open);
-                    card.list(&mut cols[1], second, open);
+                    card.side(&mut cols[0], used, open);
+                    card.side(&mut cols[1], available, open);
                 });
             }
         });
@@ -305,6 +311,41 @@ impl Card<'_> {
                 response.on_hover_text(format!("{}  ·  {size}  ·  {share}", kind.label()));
             }
         }
+    }
+
+    /// A title with the total of the groups below it. The same figures as the
+    /// cards "RAM in use" and "Available RAM".
+    fn side(
+        &self,
+        ui: &mut Ui,
+        (title, bytes, groups): (&str, u64, &[Group]),
+        open: &mut Option<Kind>,
+    ) {
+        let p = self.p;
+        let ink = if self.current { p.text } else { p.dim };
+        let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), ROW));
+        let put = |x: f32, align: egui::Align2, text: String, color: Color| {
+            let font = egui::FontId::proportional(15.);
+            ui.painter()
+                .text(egui::pos2(x, rect.center().y), align, text, font, color);
+        };
+        let share = format!("{:.1}%", self.report.memory.percent(bytes));
+        put(
+            rect.left() + 6.,
+            egui::Align2::LEFT_CENTER,
+            title.into(),
+            ink,
+        );
+        put(
+            rect.right() - 64.,
+            egui::Align2::RIGHT_CENTER,
+            size(Some(bytes)),
+            ink,
+        );
+        put(rect.right() - 8., egui::Align2::RIGHT_CENTER, share, p.dim);
+        let line = egui::Stroke::new(1_f32, p.border);
+        ui.painter().hline(rect.x_range(), rect.bottom(), line);
+        self.list(ui, groups, open);
     }
 
     fn list(&self, ui: &mut Ui, groups: &[Group], open: &mut Option<Kind>) {
