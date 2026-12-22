@@ -1,0 +1,85 @@
+# Questions and answers
+
+## Why is my RAM full?
+
+Often it is not. Linux uses free RAM to keep copies of files, because reading them from RAM is much faster than from the disk. This is the **file cache**. When an app needs the RAM, Linux gives it back at once.
+
+So look at **Available RAM**, not at **Free**. If plenty is available, everything is fine. If little is available, look at **Largest apps** on the Dashboard, or run `nerocore apps`.
+
+## Why is "Available" 7.5 GB, but "Free" only 1.8 GB?
+
+Both are right. **Free** is RAM that nobody uses right now. **Available** is what your apps can still get:
+
+> Available = free RAM + file cache and other memory that Linux gives back at once
+
+For example, 1.8 GB free and 5.7 GB of cache make 7.5 GB available. **Where did my RAM go?** on the Dashboard shows this. The rows under **Available** add up to the **Available RAM** card. The rows under **In use** add up to the **RAM in use** card.
+
+One row is called **Kept by Linux**. It is cache and free RAM that Linux needs for itself, so it counts as in use.
+
+## Why is there no button to free RAM?
+
+Because it would not help you. Such a button can only throw away the file cache, which Linux gives back anyway when it is needed. Afterwards your computer must read the files from the disk again and is slower. Or the button moves apps to swap, which makes the apps slower.
+
+These things do help:
+
+- Close an app that you do not need. **Largest apps** shows the biggest ones.
+- Give a big app or job a limit with **Open app with limit…** or `nerocore run --limit 8G -- COMMAND`.
+- Delete large files in `/tmp`. On many systems, this folder is in RAM. Select **Files in RAM and shared memory** on the Dashboard to see how much it uses.
+
+## Did NeroCore close my app?
+
+Not unless you allowed it. NeroCore closes apps only if you turned on the freeze guard or automatic recovery, or if you asked for it yourself. All of this is off at first. To check:
+
+- **Recent recovery** on the Dashboard, or `nerocore audit`, lists what NeroCore did.
+- The message "Linux ended a program" means that Linux did it, not NeroCore. Linux does this when memory runs out.
+- An app or job that you started with a memory limit can be ended by Linux when it reaches that limit.
+- Other tools, such as systemd-oomd and earlyoom, can close apps too. `nerocore doctor` shows which ones run.
+
+If you turned on [incident records](history.md#incident-records) before, **What happened?** on the History page can tell more. An app can also crash for a reason that has nothing to do with memory.
+
+## My computer froze. What can I do?
+
+1. Turn on **Record what happens during memory shortages** in Settings. After the next freeze, **What happened?** on the History page shows which app grew the most.
+2. Start the app that uses too much with a [memory limit](desktop.md#open-an-app-with-a-limit).
+3. If it still happens, read about the [freeze guard](recovery.md#freeze-guard). It closes your largest app before memory runs out completely, and unsaved work in that app is lost. It is off by default.
+
+NeroCore cannot prevent every freeze. Some freezes have nothing to do with memory.
+
+## What happens to my data?
+
+It stays on your computer. NeroCore has no account and no online service, and it sends nothing. Only programs of your own user can ask the monitoring service.
+
+| What | Where | Names in it? |
+| --- | --- | --- |
+| Settings | `~/.config/nerocore` | Yes, the apps in your rules and your protected apps |
+| History, for 7 days: times, sizes, process numbers | `~/.local/state/nerocore/history` | No |
+| Lists of warnings and of actions | `~/.local/state/nerocore/logs` | No |
+| Incident records, for 30 days. Off by default | `~/.local/state/nerocore/incidents` | Yes, names of apps, but no paths or window titles |
+
+A desktop warning can show the names of up to three apps. You can turn off history, records and warnings in Settings. `nerocore incidents delete` deletes the records. To delete everything, see [remove](install.md#remove).
+
+## Why is the freeze guard unavailable?
+
+The freeze guard must know which processes belong to an app, so that it never ends a part of your desktop. For this, the desktop must start each app in its own "scope" of systemd. `nerocore doctor` shows the reason:
+
+- **Your desktop does not start apps in their own scopes.** GNOME and KDE Plasma do. On other desktops, use an app launcher that does.
+- **cgroup v2 is missing.** Your Linux is old or uses old settings. The freeze guard cannot work there.
+- **It is not Linux.** The freeze guard is for Linux only.
+
+Everything else in NeroCore still works. You can also limit a single app or job, see [commands](commands.md#run-a-big-job-with-a-memory-limit).
+
+## Why do some apps have a `~`?
+
+Then the size is an estimate. Linux does not measure this app as a whole, so NeroCore adds up its processes, and memory that they share counts more than once. The real size is usually smaller.
+
+## The app says "NeroCore was updated". What now?
+
+The old version still runs in the background. Select **Restart monitoring**, or run `nerocore-gui --quit; nerocore daemon restart`. Your settings and history are kept. See [update](install.md#update).
+
+## How do I report a problem?
+
+1. Open **Settings** in the desktop app and select **Copy diagnostics…**, or run `nerocore doctor --report`.
+2. Read the text. It leaves out names of people, computers, apps, files and folders. Nothing is sent by NeroCore.
+3. Open a [new issue](https://github.com/SomouthBothrasith/NeroCore/issues/new/choose), paste the text and describe what happened.
+
+Issues are public. Do not post the output of `nerocore doctor` without `--report`, because it can contain your user name. See [what is in the diagnostics](desktop.md#diagnostics-for-a-bug-report).

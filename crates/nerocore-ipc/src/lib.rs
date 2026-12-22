@@ -7,6 +7,7 @@ pub mod local;
 
 use nerocore_engine::{
     breakdown,
+    diagnostics::{Daemon, NoDaemon},
     metrics::{Metric, Unavailable},
     snapshot::{ProcessSnapshot, SystemSnapshot},
 };
@@ -122,6 +123,39 @@ pub struct Status {
     pub scan_interval_ms: u64,
     pub guard: GuardStatus,
     pub killers: KillerStatus,
+}
+
+/// The part of an answer that belongs in a [diagnostics report]. The texts
+/// with names, such as the largest apps, are left out here.
+///
+/// [diagnostics report]: nerocore_engine::diagnostics
+pub fn diagnostics(answer: &io::Result<Box<Status>>) -> Result<Daemon<'_>, NoDaemon> {
+    let s = answer
+        .as_ref()
+        .map_err(|e| match (other_version(e), e.kind()) {
+            (Some(OtherVersion(version)), _) => NoDaemon::OtherVersion(version),
+            (_, io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => NoDaemon::NotRunning,
+            _ => NoDaemon::Failed,
+        })?;
+    Ok(Daemon {
+        uptime: s.uptime,
+        metrics: s.latest.as_ref().map(|sample| &sample.data),
+        pressure: s.pressure.as_ref(),
+        interval_ms: s.interval_ms,
+        sample_age: s.sample_age,
+        collection_error: s.collection_error,
+        processes: s.process_count,
+        process_age: s.process_age,
+        scan_error: s.scan_error,
+        truncated: s.truncated,
+        pressure_events: s.native_pressure_events,
+        safe_defaults: s.config_fallback,
+        guard_unavailable: s.guard.unavailable.as_deref(),
+        guard_stopped: s.guard.stopped.as_deref(),
+        guard_lock_warning: s.guard.lock_warning.as_deref(),
+        killers: &s.killers.tools,
+        kernel_kills: s.killers.kernel_kills,
+    })
 }
 
 /// What else ends programs when memory runs low. The kernel's total since the

@@ -307,3 +307,64 @@ fn a_daemon_of_the_old_version_is_named_and_restarted_only_after_confirmation() 
     assert_eq!((code, text.trim()), (Some(0), "Monitoring stopped"));
     daemon.join().unwrap();
 }
+
+/// Every place that this program reads is named after a made-up person, app or
+/// project. `doctor` shows some of them, the report none.
+#[test]
+fn the_report_for_bug_reports_hides_private_data() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("zanele-home");
+    let dir = |name: &str| {
+        let path = home.join(name).join("nerocore");
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let config = dir("zanele-config").join("config.toml");
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_nerocore"))
+            .env("HOME", &home)
+            .env("USER", "zanele")
+            .env("HOSTNAME", "zanele-pc")
+            .env("XDG_CONFIG_HOME", home.join("zanele-config"))
+            .env("XDG_STATE_HOME", home.join("zanele-state"))
+            .env("XDG_CACHE_HOME", home.join("zanele-cache"))
+            .env("XDG_DATA_HOME", home.join("zanele-data"))
+            .env("XDG_RUNTIME_DIR", home.join("zanele-run"))
+            .env("XDG_CURRENT_DESKTOP", "zanele-desktop")
+            .env("XDG_SESSION_TYPE", "zanele-session")
+            .arg("doctor")
+            .args(args)
+            .output()
+            .unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        (output.status.code(), String::from_utf8(text).unwrap())
+    };
+    let rule = r#"version = 1
+[policy]
+protected = ["/home/zanele/bin/diary-app"]
+[[policy.rules]]
+name = "diary-app"
+executables = ["/home/zanele/bin/diary-app"]
+"#;
+    let broken = format!("{rule}zanele-setting = 'diary-app'\n");
+    for (text, want) in [
+        (rule, "Rules: 1, protected apps: 1"),
+        (&broken, "it has a setting that this version does not know"),
+        ("name = 'diary-app", "(line 1)"),
+    ] {
+        std::fs::write(&config, text).unwrap();
+        assert!(run(&[]).1.contains("zanele"));
+        let (code, plain) = run(&["--report"]);
+        assert_eq!(code, Some(0), "{plain}");
+        let (_, json) = run(&["--report", "--json"]);
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(json["report"], plain);
+        assert!(plain.contains(want), "missing {want:?} in:\n{plain}");
+        assert!(plain.contains("Monitoring: not running"), "{plain}");
+        assert!(plain.contains("XDG_CONFIG_HOME"), "{plain}");
+        for private in ["zanele", "diary", "/home", "/tmp"] {
+            assert!(!plain.contains(private), "{private:?} in:\n{plain}");
+        }
+        assert!(!plain.contains(temp.path().to_str().unwrap()));
+    }
+}

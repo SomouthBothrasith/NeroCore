@@ -2,7 +2,50 @@
 
 **Recovery can lose unsaved work.** NeroCore ships with automation disabled and dry-run enabled. It never acts on a process unless a rule explicitly approves that action for that executable. Preview every policy with `nerocore recover --dry-run` before enabling live actions.
 
-Implementation: [planner](../crates/nerocore-engine/src/recovery.rs), [rules](../crates/nerocore-engine/src/rules.rs), [daemon authorization](../crates/nerocore-daemon/src/control.rs), [Linux actions](../crates/nerocore-platform/src/linux/control.rs).
+Implementation: [planner](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-engine/src/recovery.rs), [rules](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-engine/src/rules.rs), [daemon authorization](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-daemon/src/control.rs), [Linux actions](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-platform/src/linux/control.rs).
+
+## Rules and commands
+
+Start with an advisory rule. Use the exact absolute executable shown by `nerocore --json processes`. Replace the example path with your application's path. A path approval also applies to future binaries at that path. Avoid approving shared interpreters, shells or launchers.
+
+```sh
+nerocore rules add --name renderer --exe /opt/renderer/bin/renderer --soft-mib 2048 --track-children
+nerocore rules list
+nerocore processes
+nerocore recover --dry-run
+nerocore protect /opt/renderer/bin/renderer
+nerocore unprotect /opt/renderer/bin/renderer
+nerocore automation pause
+nerocore automation resume
+nerocore audit
+nerocore guard show
+nerocore guard enable --dry-run
+```
+
+Repeat `--exe` to define a group. A rule may have `--hard-mib`, `--no-warn`, `--protected`, or `--disabled-until` with a Unix timestamp. Protection always wins. `unprotect` clears a separate path override and cannot remove protection defined inside a rule. Use the configuration file and restart to edit or remove rules. Child tracking adds same-user descendants to RSS estimates and inherited protection. It never grants permission to act on them.
+
+**Recovery can lose unsaved work.** Review every action and use dry-run before enabling live operations. `rules add --action` accepts repeatable approvals for `release`, `pause`, `close`, `terminate` and `enforce`. Pause and termination require `--disposable`. Pausing can stall work without freeing RAM. Termination can corrupt files. The default settings in a version 1 configuration are shown below.
+
+```toml
+[automation]
+enabled = false
+paused = false
+dry_run = true
+allow_termination = false
+grace_seconds = 15
+cooldown_seconds = 60
+max_actions = 3
+window_seconds = 300
+```
+
+Live actions require `enabled = true`, `dry_run = false` and an unpaused daemon. Resuming preserves the other switches. Pressure-based recovery also requires a fresh shortage, an accepted desktop warning, a grace period and an eligible rule. Disabling desktop notifications prevents pressure-based actions. Only confident Emergency pressure and explicit global termination permission can unlock approved termination. Pause or disable leaves monitoring active.
+
+- `recover --dry-run` previews up to 32 matched instances. Use `recover --dry-run --pid PID --action ACTION` for a specific step.
+- `recover --pid PID --start-ticks TICKS --action ACTION` previews, asks for confirmation and rechecks the target. Use creation ticks from the scan or preview. Manual requests use the same checks as automatic recovery. With `--yes` the caller accepts the risks without a prompt.
+- `budget --pid PID` reports scope eligibility, current limits in bytes and PSI availability. Thresholds stay advisory unless limits are explicitly applied. Enforcement requires a dedicated existing single-process user scope, a rule with `--scope nerocore-NAME.scope --action enforce --accept-limit-risk` and a confirmed `recover` request with `--action enforce`. This separate operation does not require memory pressure. Limits can cause stalls, allocation failures or workload termination. They affect the entire scope until changed or the scope ends. Recheck after any failure because a write can partially succeed.
+- `audit` shows the latest 256 recovery events, independent of optional graph history. Dispatch success gives no guarantee that memory was freed. The next sample records observed headroom. See below for Linux eligibility, cooperative requests and audit retention.
+
+The Linux freeze guard is off by default. If you enable it, NeroCore can close or kill an eligible application without asking when memory is nearly exhausted. It can end the whole application if its processes share one scope and program. Unsaved work will be lost. `nerocore guard enable` asks for confirmation. `guard set` changes its thresholds, `guard disable` turns it off and the global pause stops it. It works only on Linux desktops that start each application in its own systemd scope, and `nerocore doctor` explains when it cannot act. Near its threshold the daemon samples up to ten times a second, and the guard keeps its code in RAM within your memory lock limit. In [1 GiB guest tests](validation.md#freeze-guard-under-real-memory-pressure), the protected heartbeat survived but sometimes ran late. Pressure outside the user's application scopes still triggered the kernel's OOM killer. See [below](#freeze-guard).
 
 ## Gates
 

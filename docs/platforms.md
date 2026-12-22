@@ -24,9 +24,9 @@ The release archive needs glibc 2.35 or newer. It was tested in clean containers
 | Ubuntu 26.04 LTS | 2.43 | All tests passed |
 | Fedora 45 | 2.44 | All tests passed |
 
-The tests start all four programs, install the archive, run `status`, `memory`, `apps` and `doctor` against a daemon, restart it, open the dashboard and remove everything again. They use temporary folders, no network, a virtual X display and software rendering. Run them with [test-archive.sh](../packaging/linux/test-archive.sh).
+The tests start all four programs, install the archive, run `status`, `memory`, `apps` and `doctor` against a daemon, restart it, open the dashboard and remove everything again. They use temporary folders, no network, a virtual X display and software rendering. Run them with [test-archive.sh](https://github.com/SomouthBothrasith/NeroCore/blob/main/packaging/linux/test-archive.sh).
 
-The `.deb` package was tested on the Ubuntu and Debian systems, and the `.rpm` package on Fedora. The package manager installs the package with its dependencies. Then a normal user runs the programs, a package with a higher version replaces it while the daemon and the dashboard run, and the package is removed. Only user files may be left. lintian and rpmlint also run on Debian and Fedora. Run these tests with [test-packages.sh](../packaging/linux/test-packages.sh).
+The `.deb` package was tested on the Ubuntu and Debian systems, and the `.rpm` package on Fedora. The package manager installs the package with its dependencies. Then a normal user runs the programs, a package with a higher version replaces it while the daemon and the dashboard run, and the package is removed. Only user files may be left. lintian and rpmlint also run on Debian and Fedora. Run these tests with [test-packages.sh](https://github.com/SomouthBothrasith/NeroCore/blob/main/packaging/linux/test-packages.sh).
 
 On Debian 13 the package was also tested once in a container with a systemd user session. `nerocore daemon start` used the service in `/usr/lib/systemd/user`, also after an update.
 
@@ -42,7 +42,7 @@ The build fails if a program needs a newer glibc or a library that is not listed
   - On X11: libX11, libX11-xcb, libxcb, libXcursor, libXi, libXrender, libxkbcommon and libxkbcommon-x11, and libEGL or libGL.
   - On Wayland: libwayland-client, libwayland-egl, libxkbcommon and libEGL.
 
-[test.Dockerfile](../packaging/linux/container/test.Dockerfile) has the package names for Ubuntu, Debian and Fedora. The packages require the libraries of the first two points. They recommend those of the dashboard, which package managers also install by default, so that the daemon and the command line fit on a system without a desktop.
+[test.Dockerfile](https://github.com/SomouthBothrasith/NeroCore/blob/main/packaging/linux/container/test.Dockerfile) has the package names for Ubuntu, Debian and Fedora. The packages require the libraries of the first two points. They recommend those of the dashboard, which package managers also install by default, so that the daemon and the command line fit on a system without a desktop.
 
 ### Kernel features
 

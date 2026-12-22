@@ -9,6 +9,10 @@ pub struct View {
     pub import: String,
     pub export: String,
     agent: Option<(Instant, String)>,
+    /// Makes the diagnostics text. Tests replace it, because it reads the
+    /// settings file and asks the daemon of this user.
+    pub collect: fn(&Path) -> String,
+    report: Option<Receiver<String>>,
 }
 impl View {
     pub fn new() -> Self {
@@ -20,9 +24,31 @@ impl View {
             import: String::new(),
             export: home.join("nerocore-config.toml").display().to_string(),
             agent: None,
+            collect: diagnostics,
+            report: None,
         }
     }
 }
+
+/// The same text as `nerocore doctor --report`.
+fn diagnostics(runtime: &Path) -> String {
+    use nerocore_ipc::{Request, local::query};
+    let paths = match Paths::discover() {
+        Ok(paths) => paths,
+        Err(e) => return format!("The diagnostics could not be read: {:?}", e.kind()),
+    };
+    let answer = query(runtime, Request::Status).and_then(|r| match r {
+        Response::Status(s) => Ok(s),
+        _ => Err(std::io::Error::other("invalid status response")),
+    });
+    let pid = answer.as_ref().ok().map(|s| s.pid);
+    nerocore_engine::diagnostics::report(
+        &nerocore_platform::diagnostics::local(&paths, pid),
+        &nerocore_ipc::diagnostics(&answer),
+    )
+}
+
+const ISSUES: &str = "github.com/SomouthBothrasith/NeroCore/issues";
 
 #[cfg(target_os = "linux")]
 const ENTRY: &str = "org.nerocore.NeroCore.desktop";
@@ -383,7 +409,68 @@ impl App {
         });
         self.footer(ui);
         self.transfer(ui);
+        self.help(ui);
         self.about(ui);
+    }
+
+    fn help(&mut self, ui: &mut Ui) {
+        let p = self.p;
+        let reading = self.prefs.report.is_some();
+        section(
+            ui,
+            p,
+            "Help and bug reports",
+            "Diagnostics are a short text about NeroCore and this computer for a bug report. They leave out names of people, apps, files and folders. You see the text before you copy it, and nothing is sent anywhere.",
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let label = if reading {
+                        "Reading…"
+                    } else {
+                        "Copy diagnostics…"
+                    };
+                    if ui.add_enabled(!reading, egui::Button::new(label)).clicked() {
+                        let (tx, rx) = mpsc::sync_channel(1);
+                        let (collect, runtime) = (self.prefs.collect, self.runtime.clone());
+                        let ctx = ui.ctx().clone();
+                        // It waits for the daemon and systemd.
+                        std::thread::spawn(move || {
+                            if tx.send(collect(&runtime)).is_ok() {
+                                ctx.request_repaint();
+                            }
+                        });
+                        self.prefs.report = Some(rx);
+                    }
+                    let clean = self.draft == self.saved;
+                    if ui
+                        .add_enabled(clean, egui::Button::new("Show the welcome screen"))
+                        .on_disabled_hover_text("Save or discard your changes first")
+                        .clicked()
+                        && let Ok(paths) = Paths::discover()
+                    {
+                        self.welcome = Some(welcome::View::new(welcome::seen_file(&paths)));
+                    }
+                });
+                ui.label(format!("Report a problem or an idea: {ISSUES}"));
+            },
+        );
+    }
+
+    /// Show the diagnostics text once it is ready.
+    pub(super) fn show_report(&mut self) {
+        if self.dialog.is_some() {
+            return;
+        }
+        match self.prefs.report.as_ref().map(Receiver::try_recv) {
+            Some(Ok(text)) => {
+                self.prefs.report = None;
+                self.dialog = Some(Dialog::Report(text));
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.prefs.report = None;
+                self.notify("The diagnostics could not be read.", true);
+            }
+            _ => {}
+        }
     }
 
     fn transfer(&mut self, ui: &mut Ui) {

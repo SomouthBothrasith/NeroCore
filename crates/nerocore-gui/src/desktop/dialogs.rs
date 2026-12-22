@@ -22,6 +22,8 @@ pub enum Dialog {
     Resume,
     Stop,
     Reset,
+    /// The diagnostics text, shown before it can be copied.
+    Report(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -489,6 +491,34 @@ impl App {
                     );
                     buttons(ui, "Stop monitoring", true)
                 }
+                Dialog::Report(text) => {
+                    ui.label(Text::new("Diagnostics for a bug report").size(19.).strong());
+                    ui.label("This is the whole text. Read it before you copy it. Nothing is sent anywhere.");
+                    let height = (ui.ctx().content_rect().height() - 230.).max(120.);
+                    egui::Frame::new().fill(p.bg).inner_margin(10).show(ui, |ui| {
+                        // Nothing of the text may be out of sight without a sign.
+                        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                        let area = egui::ScrollArea::vertical()
+                            .max_height(height)
+                            .min_scrolled_height(height);
+                        area.show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(egui::Label::new(text.as_str()).selectable(true));
+                        });
+                    });
+                    let mut out = None;
+                    ui.horizontal(|ui| {
+                        if ui.button("Copy").clicked() {
+                            ui.ctx().copy_text(text.clone());
+                            self.notify("Diagnostics copied. Paste them into your bug report.", false);
+                            out = Some(false);
+                        }
+                        if ui.button("Close").clicked() {
+                            out = Some(false);
+                        }
+                    });
+                    out
+                }
                 Dialog::Reset => {
                     ui.label(Text::new("Reset to defaults").size(19.).strong());
                     ui.label(
@@ -531,7 +561,7 @@ impl App {
                 self.draft = Config::default();
                 self.notify("Defaults loaded into the editor. Save to apply.", false);
             }
-            Dialog::Rule(_) => {}
+            Dialog::Rule(_) | Dialog::Report(_) => {}
         }
     }
 }

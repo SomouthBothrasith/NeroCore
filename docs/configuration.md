@@ -8,7 +8,9 @@ NeroCore needs no configuration file. Without one it monitors and warns only. Ru
 | Windows, experimental | `%APPDATA%\NeroCore\nerocore\config\config.toml` |
 | macOS, experimental | `~/Library/Application Support/org.NeroCore.nerocore/config.toml` |
 
-Unknown keys, out-of-range values and files over 64 KiB are rejected. A rejected file stays on disk untouched. The daemon then runs with the safe defaults below and `status`, `doctor` and the dashboard report the fallback. Rules, protection, automation switches and incident recording changed through the CLI or dashboard apply immediately. Other changes apply when the daemon restarts. Saving through NeroCore rewrites the file, drops comments and leaves out `[incidents]` while it is off, so that [older versions](../README.md#go-back-to-an-older-version) can read the file. While the daemon runs with safe defaults because the file was rejected, it deletes no history.
+Restart the daemon to load changes that you made in an editor. The desktop Settings page updates preferences through the daemon.
+
+Unknown keys, out-of-range values and files over 64 KiB are rejected. A rejected file stays on disk untouched. The daemon then runs with the safe defaults below and `status`, `doctor` and the dashboard report the fallback. Rules, protection, automation switches and incident recording changed through the CLI or dashboard apply immediately. Other changes apply when the daemon restarts. Saving through NeroCore rewrites the file, drops comments and leaves out `[incidents]` while it is off, so that [older versions](install.md#go-back-to-an-older-version) can read the file. While the daemon runs with safe defaults because the file was rejected, it deletes no history.
 
 ## Defaults and limits
 
@@ -96,6 +98,10 @@ The freeze guard's thresholds are shares of total RAM, kept between 128 MiB and 
 `nerocore incidents` and **What happened?** on the History page explain the records.
 
 Kill messages of the kernel and systemd-oomd come from the system journal, if your user may read it (group `systemd-journal`, `adm` or `wheel`). See [incident records](architecture.md#incident-records) for the format.
+
+## How often NeroCore measures
+
+Normal system updates run every two seconds. Process scans run every 15 seconds by default. Native memory stalls can trigger earlier updates. Private memory is expensive to measure, so only a rotating subset of processes receives a private-byte measurement each scan. See the [architecture](architecture.md) for metric definitions, IPC and limits.
 
 ## Rules
 
