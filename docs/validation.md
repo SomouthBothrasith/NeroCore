@@ -58,19 +58,19 @@ Recovery runs from the first observed reading below 128 MiB available until at l
 
 ### Several actions in one shortage
 
-This case checks that the guard goes on after an action that helped, and stops when enough memory is free. Seven applications of 220 MiB and a smaller one, each in its own scope, leave about 80 MiB available in a 2 GiB guest without swap. The guard then starts, with thresholds raised to 20% and 10% so that one application is not enough. It ran on 2026-12-22, after 0.1.0.
+This case checks that the guard goes on after an action that helped, and stops when enough memory is free. Seven applications of 220 MiB and a smaller one, each in its own scope, leave about 80 MiB available in a 2 GiB guest without swap. The guard then starts, with thresholds raised to 20% and 10% so that one application is not enough. It ran on 2026-12-22 with a build of 0.1.1.
 
 | Daemon | Runs | Applications ended | Signals | Memory recovered | Max gap ms | Gaps >20 ms |
 | --- | ---: | ---: | --- | --- | ---: | ---: |
 | 0.1.0 | 1 | 1 | KILL | No | – | – |
-| Current | 3 | 2 each | KILL, then TERM | Yes | 123, 206, 172 | 29, 24, 29 |
+| 0.1.1 | 3 | 2 each | KILL, then TERM | Yes | 123, 206, 172 | 29, 24, 29 |
 
 The kernel's OOM killer never ran, and the protected heartbeat survived but ran late. In one run, the first 220 MiB application raised available memory by only 38 MiB at first, because Linux held another 193 MiB on per-CPU free lists. The guard therefore counts these lists after its first action.
 
 ### Findings
 
 - The protected heartbeat exited normally in all 16 trials. Every recorded victim was a workload process. In the six eligible guard trials the kernel OOM counter stayed at zero. Both three-process applications ended as a unit.
-- An instant spike is a race that the guard often loses. In reruns on 2026-12-22, 0.1.0 and the current daemon gave the same result: without swap the kernel's OOM killer acted first in all 8 boots of each, and with swap in 3 of 6 boots of each. The table shows single boots in which the guard won. The kernel ended the workload in the reruns, and the heartbeat survived. The guard helps with memory that fills over seconds, as in the leak and multi-process cases.
+- An instant spike is a race that the guard often loses. In reruns on 2026-12-22, 0.1.0 and 0.1.1 gave the same result: without swap the kernel's OOM killer acted first in all 8 boots of each, and with swap in 3 of 6 boots of each. The table shows single boots in which the guard won. The kernel ended the workload in the reruns, and the heartbeat survived. The guard helps with memory that fills over seconds, as in the leak and multi-process cases.
 - The guard did not keep the heartbeat on time in every trial. Its longest observed gap was 219.5 ms. Even the unprotected baseline had gaps. These trials cannot establish that the guard prevents desktop freezes.
 - The guard had no eligible victim when the load ran outside the user's scopes. It left the protected process alone and the kernel killed the allocator.
 - With swap, the guest sometimes reported zero available memory while waiting for swap to fill, and NeroCore used SIGKILL. Multi-second recovery times include the wait for swap.

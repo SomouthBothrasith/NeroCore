@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 — 2026-12-22
+
+Reliability fixes. Stop the running daemon before updating. Settings and history are kept.
 
 - Fixed false High and Critical warnings while plenty of RAM was free. Short memory stalls, such as reading back swapped data, now reach only Elevated unless headroom is limited. See the [pressure algorithm](docs/pressure.md#levels).
 - An installed daemon on Linux now runs as a systemd user service. systemd restarts it after a crash, and closing the terminal or launcher that started it no longer ends it. A daemon you stop stays stopped. Without systemd, with custom XDG folders and in development builds, it still starts directly. `nerocore doctor` shows which one is in use.
