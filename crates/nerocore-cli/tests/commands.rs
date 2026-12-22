@@ -30,3 +30,50 @@ fn config_and_failure_codes_without_any_daemon() {
         assert!(run(args, code)["error"].is_string());
     }
 }
+
+/// With its own XDG folders, a client must not even ask the user's real
+/// systemd manager, whose service would be another daemon.
+#[test]
+fn isolated_start_never_calls_systemctl() {
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let log = root.join("systemctl.log");
+    let bin = root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let fake = bin.join("systemctl");
+    fs::write(
+        &fake,
+        format!("#!/bin/sh\necho \"$*\" >>{}\n", log.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_nerocore"))
+            .env("PATH", &path)
+            .env("XDG_RUNTIME_DIR", root.join("run"))
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_STATE_HOME", root.join("state"))
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let started = run(&["daemon", "start"]);
+    let doctor = run(&["doctor"]);
+    let stopped = run(&["daemon", "stop", "--yes"]);
+    assert!(!log.exists(), "{}", fs::read_to_string(&log).unwrap());
+    // The daemon is a sibling only when the whole workspace was built.
+    if Path::new(env!("CARGO_BIN_EXE_nerocore"))
+        .with_file_name("nerocore-daemon")
+        .exists()
+    {
+        assert!(started.status.success() && stopped.status.success());
+        let doctor: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+        assert_eq!(doctor["service"], false);
+        let reason = doctor["direct_start_reason"].as_str().unwrap();
+        assert!(reason.contains("XDG_RUNTIME_DIR"), "{reason}");
+    }
+}

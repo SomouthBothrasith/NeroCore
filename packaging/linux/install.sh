@@ -4,7 +4,7 @@
 #   ./install.sh                  installs under ~/.local
 #   PREFIX=/opt/nerocore ./install.sh
 #
-# Nothing is started and no configuration is written.
+# Nothing is started or enabled and no configuration is written.
 # Remove the installation with $PREFIX/share/nerocore/uninstall.sh.
 set -eu
 
@@ -31,6 +31,7 @@ esac
 bindir=$prefix/bin
 appdir=$prefix/share/applications
 icondir=$prefix/share/icons/hicolor/scalable/apps
+unitdir=$prefix/share/systemd/user
 docdir=$prefix/share/doc/nerocore
 datadir=$prefix/share/nerocore
 
@@ -49,7 +50,7 @@ if [ -x "$bindir/nerocore" ] && "$bindir/nerocore" status >/dev/null 2>&1; then
     exit 1
 fi
 
-mkdir -p "$bindir" "$appdir" "$icondir" "$docdir" "$datadir"
+mkdir -p "$bindir" "$appdir" "$icondir" "$unitdir" "$docdir" "$datadir"
 
 # Copy beside the destination, then rename, so a running copy is never
 # overwritten in place.
@@ -72,6 +73,9 @@ sed -e "s|@BINDIR@|$bindir|g" -e "s|@ICON@|$icondir/org.nerocore.NeroCore.svg|g"
     "$here/share/applications/org.nerocore.NeroCore.desktop" >"$datadir/desktop.tmp"
 put "$datadir/desktop.tmp" "$appdir/org.nerocore.NeroCore.desktop" 0644
 rm -f -- "$datadir/desktop.tmp"
+sed -e "s|@BINDIR@|$bindir|g" "$here/share/systemd/user/nerocore.service" >"$datadir/unit.tmp"
+put "$datadir/unit.tmp" "$unitdir/nerocore.service" 0644
+rm -f -- "$datadir/unit.tmp"
 (cd "$here/share/doc/nerocore" && find . -type f) | LC_ALL=C sort | while IFS= read -r f; do
     f=${f#./}
     mkdir -p "$docdir/$(dirname -- "$f")"
@@ -79,6 +83,9 @@ rm -f -- "$datadir/desktop.tmp"
 done
 put "$here/uninstall.sh" "$datadir/uninstall.sh" 0755
 mv -f -- "$datadir/manifest.new" "$datadir/manifest"
+# Let a running systemd user manager see the unit. Without one, the daemon
+# starts directly.
+systemctl --user daemon-reload >/dev/null 2>&1 || true
 
 echo "Installed NeroCore in $prefix"
 case ":$PATH:" in

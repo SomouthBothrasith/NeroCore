@@ -3,7 +3,6 @@ use nerocore_ipc::{Request, Response, local::query};
 use std::{
     io::{self, IsTerminal, Write},
     path::Path,
-    process::Stdio,
     thread,
     time::{Duration, Instant},
 };
@@ -48,29 +47,12 @@ fn start(dir: &Path) -> io::Result<u32> {
     if let Ok(s) = status(dir) {
         return Ok(s.pid);
     }
-    let mut cmd = nerocore_platform::background("nerocore-daemon")?;
-    let exe = std::path::PathBuf::from(cmd.get_program());
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| {
-            io::Error::other(format!(
-                "could not launch {} ({e}). Build both binaries with cargo build --workspace",
-                exe.display()
-            ))
-        })?;
+    let mut daemon = nerocore_platform::daemon::start(|_| {})?;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if let Some(code) = child.try_wait()? {
-            return Err(io::Error::other(format!(
-                "daemon exited during startup ({code}). Run {} in the foreground for details",
-                exe.display()
-            )));
-        }
+        let pid = daemon.pid()?;
         if let Ok(s) = status(dir)
-            && s.pid == child.id()
+            && Some(s.pid) == pid
             && s.sequence > 0
             && s.process_age.is_some()
         {

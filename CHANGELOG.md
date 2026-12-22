@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- An installed daemon on Linux now runs as a systemd user service. systemd restarts it after a crash, and closing the terminal or launcher that started it no longer ends it. A daemon you stop stays stopped. Without systemd, with custom XDG folders and in development builds, it still starts directly. `nerocore doctor` shows which one is in use.
 - Fixed protection being lost when a protected program is upgraded while it runs. The freeze guard could end it, and rule-based recovery could act on its children despite `track_children`. Budgets now count such a program too.
 - Fixed a long memory shortage filling the recovery audit with a repeated decision every second, which pushed out records of real actions.
 - Fixed the experimental macOS daemon failing requests that had not fully arrived when it accepted the connection.

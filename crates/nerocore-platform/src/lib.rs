@@ -62,6 +62,7 @@ pub trait Capabilities {
 pub mod storage;
 
 pub mod control;
+pub mod daemon;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "linux")]

@@ -28,6 +28,7 @@ The Linux column describes the tested implementation. The Windows and macOS colu
 | Budget | Advisory or verified delegated cgroup v2 controls | Advisory or verified existing named Job Object commit cap. No assignment or limit changes | Advisory only |
 | Recovery | Cooperative release and eligible opt-in Linux actions | Cooperative release only | Cooperative release only |
 | Warnings | Session D-Bus | Windows toast | UserNotifications with an authorized application bundle. Unbundled daemon skips delivery |
+| Restart after a crash | systemd user service for an installed copy | Unavailable | Unavailable |
 | Freeze guard | Applications in their own systemd user scopes | Unavailable | Unavailable |
 
 ## Cooperative release

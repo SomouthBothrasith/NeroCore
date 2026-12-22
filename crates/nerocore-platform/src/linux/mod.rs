@@ -2,6 +2,7 @@
 mod budget;
 pub mod control;
 mod process;
+pub mod service;
 mod system;
 pub use process::Processes;
 pub use system::System;

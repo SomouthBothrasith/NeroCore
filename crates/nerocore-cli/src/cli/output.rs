@@ -61,6 +61,20 @@ fn guard_step(kill: bool, processes: u32) -> String {
     }
 }
 
+/// Whether systemd looks after the daemon. `direct_reason` says why a new
+/// start would not use the service.
+pub fn service(service: Option<bool>, direct_reason: Option<&str>) -> Option<String> {
+    Some(match (service?, direct_reason) {
+        (true, _) => "Service  yes. systemd restarts the daemon after a crash.".into(),
+        (false, Some(reason)) => {
+            format!("Service  no. Nothing restarts the daemon after a crash ({reason}).")
+        }
+        (false, None) => {
+            "Service  no. Run 'nerocore daemon restart' to run the daemon as a service.".into()
+        }
+    })
+}
+
 /// The freeze guard's state, thresholds, support and last action.
 pub fn guard(g: &GuardStatus, out: &mut impl Write) -> io::Result<()> {
     writeln!(out, "Freeze guard  {}", guard_state(g))?;
