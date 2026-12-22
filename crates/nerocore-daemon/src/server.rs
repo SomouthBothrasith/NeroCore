@@ -4,8 +4,8 @@ use nerocore_engine::{config::Monitor, metrics::Metric};
 use nerocore_ipc::local::short_of_resources;
 use nerocore_ipc::local::{Stream, set_timeout};
 use nerocore_ipc::{
-    KillerStatus, ProcessList, Request, Response, Status, confirm_stop, local::Endpoint, receive,
-    refuse, send_response,
+    KillerStatus, Operation, ProcessList, Request, Response, Status, confirm_stop, local::Endpoint,
+    receive, refuse, send_response,
 };
 use nerocore_platform::native::now;
 use std::{
@@ -180,6 +180,14 @@ impl Service {
         };
         match request {
             Request::Control(op) => {
+                // Saving can wait for a slow disk, most of all when memory is
+                // short. The guard must not go on meanwhile.
+                if matches!(*op, Operation::Pause { paused: true, .. })
+                    && let Ok(mut plan) = self.shared.guard_plan.lock()
+                    && let Some(plan) = plan.as_mut()
+                {
+                    plan.paused = true;
+                }
                 let result = self
                     .control
                     .lock()
@@ -335,6 +343,7 @@ impl Service {
 mod tests {
     use super::*;
     use nerocore_engine::config::Config;
+    use nerocore_ipc::{Operation, read_response, send_request};
     use nerocore_platform::storage::Paths;
     use std::{io::Write, os::unix::net::UnixStream, time::Instant};
 
@@ -375,5 +384,41 @@ mod tests {
             start.elapsed()
         );
         sender.join().unwrap();
+    }
+
+    #[test]
+    fn a_pause_reaches_the_guard_while_the_settings_are_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = service(dir.path());
+        let shared = service.shared.clone();
+        let plan = |paused| {
+            Some(crate::guard::Plan {
+                guard: Default::default(),
+                paused,
+                policy: Default::default(),
+            })
+        };
+        *shared.guard_plan.lock().unwrap() = plan(false);
+        // As while the recovery worker waits for a slow disk.
+        let control = service.control.clone();
+        let busy = control.lock().unwrap();
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let worker = thread::spawn(move || service.handle(server));
+        let pause = Operation::Pause {
+            paused: true,
+            confirmed: false,
+        };
+        send_request(&mut client, Request::Control(Box::new(pause))).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while *shared.guard_plan.lock().unwrap() != plan(true) {
+            assert!(Instant::now() < deadline, "the guard still runs");
+            thread::sleep(Duration::from_millis(5));
+        }
+        drop(busy);
+        let Response::Rules { automation, .. } = read_response(&mut client).unwrap() else {
+            panic!()
+        };
+        assert!(automation.paused);
+        worker.join().unwrap().unwrap();
     }
 }
