@@ -8,9 +8,10 @@ Version 0.2.0 is a Linux x86_64 release candidate. Windows and macOS integration
 
 The release archive contains the four programs, a desktop entry, a systemd user service and the documentation. Installation needs no root access, network or language runtime. Requirements:
 
-- x86_64 Linux with glibc 2.43 or newer. Older distributions must build from source.
+- x86_64 Linux with glibc 2.35 or newer, such as Ubuntu 22.04. The archive was tested on the [systems listed here](docs/platforms.md#tested-linux-systems). Older distributions must build from source.
+- The D-Bus library `libdbus-1.so.3`, which desktop distributions include. The daemon does not start without it.
 - A D-Bus session notification service for desktop warnings. Pressure-based recovery is disabled without one.
-- OpenGL with a Wayland or X11 session for the dashboard. The tray icon needs a StatusNotifierItem host.
+- OpenGL with a Wayland or X11 session for the dashboard, and [its libraries](docs/platforms.md#libraries). The tray icon needs a StatusNotifierItem host.
 - PSI (`/proc/pressure/memory`) for stall evidence. Without it, pressure confidence relies on RAM, swap and fault counters.
 
 ```sh
@@ -75,7 +76,7 @@ cargo build --workspace --release --locked
 
 Ctrl+C closes the monitor while the daemon continues. Run `./target/release/nerocore daemon stop` to stop monitoring. Stop and restart prompt for confirmation. Use `--yes` to confirm in a script. To run in the foreground, start `./target/release/nerocore-daemon` directly.
 
-To build the release archive, run `packaging/linux/build.sh`. It writes `dist/nerocore-VERSION-TARGET.tar.gz`, a checksum file and BUILDINFO with the toolchain and input hashes. A rebuild with the same source, Cargo.lock, toolchain and `SOURCE_DATE_EPOCH` produces the same archive.
+To build an archive for your own system, run `packaging/linux/build.sh`. The programs in it may not start on older distributions. Release archives come from `packaging/linux/build-container.sh`, which needs Docker and runs the same script on Ubuntu 22.04. Both write `dist/nerocore-VERSION-TARGET.tar.gz`, a checksum file and BUILDINFO with the toolchain and input hashes. A rebuild with the same source, Cargo.lock, toolchain, build system and `SOURCE_DATE_EPOCH` produces the same archive.
 
 ## Commands
 

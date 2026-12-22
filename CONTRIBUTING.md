@@ -17,15 +17,17 @@ Update Cargo.lock intentionally when dependencies change. Describe the test envi
 ## Releases
 
 1. Run the five checks above on the host, then `cargo check` and `cargo clippy` with `--target` for `x86_64-pc-windows-msvc`, `aarch64-apple-darwin` and `x86_64-apple-darwin`. CI runs the five checks on Linux, Windows and both macOS architectures.
-2. Build twice with separate Cargo target directories. Use the same `SOURCE_DATE_EPOCH` for both builds (the script uses the latest commit time when available). Record the archive checksum and `BUILDINFO`.
+2. Build the release archive twice in the container, with separate Cargo target directories. This needs Docker. The build fails if a program needs a newer glibc than 2.35 or an [unlisted library](docs/platforms.md#libraries). Use the same `SOURCE_DATE_EPOCH` for both builds (the script uses the latest commit time when available). Record the archive checksum and `BUILDINFO`.
 
    ```sh
-   packaging/linux/build.sh target/package-a
-   CARGO_TARGET_DIR="$PWD/target/package-rebuild" packaging/linux/build.sh target/package-b
+   packaging/linux/build-container.sh target/package-a
+   CARGO_TARGET_DIR="$PWD/target/container-rebuild" packaging/linux/build-container.sh target/package-b
    cmp target/package-a/*.tar.gz target/package-b/*.tar.gz
    ```
 
-3. Test a trusted local archive using Xvfb, Mesa software rendering and unprivileged user and network namespaces. The verifier checks the sibling checksum file, installs into a temporary home, exercises defaults, the service file, dry run, restart and reconnection, then tests removal with and without `--purge`.
+   The [Dockerfile](packaging/linux/container/Dockerfile) pins the base image, the date of the Ubuntu packages and the Rust version. Update them together.
+
+3. Test the archive on every [listed distribution](docs/platforms.md#tested-linux-systems) with `packaging/linux/test-archive.sh target/package-a/*.tar.gz`. It runs the verifier below in containers without a network. To run the verifier on the host, use Xvfb, Mesa software rendering and unprivileged user and network namespaces. The verifier checks the sibling checksum file, installs into a temporary home, exercises defaults, the service file, dry run, restart and reconnection, then tests removal with and without `--purge`.
 
    ```sh
    cargo build --release --locked -p nerocore-cli --example linux_package

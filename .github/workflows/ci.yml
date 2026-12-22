@@ -59,16 +59,33 @@ jobs:
           ./target/release/nerocore daemon stop --yes
           trap - EXIT
 
-      - name: Verify the Linux release archive offline
+      # For people who build for their own system, without a container.
+      - name: Verify a locally built Linux archive offline
         if: runner.os == 'Linux'
-        timeout-minutes: 35
+        timeout-minutes: 25
         shell: bash
         run: |
           set -euo pipefail
           cargo build --release --locked -p nerocore-cli --example linux_package
           packaging/linux/build.sh target/package-a
-          CARGO_TARGET_DIR="$PWD/target/package-rebuild" packaging/linux/build.sh target/package-b
-          cmp target/package-{a,b}/*.tar.gz
           # Only namespace creation needs root. Drop it before executing project code.
           sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups -- \
             timeout 90 "$PWD/target/release/examples/linux_package" "$PWD"/target/package-a/*.tar.gz
+
+  # The release archive, built on the oldest supported distribution.
+  linux-archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Also fails if a program needs a newer glibc or an unexpected library.
+      - name: Build the release archive twice and compare
+        run: |
+          packaging/linux/build-container.sh target/archive-a
+          CARGO_TARGET_DIR="$PWD/target/container-rebuild" packaging/linux/build-container.sh target/archive-b
+          cmp target/archive-a/*.tar.gz target/archive-b/*.tar.gz
+      # The oldest supported system and the newest one tested.
+      - name: Start the programs on Ubuntu 22.04 and Fedora 45
+        run: packaging/linux/test-archive.sh target/archive-a/*.tar.gz ubuntu:22.04 fedora:45

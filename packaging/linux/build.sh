@@ -8,6 +8,9 @@
 # lacks a locked dependency. The archive is deterministic for a given source
 # tree, Cargo.lock, toolchain and SOURCE_DATE_EPOCH: build paths are remapped
 # and archive metadata is normalized. BUILDINFO records the inputs.
+#
+# Programs built on a new system may not start on an older one. Releases are
+# built by build-container.sh, which runs this script on an old distribution.
 set -eu
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -122,6 +125,8 @@ notices=$stage/share/doc/nerocore/THIRD-PARTY-LICENSES.txt
     echo "rustflags: --remap-path-prefix=<source>=/nerocore --remap-path-prefix=<cargo home>=/cargo --remap-path-prefix=<sysroot>=/rust --remap-path-prefix=<target dir>=/target"
     cargo -V
     rustc -vV
+    echo "c library: $(getconf GNU_LIBC_VERSION 2>/dev/null || echo unknown)"
+    echo "c compiler: $(cc --version 2>/dev/null | head -n 1)"
     echo "binaries:"
     (cd "$stage/bin" && sha256sum nerocore nerocore-daemon nerocore-gui nerocore-agent | sed 's/^/  /')
 } >"$stage/share/doc/nerocore/BUILDINFO"

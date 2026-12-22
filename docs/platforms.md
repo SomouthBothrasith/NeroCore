@@ -5,12 +5,53 @@ Linux is the tested platform. The Windows and macOS adapters have passed cross-t
 | Platform | Architecture | Evidence |
 | --- | --- | --- |
 | Arch Linux, kernel 7.3 | x86_64 | Native tests, including real RAM and process reads |
+| Other Linux distributions | x86_64 | Release archive tested in containers. See [below](#tested-linux-systems) |
 | Windows 10 | x86_64 | MSVC target checked from Linux. Native runtime unverified |
 | Windows 11 | x86_64 | Same MSVC target. Native runtime unverified |
 | macOS | arm64 | Darwin target checked from Linux. Native runtime unverified |
 | macOS | x86_64 | Darwin target checked from Linux. Native runtime unverified |
 
 Other OS and architecture combinations are unverified.
+
+## Tested Linux systems
+
+The release archive needs glibc 2.35 or newer. It was tested in clean containers of these systems, which share the kernel of the Arch Linux test computer.
+
+| System | glibc | Result |
+| --- | --- | --- |
+| Ubuntu 22.04 LTS | 2.35 | All tests passed |
+| Debian 13 | 2.41 | All tests passed |
+| Ubuntu 26.04 LTS | 2.43 | All tests passed |
+| Fedora 45 | 2.44 | All tests passed |
+
+The tests start all four programs, install the archive, run `status`, `memory`, `apps` and `doctor` against a daemon, restart it, open the dashboard and remove everything again. They use temporary folders, no network, a virtual X display and software rendering. Run them with [test-archive.sh](../packaging/linux/test-archive.sh).
+
+On Ubuntu 22.04 the dashboard was also opened once in Weston, a Wayland compositor. A container has no systemd user session, notification service, tray host or graphics card, so the service, warnings, tray icon and freeze guard were not tested on these systems. Their own kernels were not tested either.
+
+### Libraries
+
+The build fails if a program needs a newer glibc or a library that is not listed here.
+
+- All four programs need glibc and `libgcc_s.so.1`.
+- `nerocore-daemon` also needs `libdbus-1.so.3`.
+- `nerocore-gui` also opens the libraries of the display while it starts, and names the missing ones if it cannot:
+  - On X11: libX11, libX11-xcb, libxcb, libXcursor, libXi, libXrender, libxkbcommon and libxkbcommon-x11, and libEGL or libGL.
+  - On Wayland: libwayland-client, libwayland-egl, libxkbcommon and libEGL.
+
+[test.Dockerfile](../packaging/linux/container/test.Dockerfile) has the package names for Ubuntu, Debian and Fedora.
+
+### Kernel features
+
+NeroCore checks for these features while it runs. Without one, it still runs and does less.
+
+| Feature | Linux | Without it |
+| --- | --- | --- |
+| Memory stall figures (PSI) | 4.20, if enabled | Pressure relies on RAM, swap and fault counters with lower confidence |
+| Memory stall events for normal users | 6.4 | Readings follow the normal interval only. `nerocore doctor` shows `Native pressure events  false` |
+| cgroup v2 with systemd user units | | Memory per app is an estimate. The freeze guard and budgets explain why they cannot act |
+| `cgroup.kill` | 5.14 | The freeze guard kills the checked processes of an app one by one |
+| `process_mrelease` | 5.15 | Memory of a killed app is freed when the kernel gets to it |
+| Newer figures in `/proc/meminfo` | varies | `nerocore memory` names each missing figure and counts its memory under Other |
 
 ## Capability matrix
 
