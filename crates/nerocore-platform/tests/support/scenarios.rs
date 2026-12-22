@@ -241,15 +241,22 @@ fn potential_leak() {
 }
 #[test]
 fn swap_thrashing() {
-    let t = simulate((0..5).map(|i| SystemMetrics {
-        swap_in_bytes_total: Metric::Value(i * 8 * MIB),
-        swap_out_bytes_total: Metric::Value(i * 8 * MIB),
-        major_faults_total: Metric::Value(i * 300),
-        ..ram(8192, 4096)
-    }));
+    let run = |available| {
+        simulate((0..5).map(|i| SystemMetrics {
+            swap_in_bytes_total: Metric::Value(i * 8 * MIB),
+            swap_out_bytes_total: Metric::Value(i * 8 * MIB),
+            major_faults_total: Metric::Value(i * 300),
+            ..ram(8192, available)
+        }))
+    };
+    let t = run(1900);
     assert_eq!(t.last().level, Level::High);
     assert!(t.last().reason.contains("thrashing"));
     assert_eq!(t.count(), 0);
+    // The same traffic with half of RAM free is not a shortage.
+    let t = run(4096);
+    assert_eq!(t.last().level, Level::Elevated);
+    assert!(!t.last().warrants_warning());
 }
 #[test]
 fn healthy_high_utilization() {
