@@ -107,6 +107,16 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// A thread panicked while it changed something that status, a pause or
+    /// the guard need.
+    fn damaged(&self) -> bool {
+        self.state.is_poisoned()
+            || self.processes.is_poisoned()
+            || self.guard.is_poisoned()
+            || self.guard_plan.is_poisoned()
+            || self.guard_records.is_poisoned()
+    }
+
     fn guard_interval(&self, sample: &SystemSnapshot) -> Option<Duration> {
         if self.guard_trigger.load(Ordering::Acquire) == 0 {
             return None;
@@ -300,9 +310,24 @@ fn scan_loop(
 }
 
 pub fn run(config: Config, shared: Shared, control: crate::control::Handle) -> io::Result<()> {
+    let paths = nerocore_platform::storage::Paths::discover()?;
+    run_with(config, paths, shared, control, |_shared, _observer| {
+        #[cfg(target_os = "linux")]
+        return crate::guard::spawn(_shared, _observer.guard_notices()).map(Some);
+        #[cfg(not(target_os = "linux"))]
+        Ok(None)
+    })
+}
+
+fn run_with(
+    config: Config,
+    paths: nerocore_platform::storage::Paths,
+    shared: Shared,
+    control: crate::control::Handle,
+    guard: impl FnOnce(Shared, &Observer) -> io::Result<Option<thread::JoinHandle<()>>>,
+) -> io::Result<()> {
     let scan_age = Duration::from_millis(config.monitor.process_interval_ms * 2);
     let mut schedule = Schedule::new(config.monitor);
-    let paths = nerocore_platform::storage::Paths::discover()?;
     let (log, journal) = history::start(config.history, &paths, shared.journal.clone())?;
     shared.incidents.enable(config.incidents.enabled);
     let (mut incidents, incident_writer) = incidents::start(
@@ -318,17 +343,34 @@ pub fn run(config: Config, shared: Shared, control: crate::control::Handle) -> i
     let max_age = schedule.intervals[0] * 2;
     let (tx, rx) = mpsc::sync_channel(1);
     let worker = shared.clone();
-    let rules = control.clone();
+    let (rules, policy) = (control.clone(), control.clone());
     let warnings = observer.budget_warnings();
     let scanner = thread::Builder::new()
         .name("process-scan".into())
-        .spawn(move || scan_loop(rx, worker, config.growth, log, rules, warnings))?;
+        .spawn(move || scan_loop(rx, worker, config.growth, log, policy, warnings))?;
     let recovery = crate::control::spawn(control, shared.clone())?;
-    #[cfg(target_os = "linux")]
-    let guard = crate::guard::spawn(shared.clone(), observer.guard_notices())?;
+    let guard = guard(shared.clone(), &observer)?;
     let mut urgent_until = Duration::ZERO;
     let mut pending: Option<PressureSignal> = None;
     while !shared.stop.load(Ordering::Relaxed) {
+        // Never go on without a worker, or with settings that nobody can
+        // change. Clients would still show that the user is protected. systemd
+        // restarts the service, and everyone else sees that nothing runs.
+        let workers = [&scanner, &recovery, &journal, &incident_writer];
+        let ended = workers
+            .into_iter()
+            .chain(&guard)
+            .find(|worker| worker.is_finished())
+            .map(|worker| worker.thread().name().unwrap_or("worker").to_owned())
+            .or_else(|| (rules.is_poisoned() || shared.damaged()).then(|| "request".into()));
+        // Workers also end when they are asked to.
+        if let Some(name) = ended
+            && !shared.stop.load(Ordering::Acquire)
+        {
+            return Err(io::Error::other(format!(
+                "monitoring stopped because its {name} thread failed"
+            )));
+        }
         let at = now();
         let (sample, scan) = schedule.due(at, classifier.level() as usize);
         if scan {
@@ -435,8 +477,7 @@ pub fn run(config: Config, shared: Shared, control: crate::control::Handle) -> i
     recovery
         .join()
         .map_err(|_| io::Error::other("recovery worker failed"))?;
-    #[cfg(target_os = "linux")]
-    {
+    if let Some(guard) = guard {
         guard.thread().unpark();
         guard
             .join()
@@ -488,6 +529,66 @@ mod tests {
             assert_eq!(s.due(clock.now(), level), (false, false));
         }
     }
+    /// Run the daemon's threads in a temporary folder. `start` replaces the
+    /// guard. Returns the result, and whether the daemon ended by itself.
+    fn run_isolated(
+        start: impl FnOnce(Shared, crate::control::Handle) -> Option<thread::JoinHandle<()>>,
+    ) -> (io::Result<()>, bool) {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = |name: &str| tmp.path().join(name);
+        let paths = nerocore_platform::storage::Paths {
+            config: folder("config.toml"),
+            logs: folder("logs"),
+            history: folder("history"),
+            incidents: folder("incidents"),
+            runtime: folder("run"),
+        };
+        let mut config = Config::default();
+        config.notifications.enabled = false;
+        let shared = Shared::default();
+        let control = crate::control::Controller::native(&paths, config.clone());
+        let stop = shared.stop.clone();
+        let (done, finished) = mpsc::channel::<()>();
+        let watchdog = thread::spawn(move || {
+            let late = finished.recv_timeout(Duration::from_secs(5)).is_err();
+            stop.store(true, Ordering::Release);
+            !late
+        });
+        let handle = control.clone();
+        let result = run_with(config, paths, shared, control, |shared, _| {
+            Ok(start(shared, handle))
+        });
+        let _ = done.send(());
+        (result, watchdog.join().unwrap())
+    }
+
+    #[test]
+    fn the_daemon_ends_when_a_worker_dies() {
+        // Otherwise the status would still say that the guard is on.
+        let (result, by_itself) =
+            run_isolated(|_, _| Some(thread::spawn(|| panic!("a test ends the guard"))));
+        assert!(by_itself && result.is_err());
+        // A panic in a request leaves the settings locked for good, so that
+        // no pause could reach the guard.
+        let (result, by_itself) = run_isolated(|_, control| {
+            let request = thread::spawn(move || {
+                let _held = control.lock();
+                panic!("a test ends a request");
+            });
+            assert!(request.join().is_err());
+            None
+        });
+        assert!(by_itself && result.is_err());
+        // An ordinary stop is not a failure, or systemd would restart it.
+        let (result, by_itself) = run_isolated(|shared, _| {
+            Some(thread::spawn(move || {
+                thread::sleep(Duration::from_millis(300));
+                shared.stop.store(true, Ordering::Release);
+            }))
+        });
+        assert!(by_itself && result.is_ok(), "{result:?}");
+    }
+
     #[test]
     fn a_busy_guard_plan_cannot_delay_the_sampler() {
         let shared = Shared::default();
