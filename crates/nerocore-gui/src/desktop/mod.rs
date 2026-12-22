@@ -21,6 +21,7 @@ mod records;
 mod seal;
 mod settings;
 mod tray;
+mod update;
 use client::{Client, Job, Message};
 use eframe::egui::{self, Color32 as Color, RichText as Text, Ui, Vec2};
 use egui_phosphor::regular as icon;
@@ -592,6 +593,8 @@ struct App {
     banner: String,
     failed: bool,
     offline: String,
+    /// Set while the daemon that runs has another version.
+    update: Option<update::Step>,
     dialog: Option<dialogs::Dialog>,
     decisions: Vec<Decision>,
     budget: Option<(ProcessIdentity, nerocore_engine::budget::Report)>,
@@ -628,6 +631,7 @@ impl App {
             banner: String::new(),
             failed: false,
             offline: "Connecting to daemon…".into(),
+            update: None,
             dialog: None,
             decisions: Vec::new(),
             budget: None,
@@ -761,6 +765,7 @@ impl App {
                 }
                 self.received = Instant::now();
                 self.offline.clear();
+                self.update = None;
                 if let Some(value) = s.latest.and_then(|x| val(x.data.utilization_bps))
                     && s.collection_error.is_none()
                 {
@@ -788,7 +793,14 @@ impl App {
                 self.release.after_work(Instant::now());
             }
             Message::Memory(at, answer) => self.ram.receive(at, answer),
-            Message::Offline(s) => self.offline = s,
+            Message::Offline(s) => {
+                self.offline = s;
+                self.update = None;
+            }
+            Message::OtherVersion(s) => {
+                self.offline = s;
+                self.update.get_or_insert(update::Step::Offer);
+            }
             Message::Budget(target, report) => {
                 if self.procs.selected == Some(target.identity)
                     && self.scan.as_ref().is_some_and(|s| {
@@ -1030,7 +1042,11 @@ impl App {
                                 &self.offline
                             },
                         );
-                        if !self.offline.is_empty() && ui.button("Start monitoring").clicked() {
+                        if let Some(step) = self.update {
+                            self.offer_restart(ui, step);
+                        } else if !self.offline.is_empty()
+                            && ui.button("Start monitoring").clicked()
+                        {
                             self.act(Job::Start);
                         }
                     });

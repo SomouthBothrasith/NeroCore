@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Stop the running daemon before updating. Settings and history are kept.
+Settings, rules, protected apps and history are kept. Run `nerocore-gui --quit; nerocore daemon stop` before updating. See [Update](README.md#update), also before going back to an older version.
 
 - Added `nerocore run --limit 8G -- make -j12`, which runs a command with a memory limit, so that a big job cannot fill the RAM. The command never starts without its limit, and its exit code is kept. Linux with systemd only. See [how it works](docs/recovery.md#run-a-command-with-a-memory-limit).
 - The messages about programs that Linux ended no longer say that NeroCore had no part in it, because the limit that was reached can be one you set with NeroCore.
@@ -13,6 +13,10 @@ Stop the running daemon before updating. Settings and history are kept.
 - **Where did my RAM go?** and `nerocore memory` now have two parts, **In use** and **Available**, with the same totals as the cards at the top of the Dashboard. The part of the file cache that Linux does not give away has its own row, **Kept by Linux**. Before, the used rows added up to less than **RAM in use**.
 - The Linux release archive now needs glibc 2.35 instead of 2.43, so it starts on Ubuntu 22.04 and newer distributions. See the [tested systems](docs/platforms.md#tested-linux-systems).
 - Fixed the desktop app crashing at start on X11 when libxkbcommon-x11 is not installed. It now says which libraries are missing.
+- After an update while NeroCore runs, the desktop app and `nerocore` now say "NeroCore was updated. Restart monitoring to finish." instead of a protocol error. **Restart monitoring** and `nerocore daemon restart` replace the old daemon, also that of 0.1.0, 0.1.1 and 0.2.0, and ask first. A desktop app or tray of these versions that is still open says "Daemon unavailable" and must be closed and opened again.
+- The settings file now contains the setting for incident records only while it is on, so that 0.2.0 can still read the file.
+- If the settings file cannot be read, the daemon no longer deletes history that is older than the default 7 days.
+- When starting the service, NeroCore now lets systemd read a service file that an update replaced.
 - All four programs now have `--help` and `--version`. Before, `nerocore-daemon --help` started monitoring.
 
 ## 0.2.0 — 2026-12-22

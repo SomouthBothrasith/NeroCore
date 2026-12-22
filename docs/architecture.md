@@ -76,13 +76,32 @@ Each connection carries one request. A subscription streams status until disconn
 | --- | --- |
 | Transport | Unix socket `daemon.sock` in a private runtime directory on Linux and macOS. Named pipes restricted to the account and logon session on Windows. No network socket. |
 | Access | Runtime directory 0700, socket 0600 and peer credential check. Only the same user may connect. |
-| Framing | 4-byte big-endian length, then UTF-8 JSON `{"version": 9, "message": …}` |
+| Framing | 4-byte big-endian length, then UTF-8 JSON `{"version": 9, "message": …}`, the same in every version |
 | Limits | Requests 64 KiB, responses 8 MiB, 2-second socket timeouts, up to 65 seconds for subscription reads. |
 | Validation | Unknown versions, unknown fields, duplicate fields, malformed and truncated frames are rejected. |
 
 Requests are `status`, `processes`, `subscribe`, `history`, `memory`, `stop` and `control`. Control operations are `settings`, `list`, `add`, `protect`, `pause`, `preview`, `recover`, `budget`, `audit`, `update` and `run`. Operations that loosen safety (unprotect, resume, action approvals, live recovery and loosening settings) carry `confirmed: true` only after the client has asked the user. The daemon checks every request against its own state. A client cannot bypass disable, pause, dry-run or protection. Recovery requests pin PID, creation time and executable, and the daemon rejects them if any of these changed.
 
-The protocol version changes whenever a message changes. Upgrade the CLI, daemon and desktop together. See [the protocol source](../crates/nerocore-ipc/src/lib.rs) for message fields.
+The protocol version changes whenever a message changes. See [the protocol source](../crates/nerocore-ipc/src/lib.rs) for message fields.
+
+### Between versions
+
+After an update, the old daemon runs until it is restarted. The daemon answers in its own version, so a client recognizes another version by the number in the answer and says "NeroCore was updated. Restart monitoring to finish." It offers the restart and starts no second daemon.
+
+`{"version": N, "message": "stop"}` and its answer `"stopping"` are the same in every version and must never change. To restart, the client sends `stop` in the version of the running daemon, waits until the endpoint is gone and [starts](#starting-the-daemon) the installed one. It reaches exactly the process that answers on the private endpoint of this user. No process is searched for or signalled, so no other program can be stopped by mistake. If the answer is not a clear confirmation, the client reports an error and does nothing else.
+
+| Client | Daemon | What happens |
+| --- | --- | --- |
+| Any | Same version | Normal |
+| New | Older | The message above. The restart works. |
+| From version 9 | Newer | "This program is older than the running NeroCore." The restart works and starts the version of the client. |
+| 7 or 8 (0.1.0 to 0.2.0) | From version 9 | These clients read only their own version. The daemon therefore answers them in it. It accepts `stop` and refuses everything else with a text that `nerocore` prints. The old desktop app does not show it and says "Daemon unavailable". |
+
+Accepting `stop` from versions 7 and 8 gives no new right. The endpoint already admits only programs of the same user, who can also end the daemon with a signal. Requests that read data, change settings or act on a process always need the same version.
+
+### Files between versions
+
+The configuration is strict, so an old version refuses a file with a setting that it does not know, and all rules with it. NeroCore therefore writes settings that came after 0.2.0 only while they differ from their default. A refused file is never written. While the daemon runs with safe defaults for that reason, it also does not delete old history, because the limits of the user are unknown. Journals and incident records are read line by line, and unknown lines are skipped and kept. [`tests/upgrade.rs`](../crates/nerocore-daemon/tests/upgrade.rs) checks this with files of every released version.
 
 ## Memory breakdown
 

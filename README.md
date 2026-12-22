@@ -21,7 +21,7 @@ cd nerocore-0.2.0-x86_64-unknown-linux-gnu
 ./install.sh                     # or: PREFIX=/opt/nerocore ./install.sh
 ```
 
-The installer copies `nerocore`, `nerocore-daemon`, `nerocore-gui` and `nerocore-agent` to `~/.local/bin`, adds a NeroCore entry to the application menu, puts `nerocore.service` in `~/.local/share/systemd/user` and installs the documentation under `~/.local/share/doc/nerocore`. A normal install starts and enables nothing and writes no configuration. Stop a running daemon before upgrading. Install all four programs together, because the protocol version must match.
+The installer copies `nerocore`, `nerocore-daemon`, `nerocore-gui` and `nerocore-agent` to `~/.local/bin`, adds a NeroCore entry to the application menu, puts `nerocore.service` in `~/.local/share/systemd/user` and installs the documentation under `~/.local/share/doc/nerocore`. A normal install starts and enables nothing and writes no configuration. To install over an older version, see [Update](#update).
 
 ## First run
 
@@ -47,6 +47,33 @@ NeroCore starts the daemon directly, without automatic restarts, when:
 - systemd's user manager is not running, or it does not find the unit. It looks in `~/.local/share/systemd/user`, but not under a `PREFIX` such as `/opt/nerocore`.
 - The unit runs another copy of the daemon, as with a development build.
 - `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME` or `XDG_RUNTIME_DIR` is not at its default, or the session bus or `HOME` differs from the user manager's. The service would not see these values.
+
+## Update
+
+An update keeps settings, rules, protected apps, history and incident records. It never turns on automatic recovery, the freeze guard or incident recording. Close the desktop app and the tray, stop monitoring, install the new version and start monitoring again:
+
+```sh
+nerocore-gui --quit; nerocore daemon stop
+./install.sh                      # in the folder of the new version
+nerocore daemon start
+```
+
+The installer refuses to replace a version that is running. If the programs were replaced while NeroCore ran, monitoring continues with the old version. The desktop app and the `nerocore` commands that need the daemon then say "NeroCore was updated. Restart monitoring to finish." Select **Restart monitoring**, or run `nerocore-gui --quit; nerocore daemon restart`. Both ask first. An old desktop app that is still open cannot show this message. It says "Daemon unavailable" until you close it with `nerocore-gui --quit` and open it again.
+
+If the restart fails, run `systemctl --user stop nerocore.service` and then `nerocore daemon start`, or log out and in again.
+
+### Go back to an older version
+
+Install the older version in the same way. It reads the settings file as long as no setting in it is new. The only setting that 0.2.0 and older versions do not know is the one for [incident records](#incident-records), which is in the file only while it is on. **Turn off incident recording in the desktop app before you go back**, and run `nerocore incidents delete` if you do not want to keep the records. An older version neither reads nor deletes them.
+
+If you went back with recording on, `nerocore doctor` says "unknown field `incidents`". The old version then changes nothing in the file, but it runs with safe defaults: monitoring and warnings are on, automatic recovery and the freeze guard are off, and **your rules, protected apps and history limits do not apply**. With the default limits it deletes history that is older than 7 days or above 50 MB. If you keep more than that, first copy `~/.local/state/nerocore/history`. To repair the file, delete these two lines from `~/.config/nerocore/config.toml` and run `nerocore daemon restart`:
+
+```toml
+[incidents]
+enabled = true
+```
+
+Older versions skip events in the history that they do not know and keep them in the file.
 
 ## Remove
 

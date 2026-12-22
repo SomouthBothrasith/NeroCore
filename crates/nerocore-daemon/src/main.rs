@@ -33,7 +33,7 @@ fn main() -> std::io::Result<()> {
         flag,
     };
     let paths = Paths::discover()?;
-    let (config, warning) = load_or_safe(&paths.config);
+    let (mut config, warning) = load_or_safe(&paths.config);
     if let Some(e) = &warning {
         eprintln!("using safe defaults: {e}");
     }
@@ -50,6 +50,12 @@ fn main() -> std::io::Result<()> {
         &config.monitor,
         warning.is_some(),
     );
+    if warning.is_some() {
+        // The user may have chosen to keep more than the default. Do not
+        // delete it because the file cannot be read, as after going back from
+        // a newer version.
+        config.history.keep_all();
+    }
     let listener = std::sync::Arc::new(endpoint);
     let server_endpoint = listener.clone();
     let server = std::thread::Builder::new()

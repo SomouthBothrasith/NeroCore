@@ -34,6 +34,8 @@ struct State {
     active: String,
     sub: String,
     pid: u32,
+    /// The unit file changed since systemd read it.
+    stale: bool,
     /// The program, if the unit runs exactly one.
     program: Option<PathBuf>,
 }
@@ -132,13 +134,15 @@ pub(super) fn call(program: &[OsString], name: &str, args: &[&str]) -> Result<St
 }
 
 /// The service, if it is safe to use for the daemon at `exe`. The error says
-/// why the daemon must be started directly.
-pub(crate) fn find(exe: &Path) -> Result<Service, String> {
+/// why the daemon must be started directly. With `reload`, systemd first reads
+/// a unit file that an update replaced. That does not disturb what runs.
+pub(crate) fn find(exe: &Path, reload: bool) -> Result<Service, String> {
     choose(
         vec!["systemctl".into()],
         exe,
         geteuid().as_raw(),
         |name: &str| std::env::var_os(name),
+        reload,
     )
 }
 
@@ -147,6 +151,7 @@ fn choose(
     exe: &Path,
     uid: u32,
     env: impl Fn(&str) -> Option<OsString>,
+    reload: bool,
 ) -> Result<Service, String> {
     // Check the paths first. With overrides, systemctl may reach a user
     // manager that has nothing to do with this client.
@@ -158,7 +163,11 @@ fn choose(
     if ours != theirs {
         return Err("the systemd user manager has a different HOME or session bus".into());
     }
-    let state = service.show()?;
+    let mut state = service.show()?;
+    if reload && state.stale {
+        service.run(&["daemon-reload"])?;
+        state = service.show()?;
+    }
     if state.load != "loaded" {
         return Err(format!("{UNIT} is {}", state.load));
     }
@@ -193,7 +202,7 @@ impl Service {
         let text = self.run(&[
             "show",
             UNIT,
-            "--property=LoadState,ActiveState,SubState,MainPID,ExecStart",
+            "--property=LoadState,ActiveState,SubState,MainPID,NeedDaemonReload,ExecStart",
         ])?;
         let mut state = State::default();
         for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
@@ -202,6 +211,7 @@ impl Service {
                 "ActiveState" => state.active = value.into(),
                 "SubState" => state.sub = value.into(),
                 "MainPID" => state.pid = value.parse().unwrap_or(0),
+                "NeedDaemonReload" => state.stale = value == "yes",
                 // ExecStart={ path=/bin/x ; argv[]=/bin/x ; … }, once per command.
                 "ExecStart" => {
                     let mut paths = value.split("{ path=").skip(1);
@@ -312,10 +322,16 @@ esac
         }
         fn choose(&self, env: &[(&str, &str)]) -> Result<Service, String> {
             let systemctl = vec!["sh".into(), self.dir.path().join("systemctl").into()];
-            choose(systemctl, &self.exe, 1234, |name| {
-                let (_, value) = env.iter().rev().find(|(k, _)| *k == name)?;
-                Some(value.into())
-            })
+            choose(
+                systemctl,
+                &self.exe,
+                1234,
+                |name| {
+                    let (_, value) = env.iter().rev().find(|(k, _)| *k == name)?;
+                    Some(value.into())
+                },
+                true,
+            )
         }
         fn log(&self) -> String {
             fs::read_to_string(self.dir.path().join("log")).unwrap_or_default()
@@ -349,6 +365,34 @@ esac
             &show.replace(fake.exe.to_str().unwrap(), link.to_str().unwrap()),
         );
         fake.choose(&ENV).unwrap();
+    }
+
+    #[test]
+    fn a_unit_that_an_update_replaced_is_read_again() {
+        let fake = Fake::new();
+        let old = fs::read_to_string(fake.dir.path().join("show.1"))
+            .unwrap()
+            .replace(fake.exe.to_str().unwrap(), "/old/nerocore-daemon");
+        let new = fs::read_to_string(fake.dir.path().join("show.1")).unwrap();
+        let reset = || {
+            let _ = fs::remove_file(fake.dir.path().join("count"));
+            fake.write("log", "");
+            fake.write("show.1", &format!("{old}NeedDaemonReload=yes\n"));
+            fake.write("show.2", &format!("{new}NeedDaemonReload=no\n"));
+        };
+        reset();
+        fake.choose(&ENV).unwrap();
+        assert_eq!(fake.log().matches("daemon-reload\n").count(), 1);
+        // A check, as in the doctor, changes nothing.
+        reset();
+        let systemctl = vec!["sh".into(), fake.dir.path().join("systemctl").into()];
+        let env = |name: &str| ENV.iter().find(|e| e.0 == name).map(|e| e.1.into());
+        choose(systemctl, &fake.exe, 1234, env, false).unwrap_err();
+        assert!(!fake.log().contains("daemon-reload"));
+        // Nor does a start with a current unit.
+        fake.write("show.1", &new);
+        fake.choose(&ENV).unwrap();
+        assert!(!fake.log().contains("daemon-reload"));
     }
 
     #[test]
@@ -421,7 +465,7 @@ esac
         assert!(reason.contains("Failed to connect to bus"), "{reason}");
         let absent = vec!["/nonexistent/systemctl".into()];
         let env = |name: &str| ENV.iter().find(|e| e.0 == name).map(|e| e.1.into());
-        let reason = choose(absent, &fake.exe, 1234, env).unwrap_err();
+        let reason = choose(absent, &fake.exe, 1234, env, true).unwrap_err();
         assert!(reason.contains("could not run systemctl"), "{reason}");
         assert_eq!(fake.starts(), 0);
     }

@@ -48,5 +48,7 @@ NeroCore reduces the risk of a memory-exhaustion freeze. It cannot guarantee tha
 
 ## Upgrades
 
-- The IPC protocol version must match. Stop the daemon, then replace all programs together.
+- The desktop app, the command line and the daemon must have the same version. After an update, a restart of monitoring brings them together. See [Update](../README.md#update).
+- A desktop app or tray of 0.1.0 to 0.2.0 that is still open after the update says "Daemon unavailable". Close it and open it again.
+- 0.2.0 and older versions refuse a settings file in which incident recording is on. They then use safe defaults, without your rules and protected apps, and delete history older than 7 days. [Turn recording off](../README.md#go-back-to-an-older-version) before going back.
 - Saving settings from NeroCore rewrites the configuration file and drops comments.

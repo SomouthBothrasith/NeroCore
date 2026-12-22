@@ -34,6 +34,17 @@ Update Cargo.lock intentionally when dependencies change. Describe the test envi
    timeout 90 unshare --user --map-current-user --net target/release/examples/linux_package target/package-a/*.tar.gz
    ```
 
+   Then test updates from the released archives and going back. This needs no display. It also replaces the programs while the old daemon runs, as a package manager does.
+
+   ```sh
+   timeout 300 unshare --user --map-current-user --net target/release/examples/linux_package --upgrade target/package-a/*.tar.gz OLD.tar.gz...
+   packaging/linux/test-service.sh target/package-a/*.tar.gz OLD.tar.gz...
+   ```
+
+   The second command does the same with the systemd user service, in a container with its own systemd. Never run `--upgrade-service` of the verifier outside of it.
+
+   Add a folder with files of the new version to [`crates/nerocore-daemon/tests/samples`](crates/nerocore-daemon/tests/upgrade.rs), without real user data.
+
 4. Measure on a quiet host and record the hardware, OS and load. For write accounting, put `TMPDIR` on a disk-backed filesystem. The desktop checks use Cage and a private D-Bus session. Substitute an accessible render node for the GPU test.
 
    ```sh
