@@ -457,8 +457,16 @@ mod tests {
     fn a_running_app_can_be_protected_without_its_path() {
         let (mut app, _tx, jobs, ctx) = window();
         app.page = 2;
+        // The fixture's Unix paths are not absolute on Windows, and such a path
+        // cannot be protected.
+        let drive = if cfg!(windows) { "C:" } else { "" };
+        for row in &mut app.scan.as_mut().unwrap().rows {
+            if let Metric::Value(exe) = &mut row.data.executable {
+                *exe = format!("{drive}{}", exe.display()).into();
+            }
+        }
         press(&ctx, &mut app, "Protect an app that runs now…");
-        let path = Path::new("/usr/bin/app3");
+        let path = PathBuf::from(format!("{drive}/usr/bin/app3"));
         press(&ctx, &mut app, &format!("app3  ·  {}", path.display()));
         // Like every edit on this page, it waits for "Save changes".
         assert_eq!(app.draft.policy.protected, [path]);
