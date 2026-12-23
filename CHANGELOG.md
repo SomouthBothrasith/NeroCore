@@ -45,6 +45,7 @@ Settings, rules, protected apps and history are kept. Run `nerocore-gui --quit; 
 - The freeze guard and recovery rules now also work with apps that KDE Plasma 6 starts from its menu. Plasma starts them as services, so until now NeroCore could end none of them. Every protection applies as before. See [app services of KDE Plasma](docs/recovery.md#app-services-of-kde-plasma).
 - The freeze guard is no longer shown as ready while no process runs that it could end.
 - The freeze guard no longer ends one app after another when a program that it may not end takes the freed memory each time, such as a system service. It stops after the first app and names that program.
+- During a shortage, the Dashboard no longer suggests to close a part of the desktop, such as plasmashell. A new window no longer reaches under the panel of KDE Plasma on small screens.
 - Fixed a rule with `track_children` making recovery refuse every app on desktops with systemd, whether or not the app belonged to that rule.
 - Fixed the tray icon missing after login when the panel starts later than NeroCore, for example Waybar or the icon extension of GNOME. The icon also comes back when the panel restarts.
 - Fixed app names that were cut after 15 letters, such as `gnome-calculato`, in lists, messages and incident records.
