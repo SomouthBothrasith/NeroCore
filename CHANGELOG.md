@@ -39,6 +39,7 @@ Settings, rules, protected apps and history are kept. Run `nerocore-gui --quit; 
 - Fixed app names that were cut after 15 letters, such as `gnome-calculato`, in lists, messages and incident records.
 - Unsaved settings can no longer be missed. A bar with **Save changes** and **Discard** stays in sight on every page while there are any, and closing the window asks first.
 - **Starting monitoring…** and similar messages now go away by themselves when monitoring runs. If it does not start, the app says why.
+- Desktop messages now have NeroCore's icon and belong to its menu entry, so desktops such as GNOME can list NeroCore in their notification settings.
 
 ## 0.2.0 — 2026-12-22
 

@@ -50,7 +50,7 @@ The daemon manages up to 14 threads on Linux and 13 elsewhere, including the mai
 | `process-scan` | Scans processes, measures apps, looks for other out-of-memory killers, scores growth, sums budgets | One pending scan request. Up to 4096 rows and 512 apps per batch. |
 | `recovery` | Plans and authorizes recovery and dispatches approved actions | Woken immediately on a rise to Critical or Emergency, otherwise once a second. |
 | `freeze-guard` | Checks severe shortages independently on Linux | Off by default. When armed, a busy guard plan makes the sampler retry at the fastest interval (100 ms) without waiting for the lock. |
-| `desktop-warning` | Delivers desktop warnings | Three queued notices and one in flight. At most one is about kernel kills and one about an [earlier shortage](#explaining-records), so they cannot take the place of a pressure warning. A two-second D-Bus timeout. |
+| `desktop-warning` | Delivers desktop warnings | Three queued notices and one in flight. At most one is about kernel kills and one about an [earlier shortage](#explaining-records), so they cannot take the place of a pressure warning. A two-second D-Bus timeout. The connection stays open after the first message, because GNOME removes the messages of an app that left the bus. |
 | `history` | Writes the history and audit journals | 64-record queue. Overflow is counted and dropped. |
 | `incidents` | Writes, expires and completes the [incident records](#incident-records) | 64-message queue. Overflow is counted and dropped. Idle while recording is off, except for an hourly check for expired records. |
 | `local-ipc` | Accepts client connections | Up to 6 concurrent client threads, including up to 4 subscriptions. |
