@@ -61,6 +61,7 @@ impl App {
         self.draft_base = self.saved.fingerprint();
         self.light = self.saved.ui.theme == Theme::Light;
         self.banner.clear();
+        self.outdated = None;
     }
 
     /// Closing the window would lose the edits, so ask first. The window then

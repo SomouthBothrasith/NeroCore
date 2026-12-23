@@ -311,6 +311,64 @@ fn daemon_restart_and_stale_connection_are_shown() {
 }
 
 #[test]
+fn messages_about_starting_go_away_when_monitoring_answers() {
+    let (mut app, tx, jobs) = harness();
+    let ctx = egui::Context::default();
+    style(&ctx);
+    let size = [900., 700.];
+    let text = |app: &mut App| {
+        frame(&ctx, app, size, vec![]);
+        painted(&frame(&ctx, app, size, vec![]))
+    };
+    let press = |app: &mut App, label: &str| {
+        let out = frame(&ctx, app, size, vec![]);
+        click(&ctx, app, &out, size, label);
+    };
+    let started = || jobs.try_iter().filter(|j| matches!(j, Job::Start)).count();
+    let sample = |pid| Message::Sample(Box::new(status(pid, 1)));
+    let offline = || Message::Offline("Daemon unavailable.".into());
+    const STARTING: &str = "Starting monitoring…";
+
+    tx.send(offline()).unwrap();
+    text(&mut app);
+    press(&mut app, "Start monitoring");
+    assert!(text(&mut app).contains(STARTING));
+    // One start is enough, and another poll without an answer changes nothing.
+    press(&mut app, "Start monitoring");
+    tx.send(offline()).unwrap();
+    assert!(text(&mut app).contains(STARTING));
+    assert_eq!(started(), 1);
+    tx.send(sample(7)).unwrap();
+    let now = text(&mut app);
+    assert!(!now.contains(STARTING) && !now.contains("Dismiss"), "{now}");
+
+    // The daemon can answer once more after it was asked to stop.
+    tx.send(Message::Result(Ok(Response::Stopping))).unwrap();
+    tx.send(sample(7)).unwrap();
+    assert!(text(&mut app).contains("Monitoring stopped."));
+    tx.send(sample(8)).unwrap();
+    assert!(!text(&mut app).contains("Monitoring stopped."));
+
+    // An error takes the place of the message, until monitoring runs.
+    tx.send(offline()).unwrap();
+    text(&mut app);
+    press(&mut app, "Start monitoring");
+    tx.send(Message::Result(Err("could not launch".into())))
+        .unwrap();
+    let now = text(&mut app);
+    assert!(now.contains("could not launch") && !now.contains(STARTING));
+    press(&mut app, "Start monitoring");
+    assert_eq!(started(), 2, "it can be tried again");
+    tx.send(sample(9)).unwrap();
+    assert!(!text(&mut app).contains("Dismiss"));
+
+    // Other messages stay until they were read.
+    app.notify("Exported", false);
+    tx.send(sample(9)).unwrap();
+    assert!(text(&mut app).contains("Exported"));
+}
+
+#[test]
 fn large_process_lists_render_quickly() {
     let (mut app, tx, _jobs) = harness();
     let ctx = egui::Context::default();

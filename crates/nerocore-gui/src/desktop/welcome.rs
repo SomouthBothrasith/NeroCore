@@ -203,10 +203,12 @@ impl App {
                 self.offer_restart(ui, step);
             } else if self.offline.is_empty() || self.offline == CONNECTING {
                 ui.colored_label(p.dim, "Looking for monitoring…");
+            } else if self.starting() {
+                ui.colored_label(p.dim, &self.banner);
             } else {
                 ui.colored_label(p.yellow, "Monitoring is not running yet.");
                 if ui.button("Start monitoring").clicked() {
-                    self.act(Job::Start);
+                    self.begin(Job::Start);
                 }
             }
         });

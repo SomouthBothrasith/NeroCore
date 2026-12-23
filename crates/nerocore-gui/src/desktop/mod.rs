@@ -585,6 +585,17 @@ fn fresh(s: &Status, elapsed: Duration) -> bool {
 
 const CONNECTING: &str = "Connecting to daemon…";
 
+/// When the banner stops being true and goes away by itself. Without this it
+/// stays until it is dismissed or replaced.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outdated {
+    /// Monitoring was asked to start. Any answer ends this.
+    Started,
+    /// Monitoring does not run. The daemon with this PID was asked to stop and
+    /// can answer a little longer.
+    Running(Option<u32>),
+}
+
 struct App {
     client: Client,
     runtime: PathBuf,
@@ -607,6 +618,7 @@ struct App {
     draft_base: u64,
     banner: String,
     failed: bool,
+    outdated: Option<Outdated>,
     offline: String,
     /// Set while the daemon that runs has another version.
     update: Option<update::Step>,
@@ -651,6 +663,7 @@ impl App {
             draft: c,
             banner: String::new(),
             failed: false,
+            outdated: None,
             offline: CONNECTING.into(),
             update: None,
             dialog: None,
@@ -678,6 +691,22 @@ impl App {
     fn notify(&mut self, text: impl Into<String>, failed: bool) {
         self.banner = text.into();
         self.failed = failed;
+        self.outdated = None;
+    }
+    /// Start or restart monitoring. The banner goes away by itself when the
+    /// daemon answers, and an error replaces it.
+    fn begin(&mut self, job: Job) {
+        let text = match job {
+            Job::Restart => "Restarting monitoring…",
+            _ => "Starting monitoring…",
+        };
+        self.notify(text, false);
+        self.outdated = Some(Outdated::Started);
+        self.act(job);
+    }
+    /// Whether monitoring was asked to start and did not answer yet.
+    fn starting(&self) -> bool {
+        self.outdated == Some(Outdated::Started)
     }
     fn act(&mut self, job: Job) {
         if self.client.jobs.try_send(job).is_err() {
@@ -788,6 +817,12 @@ impl App {
                     self.decisions.clear();
                     self.ram.restarted();
                 }
+                if let Some(outdated) = self.outdated
+                    && outdated != Outdated::Running(Some(s.pid))
+                {
+                    self.outdated = None;
+                    self.banner.clear();
+                }
                 self.received = Instant::now();
                 self.offline.clear();
                 self.update = None;
@@ -887,10 +922,20 @@ impl App {
                     self.notify(summary, false);
                     self.decisions = d;
                 }
-                Ok(Response::Stopping) => self.notify("Monitoring stopped.", false),
+                Ok(Response::Stopping) => {
+                    self.notify("Monitoring stopped.", false);
+                    let pid = self.status.as_ref().map(|s| s.pid);
+                    self.outdated = Some(Outdated::Running(pid));
+                }
                 Ok(Response::Error(e)) => self.notify(e, true),
                 Ok(_) => {}
-                Err(e) => self.notify(e, true),
+                Err(e) => {
+                    let starting = self.starting();
+                    self.notify(e, true);
+                    if starting {
+                        self.outdated = Some(Outdated::Running(None));
+                    }
+                }
             },
         }
     }
@@ -1076,9 +1121,14 @@ impl App {
                         if let Some(step) = self.update {
                             self.offer_restart(ui, step);
                         } else if !self.offline.is_empty()
-                            && ui.button("Start monitoring").clicked()
+                            && ui
+                                .add_enabled(
+                                    !self.starting(),
+                                    egui::Button::new("Start monitoring"),
+                                )
+                                .clicked()
                         {
-                            self.act(Job::Start);
+                            self.begin(Job::Start);
                         }
                     });
                 }
@@ -1092,6 +1142,7 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Dismiss").clicked() {
                             self.banner.clear();
+                            self.outdated = None;
                         }
                         ui.colored_label(if self.failed { p.red } else { p.green }, &self.banner);
                     });
