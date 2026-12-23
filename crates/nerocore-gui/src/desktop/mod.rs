@@ -467,7 +467,12 @@ enum Outdated {
     /// Monitoring does not run. The daemon with this PID was asked to stop and
     /// can answer a little longer.
     Running(Option<u32>),
+    /// It was only good news, with nothing to read again.
+    After(Instant),
 }
+
+/// How long good news stays.
+const NEWS: Duration = Duration::from_secs(6);
 
 struct App {
     client: Client,
@@ -584,6 +589,11 @@ impl App {
         self.banner = text.into();
         self.failed = failed;
         self.outdated = None;
+    }
+    /// Good news that goes away by itself.
+    fn news(&mut self, text: &str) {
+        self.notify(text, false);
+        self.outdated = Some(Outdated::After(Instant::now() + NEWS));
     }
     /// Start or restart monitoring. The banner goes away by itself when the
     /// daemon answers, and an error replaces it.
@@ -711,6 +721,7 @@ impl App {
                 }
                 if let Some(outdated) = self.outdated
                     && outdated != Outdated::Running(Some(s.pid))
+                    && !matches!(outdated, Outdated::After(_))
                 {
                     self.outdated = None;
                     self.banner.clear();
@@ -774,14 +785,10 @@ impl App {
                     self.draft_base = self.saved.fingerprint();
                     self.budget = None;
                     self.light = self.saved.ui.theme == Theme::Light;
-                    let note = settings::apply_desktop(&old, &self.saved, &self.runtime);
-                    self.notify(
-                        match note {
-                            Some(n) => format!("Saved. {n}"),
-                            None => "Saved".into(),
-                        },
-                        false,
-                    );
+                    match settings::apply_desktop(&old, &self.saved, &self.runtime) {
+                        Some(n) => self.notify(format!("Saved. {n}"), false),
+                        None => self.news("Saved"),
+                    }
                 }
                 Ok(Response::Rules { policy, automation }) => {
                     let mut c = self.saved.clone();
@@ -790,7 +797,7 @@ impl App {
                     let edited = self.draft != self.saved;
                     self.adopt(c);
                     if !edited {
-                        self.notify("Saved", false);
+                        self.news("Saved");
                     }
                 }
                 Ok(Response::Decisions(d)) => {
@@ -1123,6 +1130,15 @@ impl App {
             look::notice(ui, p.red, icon::WARNING, |ui| {
                 ui.label("Invalid configuration. Daemon is using safe defaults.");
             });
+        }
+        if let Some(Outdated::After(end)) = self.outdated {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.banner.clear();
+                self.outdated = None;
+            } else {
+                ui.ctx().request_repaint_after(left);
+            }
         }
         if !self.banner.is_empty() {
             let (color, sign) = if self.failed {
