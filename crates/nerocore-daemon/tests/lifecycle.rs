@@ -293,7 +293,18 @@ fn full_subscription_pool_leaves_control_and_shutdown_available() {
     assert!(
         matches!(query(&run, Request::Control(Box::new(pause))), Ok(Response::Rules { automation, .. }) if automation.paused)
     );
-    drop(stalled);
+    // Now every place is taken. Another pause waits for one, and a client that
+    // sends too slowly loses its place.
+    let mut second = UnixStream::connect(run.join("daemon.sock")).unwrap();
+    second.write_all(&[0, 0]).unwrap();
+    thread::sleep(Duration::from_millis(500));
+    let pause = nerocore_ipc::Operation::Pause {
+        paused: true,
+        confirmed: false,
+    };
+    let answer = query(&run, Request::Control(Box::new(pause)));
+    assert!(matches!(answer, Ok(Response::Rules { .. })), "{answer:?}");
+    drop((stalled, second));
     // On the next publish the server discovers the disconnect and frees a slot.
     drop(monitors.pop());
     loop {

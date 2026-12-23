@@ -71,6 +71,8 @@ fn answer(stream: &mut Stream, response: &Response) -> io::Result<()> {
 /// Before trying again when a connection could not be accepted.
 #[cfg(unix)]
 const BUSY_WAIT: Duration = Duration::from_millis(100);
+/// Before looking again for a free place for the next client.
+const FULL_WAIT: Duration = Duration::from_millis(20);
 const MAX_CLIENTS: usize = 6;
 // Leave capacity for short requests, including a pause or shutdown
 // while another client is still sending its request.
@@ -294,11 +296,14 @@ impl Service {
             if !ready || self.shared.stop.load(Ordering::Relaxed) {
                 continue;
             }
+            if workers.len() >= MAX_CLIENTS {
+                // The next client waits until one is done. It can be a pause,
+                // which must not be turned away.
+                thread::sleep(FULL_WAIT);
+                continue;
+            }
             match endpoint.accept() {
                 Ok(client) => {
-                    if workers.len() >= MAX_CLIENTS {
-                        continue;
-                    }
                     let service = self.clone();
                     let Ok(control) = client.try_clone() else {
                         continue;
