@@ -20,7 +20,7 @@ const HEADER: f32 = 28.;
 /// The size of the text in the table.
 const CELL: f32 = look::BODY;
 /// The least and the most room for the details beside the table.
-const DETAILS: [f32; 2] = [312., 520.];
+const DETAILS: [f32; 2] = [340., 560.];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Sort {
@@ -590,8 +590,8 @@ impl App {
     fn controls(&mut self, ui: &mut Ui) {
         let p = self.p;
         ui.horizontal_wrapped(|ui| {
-            let hint = format!("{}  Search name, path or PID", icon::MAGNIFYING_GLASS);
-            let search = look::field(p, &mut self.procs.query, &hint).desired_width(230.);
+            let hint = format!("{}  Name, path or PID", icon::MAGNIFYING_GLASS);
+            let search = look::field(p, &mut self.procs.query, &hint).desired_width(178.);
             ui.add(search);
             let of = |f: Filter| {
                 FILTERS
@@ -600,7 +600,7 @@ impl App {
                     .map_or("Show all", |x| x.1)
             };
             egui::ComboBox::from_id_salt("filter")
-                .width(150.)
+                .width(120.)
                 .selected_text(of(self.procs.filter))
                 .show_ui(ui, |ui| {
                     for (f, label, what) in FILTERS {
@@ -899,7 +899,20 @@ impl App {
                         .find(|c| c.0 == i)
                         .map(|c| (rect.left() + c.1, c.2))
                 };
+                let chosen = match line {
+                    Line::Group(g) => self.procs.group_selection() == Some(&g.key),
+                    Line::Row { index, .. } => {
+                        let id = scan.rows[*index].data.identity().ok();
+                        id.is_some() && id == self.procs.selected
+                    }
+                };
+                if chosen {
+                    look::row_chosen(ui, p, rect, &resp);
+                } else {
+                    look::row_back(ui, p, rect, &resp, false);
+                }
                 let text = |i: usize, s: String, color: Color, right: bool| {
+                    let color = if chosen { p.on_accent } else { color };
                     if let Some((x, w)) = cell(i) {
                         let mut job =
                             egui::text::LayoutJob::simple_singleline(s, font.clone(), color);
@@ -918,8 +931,6 @@ impl App {
                 };
                 match line {
                     Line::Group(g) => {
-                        let selected = self.procs.group_selection() == Some(&g.key);
-                        look::row_back(ui, p, rect, &resp, selected);
                         let arrow = if g.open {
                             icon::CARET_DOWN
                         } else {
@@ -959,8 +970,6 @@ impl App {
                     Line::Row { index, nested } => {
                         let row = &scan.rows[*index].data;
                         let id = row.identity().ok();
-                        let selected = id.is_some() && id == self.procs.selected;
-                        look::row_back(ui, p, rect, &resp, selected);
                         let suspicious = c.finding(row).is_some();
                         let prefix = if *nested { "        " } else { "" };
                         let mark = if suspicious {
@@ -1082,7 +1091,7 @@ impl App {
             return;
         };
         ui.add(egui::Label::new(look::title(&g.name)).wrap());
-        ui.label(Text::new(app_size(g.memory, g.estimate)).size(look::DISPLAY));
+        ui.label(Text::new(app_size(g.memory, g.estimate)).size(look::ANSWER));
         ui.add_space(6.);
         ui.label(Text::new("Its processes").size(look::TITLE));
         ui.add(
@@ -1160,7 +1169,7 @@ impl App {
             ui.label(look::title("Select an app"));
             for text in [
                 "Click an app in the list to see what it uses and which processes it has.",
-                "Select one process to protect it, to give it a memory rule or to close it.",
+                "Select one process to protect it, to give it a memory rule or to close it. A right-click on a process opens a menu with the same.",
                 "The Up and Down keys move through the list. Right opens an app, Left closes it in the list.",
             ] {
                 ui.colored_label(p.dim, text);
@@ -1207,7 +1216,7 @@ impl App {
             }
         }
         ui.add(egui::Label::new(look::title(name(&row))).wrap());
-        ui.label(Text::new(size(val(row.resident_bytes))).size(look::DISPLAY));
+        ui.label(Text::new(size(val(row.resident_bytes))).size(look::ANSWER));
         if let Some(f) = finding {
             ui.colored_label(
                 p.yellow,
@@ -1300,46 +1309,32 @@ impl App {
         );
     }
 
+    /// The selected app or process beside the list. Always in the same place, so
+    /// that nothing moves after a click.
+    pub(super) fn details_panel(&mut self, ctx: &egui::Context) {
+        self.refresh_lines();
+        let [least, most] = DETAILS;
+        let width = (ctx.content_rect().width() * 0.33).clamp(least, most);
+        look::panel(ctx, self.p, false, "details", width, |ui| self.details(ui));
+    }
+
     pub(super) fn processes(&mut self, ui: &mut Ui, typing: bool) {
         self.controls(ui);
-        ui.add_space(2.);
-        let p = self.p;
+        ui.add_space(6.);
         let height = ui.available_height();
-        let details = |app: &mut Self, ui: &mut Ui| {
+        let below = look::compact(ui.ctx())
+            && (self.procs.selected.is_some() || self.procs.group_selection().is_some());
+        let split = if below { height * 0.45 } else { height };
+        ui.scope(|ui| self.table(ui, split - HEADER - 3., typing));
+        if below {
+            ui.separator();
             egui::ScrollArea::vertical()
                 .id_salt("details")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width() - 6.);
-                    app.details(ui);
+                    self.details(ui);
                 });
-        };
-        if ui.available_width() > 760. {
-            // Always in the same place, so that nothing moves after a click.
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 16.;
-                let [least, most] = DETAILS;
-                let beside = (ui.available_width() * 0.34).clamp(least, most);
-                let w = ui.available_width() - beside - 16.;
-                ui.allocate_ui_with_layout(
-                    Vec2::new(w, height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| self.table(ui, height - HEADER - 3., typing),
-                );
-                let margin = egui::Margin::symmetric(16, 14);
-                p.card().inner_margin(margin).show(ui, |ui| {
-                    ui.set_height(height - 30.);
-                    ui.vertical(|ui| details(self, ui));
-                });
-            });
-            return;
-        }
-        let shown = self.procs.selected.is_some() || self.procs.group_selection().is_some();
-        let split = if shown { height * 0.45 } else { height };
-        ui.scope(|ui| self.table(ui, split - HEADER - 3., typing));
-        if shown {
-            ui.separator();
-            details(self, ui);
         }
     }
 }

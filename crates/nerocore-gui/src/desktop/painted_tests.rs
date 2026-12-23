@@ -15,7 +15,8 @@ fn over(below: Color, above: Color) -> Color {
 
 /// Each text with its size, its colour and what is painted below its middle.
 fn texts(out: &egui::FullOutput) -> Vec<(String, f32, Color, Color)> {
-    let mut fills: Vec<(egui::Rect, Color)> = Vec::new();
+    type Holds<'a> = Box<dyn Fn(egui::Pos2) -> bool + 'a>;
+    let mut fills: Vec<(Holds, Color)> = Vec::new();
     let mut found = Vec::new();
     fn flat<'a>(shape: &'a Shape, clip: egui::Rect, all: &mut Vec<(&'a Shape, egui::Rect)>) {
         match shape {
@@ -30,7 +31,16 @@ fn texts(out: &egui::FullOutput) -> Vec<(String, f32, Color, Color)> {
     for (shape, clip) in shapes {
         match shape {
             Shape::Rect(r) if r.fill.a() > 0 && r.blur_width == 0. => {
-                fills.push((r.rect.intersect(clip), r.fill));
+                let rect = r.rect.intersect(clip);
+                fills.push((Box::new(move |at| rect.contains(at)), r.fill));
+            }
+            Shape::Circle(c) if c.fill.a() > 0 => {
+                fills.push((Box::new(|at| at.distance(c.center) < c.radius), c.fill));
+            }
+            Shape::Path(p) if p.closed && p.fill.a() > 0 => {
+                let line: Vec<_> = p.points.iter().map(|p| (p.x, p.y)).collect();
+                let holds = move |at: egui::Pos2| seal::inside((at.x, at.y), &line);
+                fills.push((Box::new(holds), p.fill));
             }
             Shape::Text(t) => {
                 let rect = t.visual_bounding_rect();
@@ -40,7 +50,7 @@ fn texts(out: &egui::FullOutput) -> Vec<(String, f32, Color, Color)> {
                 }
                 let below = fills
                     .iter()
-                    .filter(|f| f.0.contains(seen.center()))
+                    .filter(|f| (f.0)(seen.center()))
                     .fold(Color::BLACK, |below, f| over(below, f.1));
                 let rows = t.galley.rows.iter();
                 let vertices = rows.flat_map(|r| &r.visuals.mesh.vertices);

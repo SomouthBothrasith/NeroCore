@@ -219,11 +219,24 @@ impl App {
             .unwrap_or_default()
     }
 
+    /// The groups of settings beside the open one.
+    pub(super) fn settings_panel(&mut self, ctx: &egui::Context) {
+        look::panel(ctx, self.p, true, "settings", 270., |ui| {
+            ui.label(Text::new("Settings").size(look::ANSWER));
+            ui.add_space(18.);
+            if let Some(tab) = look::list(ui, self.p, &TABS, self.prefs.tab) {
+                self.prefs.tab = tab;
+            }
+        });
+    }
+
     pub(super) fn settings(&mut self, ui: &mut Ui) {
-        if let Some(tab) = look::tabs(ui, self.p, &TABS, self.prefs.tab) {
-            self.prefs.tab = tab;
+        if look::compact(ui.ctx()) {
+            if let Some(tab) = look::tabs(ui, self.p, &TABS, self.prefs.tab) {
+                self.prefs.tab = tab;
+            }
+            ui.add_space(8.);
         }
-        ui.add_space(2.);
         match self.prefs.tab {
             0 => self.general(ui),
             1 => self.warnings(ui),
@@ -608,7 +621,7 @@ impl App {
             ui,
             p,
             "Copy or reset your settings",
-            "An imported file is only loaded for review. Nothing changes until you save, and changes that make recovery more likely ask for confirmation.",
+            "An imported file is only loaded for review. Nothing changes until you save, and changes that affect your safety or privacy, such as allowing NeroCore to close apps, ask for confirmation.",
             |ui| {
                 ui.label("Load settings from a file");
                 ui.horizontal_wrapped(|ui| {

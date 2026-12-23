@@ -3,17 +3,17 @@
 <title>NeroCore</title>
 <defs>
 <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-<stop offset="0" stop-color="#1c252c"/>
-<stop offset="1" stop-color="#07090c"/>
+<stop offset="0" stop-color="#1c1c20"/>
+<stop offset="1" stop-color="#050506"/>
 </linearGradient>
 <radialGradient id="vig" cx=".5" cy=".5" r=".6">
-<stop offset="0" stop-color="#9c2034" stop-opacity=".35"/>
-<stop offset="1" stop-color="#9c2034" stop-opacity="0"/>
+<stop offset="0" stop-color="#c8102e" stop-opacity=".35"/>
+<stop offset="1" stop-color="#c8102e" stop-opacity="0"/>
 </radialGradient>
 <radialGradient id="core" cx=".5" cy=".45" r=".6">
 <stop offset="0" stop-color="#ffffff"/>
 <stop offset=".45" stop-color="#f6b5b0"/>
-<stop offset="1" stop-color="#9c2034"/>
+<stop offset="1" stop-color="#c8102e"/>
 </radialGradient>
 <linearGradient id="gauge" x1="0" y1="1" x2="1" y2="0">
 <stop offset="0" stop-color="#42d392"/>
@@ -35,41 +35,41 @@
 <rect x="12" y="12" width="232" height="232" rx="58" fill="url(#vig)"/>
 <rect x="12.5" y="12.5" width="231" height="231" rx="57.5" fill="none" stroke="#fff" stroke-opacity=".08"/>
 <g filter="url(#glow)">
-<circle cx="128" cy="128" r="96" fill="none" stroke="#d6d0c4" stroke-width="4"/>
-<circle cx="128" cy="128" r="84" fill="none" stroke="#d6d0c4" stroke-width="2.5" stroke-opacity=".8"/>
-<path d="M128,47 L128,59" stroke="#d6d0c4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(9.00 128 128)"/>
-<circle cx="128" cy="53" r="2.6" fill="#d6d0c4" opacity="0.85" transform="rotate(27.00 128 128)"/>
-<path d="M123,58 L128,48 L133,58 M128,48 L128,59" stroke="#d6d0c4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(45.00 128 128)"/>
-<path d="M123,49 L128,57 L133,49" stroke="#d6d0c4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(63.00 128 128)"/>
-<path d="M128,47 L128,59" stroke="#d6d0c4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(81.00 128 128)"/>
-<circle cx="128" cy="53" r="2.6" fill="#d6d0c4" opacity="0.85" transform="rotate(99.00 128 128)"/>
-<path d="M123,58 L128,48 L133,58 M128,48 L128,59" stroke="#d6d0c4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(117.00 128 128)"/>
-<path d="M123,49 L128,57 L133,49" stroke="#d6d0c4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(135.00 128 128)"/>
-<path d="M128,47 L128,59" stroke="#d6d0c4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(153.00 128 128)"/>
-<circle cx="128" cy="53" r="2.6" fill="#d6d0c4" opacity="0.85" transform="rotate(171.00 128 128)"/>
-<path d="M123,58 L128,48 L133,58 M128,48 L128,59" stroke="#d6d0c4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(189.00 128 128)"/>
-<path d="M123,49 L128,57 L133,49" stroke="#d6d0c4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(207.00 128 128)"/>
-<path d="M128,47 L128,59" stroke="#d6d0c4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(225.00 128 128)"/>
-<circle cx="128" cy="53" r="2.6" fill="#d6d0c4" opacity="0.85" transform="rotate(243.00 128 128)"/>
-<path d="M123,58 L128,48 L133,58 M128,48 L128,59" stroke="#d6d0c4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(261.00 128 128)"/>
-<path d="M123,49 L128,57 L133,49" stroke="#d6d0c4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(279.00 128 128)"/>
-<path d="M128,47 L128,59" stroke="#d6d0c4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(297.00 128 128)"/>
-<circle cx="128" cy="53" r="2.6" fill="#d6d0c4" opacity="0.85" transform="rotate(315.00 128 128)"/>
-<path d="M123,58 L128,48 L133,58 M128,48 L128,59" stroke="#d6d0c4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(333.00 128 128)"/>
-<path d="M123,49 L128,57 L133,49" stroke="#d6d0c4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(351.00 128 128)"/>
-<circle cx="128" cy="128" r="66" fill="none" stroke="#d6d0c4" stroke-width="2.5" stroke-opacity=".8"/>
-<polygon points="128.00,62.00 194.00,128.00 128.00,194.00 62.00,128.00" fill="none" stroke="#d6d0c4" stroke-width="3.5" stroke-linejoin="round"/>
-<polygon points="174.67,81.33 174.67,174.67 81.33,174.67 81.33,81.33" fill="none" stroke="#d6d0c4" stroke-width="3.5" stroke-linejoin="round"/>
-<circle cx="128" cy="128" r="34" fill="none" stroke="#d6d0c4" stroke-width="2" stroke-opacity=".7"/>
-<circle cx="128.00" cy="62.00" r="4.5" fill="#d93a58"/>
-<circle cx="174.67" cy="81.33" r="4.5" fill="#d93a58"/>
-<circle cx="194.00" cy="128.00" r="4.5" fill="#d93a58"/>
-<circle cx="174.67" cy="174.67" r="4.5" fill="#d93a58"/>
-<circle cx="128.00" cy="194.00" r="4.5" fill="#d93a58"/>
-<circle cx="81.33" cy="174.67" r="4.5" fill="#d93a58"/>
-<circle cx="62.00" cy="128.00" r="4.5" fill="#d93a58"/>
-<circle cx="81.33" cy="81.33" r="4.5" fill="#d93a58"/>
-<polygon points="128.00,98.00 135.78,120.22 158.00,128.00 135.78,135.78 128.00,158.00 120.22,135.78 98.00,128.00 120.22,120.22" fill="#d93a58" filter="url(#bloom)" opacity=".9"/>
+<circle cx="128" cy="128" r="96" fill="none" stroke="#f4efe4" stroke-width="4"/>
+<circle cx="128" cy="128" r="84" fill="none" stroke="#f4efe4" stroke-width="2.5" stroke-opacity=".8"/>
+<path d="M128,47 L128,59" stroke="#f4efe4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(9.00 128 128)"/>
+<circle cx="128" cy="53" r="2.6" fill="#f4efe4" opacity="0.85" transform="rotate(27.00 128 128)"/>
+<path d="M123,58 L128,48 L133,58 M128,48 L128,59" stroke="#f4efe4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(45.00 128 128)"/>
+<path d="M123,49 L128,57 L133,49" stroke="#f4efe4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(63.00 128 128)"/>
+<path d="M128,47 L128,59" stroke="#f4efe4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(81.00 128 128)"/>
+<circle cx="128" cy="53" r="2.6" fill="#f4efe4" opacity="0.85" transform="rotate(99.00 128 128)"/>
+<path d="M123,58 L128,48 L133,58 M128,48 L128,59" stroke="#f4efe4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(117.00 128 128)"/>
+<path d="M123,49 L128,57 L133,49" stroke="#f4efe4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(135.00 128 128)"/>
+<path d="M128,47 L128,59" stroke="#f4efe4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(153.00 128 128)"/>
+<circle cx="128" cy="53" r="2.6" fill="#f4efe4" opacity="0.85" transform="rotate(171.00 128 128)"/>
+<path d="M123,58 L128,48 L133,58 M128,48 L128,59" stroke="#f4efe4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(189.00 128 128)"/>
+<path d="M123,49 L128,57 L133,49" stroke="#f4efe4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(207.00 128 128)"/>
+<path d="M128,47 L128,59" stroke="#f4efe4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(225.00 128 128)"/>
+<circle cx="128" cy="53" r="2.6" fill="#f4efe4" opacity="0.85" transform="rotate(243.00 128 128)"/>
+<path d="M123,58 L128,48 L133,58 M128,48 L128,59" stroke="#f4efe4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(261.00 128 128)"/>
+<path d="M123,49 L128,57 L133,49" stroke="#f4efe4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(279.00 128 128)"/>
+<path d="M128,47 L128,59" stroke="#f4efe4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(297.00 128 128)"/>
+<circle cx="128" cy="53" r="2.6" fill="#f4efe4" opacity="0.85" transform="rotate(315.00 128 128)"/>
+<path d="M123,58 L128,48 L133,58 M128,48 L128,59" stroke="#f4efe4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(333.00 128 128)"/>
+<path d="M123,49 L128,57 L133,49" stroke="#f4efe4" stroke-opacity="0.85" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(351.00 128 128)"/>
+<circle cx="128" cy="128" r="66" fill="none" stroke="#f4efe4" stroke-width="2.5" stroke-opacity=".8"/>
+<polygon points="128.00,62.00 194.00,128.00 128.00,194.00 62.00,128.00" fill="none" stroke="#f4efe4" stroke-width="3.5" stroke-linejoin="round"/>
+<polygon points="174.67,81.33 174.67,174.67 81.33,174.67 81.33,81.33" fill="none" stroke="#f4efe4" stroke-width="3.5" stroke-linejoin="round"/>
+<circle cx="128" cy="128" r="34" fill="none" stroke="#f4efe4" stroke-width="2" stroke-opacity=".7"/>
+<circle cx="128.00" cy="62.00" r="4.5" fill="#e8344e"/>
+<circle cx="174.67" cy="81.33" r="4.5" fill="#e8344e"/>
+<circle cx="194.00" cy="128.00" r="4.5" fill="#e8344e"/>
+<circle cx="174.67" cy="174.67" r="4.5" fill="#e8344e"/>
+<circle cx="128.00" cy="194.00" r="4.5" fill="#e8344e"/>
+<circle cx="81.33" cy="174.67" r="4.5" fill="#e8344e"/>
+<circle cx="62.00" cy="128.00" r="4.5" fill="#e8344e"/>
+<circle cx="81.33" cy="81.33" r="4.5" fill="#e8344e"/>
+<polygon points="128.00,98.00 135.78,120.22 158.00,128.00 135.78,135.78 128.00,158.00 120.22,135.78 98.00,128.00 120.22,120.22" fill="#e8344e" filter="url(#bloom)" opacity=".9"/>
 <polygon points="128.00,100.00 134.36,121.64 156.00,128.00 134.36,134.36 128.00,156.00 121.64,134.36 100.00,128.00 121.64,121.64" fill="url(#core)"/>
 </g>
 </svg>

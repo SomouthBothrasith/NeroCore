@@ -5,6 +5,10 @@ use eframe::egui::{Align2, FontId, Frame, Margin, Response, Sense, Stroke, vec2}
 // Every size needs its own glyphs in memory, so there are only a few.
 /// Titles of pages and the answer on the Dashboard.
 pub const DISPLAY: f32 = 28.;
+/// The answer on the Dashboard.
+pub const ANSWER: f32 = 38.;
+/// The same during a shortage.
+pub const LOUD: f32 = 46.;
 /// Titles of dialogs, and answers in a card.
 pub const HEAD: f32 = 22.;
 /// Titles of cards, and signs.
@@ -14,7 +18,7 @@ pub const BODY: f32 = 14.5;
 pub const SMALL: f32 = 12.5;
 /// The least height of anything that can be clicked.
 pub const TARGET: f32 = 32.;
-const ROUND: u8 = 6;
+const ROUND: u8 = 3;
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -32,18 +36,20 @@ pub struct Palette {
     pub green: Color,
     pub yellow: Color,
     pub red: Color,
-    /// The bar with the pages.
+    /// The rail with the pages, and the text on it.
     pub side: Color,
+    pub on_side: Color,
+    pub side_dim: Color,
+    pub side_warn: Color,
+    /// The ground of the answer on the Dashboard while all is well.
+    pub hero: Color,
     /// The main button, and the text on it.
     pub accent: Color,
     pub on_accent: Color,
     /// The accent as a line: the selection and the keyboard focus.
     pub mark: Color,
-    /// The ground of a selected line.
-    pub chosen: Color,
-    /// A panel during a real shortage, and the text on it.
-    pub alarm: Color,
-    pub on_alarm: Color,
+    /// High, Critical and Emergency, dark enough for text by day.
+    heat: [Color; 3],
     /// [`Level`] in order. Only for marks beside the name of the level.
     levels: [Color; 5],
     /// The groups of RAM in the order of [`Kind`]. Every pair stays apart for
@@ -60,31 +66,39 @@ impl Palette {
     pub fn new(light: bool) -> Self {
         let [bg, card, raised, border, edge, text, dim] = if light {
             [
-                0xe3dfd3, 0xf2efe6, 0xdcd7c9, 0xc6c0b0, 0x74777a, 0x171b20, 0x4b5358,
+                0xf6f1e4, 0xfffdf7, 0xe6dfcd, 0xd3cab4, 0x7a746a, 0x14110d, 0x57514a,
             ]
         } else {
             [
-                0x0b0f13, 0x131a20, 0x202b34, 0x2b3740, 0x6b7a84, 0xefe9dc, 0xa9b2b4,
+                0x0c0c0e, 0x161618, 0x242428, 0x303035, 0x7d7d84, 0xf4efe4, 0xb0aca4,
             ]
         }
         .map(rgb);
         let [blue, green, yellow, red] = if light {
-            [0x1b5e6d, 0x1f6347, 0x6f5200, 0x993b00]
+            [0x35302a, 0x1f6347, 0x6f5200, 0x993b00]
         } else {
-            [0x86c5cf, 0x93d3b4, 0xe6c25c, 0xff9d7c]
+            [0xd8d2c5, 0x93d3b4, 0xf2cf5c, 0xff9466]
         }
         .map(rgb);
-        let [side, accent, on_accent, mark] = if light {
-            [0xd6d0c1, 0x9c2034, 0xfff4ea, 0x9c2034]
+        // The rail is black by day too.
+        let [side, on_side, side_dim, hero] = if light {
+            [0x17130f, 0xf4efe4, 0xb5b0a6, 0xfffdf7]
         } else {
-            [0x07090c, 0x9c2034, 0xfff4ea, 0xd93a58]
+            [0x161618, 0xf4efe4, 0xb0aca4, 0x050506]
         }
         .map(rgb);
-        let [alarm, on_alarm] = [0xc4281a, 0xfff4ea].map(rgb);
+        let [accent, on_accent, mark] =
+            [0xc8102e, 0xfff6ee, if light { 0xc8102e } else { 0xe8344e }].map(rgb);
         let levels = if light {
-            [0x037f9a, 0xb37f0a, 0x6a3000, 0xc43020, 0x5b2490]
+            [0x2a2622, 0xa88400, 0xa85200, 0x8a2a00, 0x5b2490]
         } else {
-            [0x88c6cf, 0xefdb97, 0xeda33c, 0xf26030, 0xb878dc]
+            [0xd8d2c5, 0xf2cf3a, 0xf59a1c, 0xf4562a, 0xb878dc]
+        }
+        .map(rgb);
+        let heat = if light {
+            [0x9a5200, 0xa63c00, 0x9a2a10]
+        } else {
+            [0xf7b32b, 0xff8a1f, 0xff6a3a]
         }
         .map(rgb);
         let ram = if light {
@@ -112,12 +126,14 @@ impl Palette {
             yellow,
             red,
             side,
+            on_side,
+            side_dim,
+            side_warn: rgb(0xf7b32b),
+            hero,
             accent,
             on_accent,
             mark,
-            chosen: raised,
-            alarm,
-            on_alarm,
+            heat,
             levels,
             ram,
         }
@@ -128,31 +144,32 @@ impl Palette {
     pub fn pressure(self, l: Level) -> Color {
         self.levels[l as usize]
     }
+    /// The colour of a warning: the ring of the gauge, the sign and the level.
+    /// Never the ground of anything.
+    pub fn alarm(self, level: Option<Level>) -> Option<Color> {
+        match level? {
+            Level::Normal | Level::Elevated => None,
+            Level::High => Some(self.heat[0]),
+            Level::Critical => Some(self.heat[1]),
+            Level::Emergency => Some(self.heat[2]),
+        }
+    }
     pub fn card(self) -> Frame {
         Frame::new()
             .fill(self.card)
             .inner_margin(Margin::symmetric(20, 16))
             .corner_radius(ROUND)
-            .stroke((1., self.border))
     }
     pub fn dialog(self) -> Frame {
         self.card()
             .inner_margin(Margin::symmetric(24, 20))
-            .corner_radius(10)
+            .corner_radius(ROUND)
             .shadow(egui::Shadow {
                 offset: [0, 8],
                 blur: 28,
                 spread: 0,
                 color: Color::from_black_alpha(110),
             })
-    }
-    /// Text that matters now, in a frame with its own edge and sign.
-    pub fn notice(self, edge: Color) -> Frame {
-        Frame::new()
-            .fill(self.card)
-            .inner_margin(Margin::symmetric(14, 8))
-            .corner_radius(ROUND)
-            .stroke((1.5, edge))
     }
 
     pub fn paint(self, ctx: &egui::Context, light: bool) {
@@ -164,7 +181,7 @@ impl Palette {
         v.panel_fill = self.bg;
         v.window_fill = self.card;
         v.window_stroke = Stroke::new(1_f32, self.border);
-        v.window_corner_radius = 10.into();
+        v.window_corner_radius = ROUND.into();
         v.menu_corner_radius = ROUND.into();
         v.extreme_bg_color = self.bg;
         v.faint_bg_color = self.raised.gamma_multiply(0.5);
@@ -246,7 +263,7 @@ pub fn title(text: impl Into<String>) -> Text {
 }
 
 /// The button for what most people want next. There is at most one in sight.
-pub fn primary(p: Palette, text: &str) -> egui::Button<'_> {
+pub fn primary(p: Palette, text: &str) -> egui::Button<'static> {
     egui::Button::new(Text::new(text).color(p.on_accent)).fill(p.accent)
 }
 
@@ -257,16 +274,71 @@ pub fn field<'a>(p: Palette, text: &'a mut String, hint: &str) -> egui::TextEdit
         .hint_text(Text::new(hint).color(p.dim).italics())
 }
 
-/// A card with a title and a note.
+/// Something to know now, on the ground of the page: a sign, words and what
+/// can be done about it.
+pub fn notice(ui: &mut Ui, color: Color, sign: &str, body: impl FnOnce(&mut Ui)) {
+    ui.horizontal_top(|ui| {
+        ui.label(Text::new(sign).size(HEAD).color(color));
+        ui.vertical(|ui| {
+            ui.add_space(3.);
+            ui.horizontal_wrapped(body);
+        });
+    });
+}
+
+/// Whether the window is too narrow for a panel beside the page. What is in the
+/// panel then stands above the page or below it.
+pub fn compact(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() < 960.
+}
+
+/// The panel beside a page: what the page is about, always in sight.
+pub fn panel(
+    ctx: &egui::Context,
+    p: Palette,
+    left: bool,
+    id: &str,
+    width: f32,
+    body: impl FnOnce(&mut Ui),
+) {
+    let side = if left {
+        egui::SidePanel::left(egui::Id::new(id))
+    } else {
+        egui::SidePanel::right(egui::Id::new(id))
+    };
+    side.exact_width(width)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(Frame::new().fill(p.hero))
+        .show(ctx, |ui| {
+            let margin = Margin::symmetric(28, 24);
+            egui::ScrollArea::vertical()
+                .id_salt(id)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    Frame::new().inner_margin(margin).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        body(ui);
+                    });
+                });
+        });
+}
+
+/// A part of a page with a title and a note. Space divides it from the others,
+/// not a box.
 pub fn section(ui: &mut Ui, p: Palette, name: &str, note: &str, body: impl FnOnce(&mut Ui)) {
-    p.card().show(ui, |ui| {
+    ui.scope(|ui| {
         ui.set_width(ui.available_width());
-        ui.label(title(name));
+        ui.label(Text::new(name).size(HEAD));
         if !note.is_empty() {
-            ui.colored_label(p.dim, note);
+            ui.scope(|ui| {
+                ui.set_max_width(ui.available_width().min(760.));
+                ui.colored_label(p.dim, note);
+            });
         }
         ui.add_space(4.);
         body(ui);
+        ui.add_space(26.);
     });
 }
 
@@ -337,22 +409,32 @@ pub fn tuning(ui: &mut Ui, p: Palette, id: &str, note: &str, rows: impl FnOnce(&
     });
 }
 
-/// The background of a line that can be clicked.
-pub fn row_back(ui: &Ui, p: Palette, rect: egui::Rect, response: &Response, selected: bool) {
+/// The background of a line that can be clicked, and that something below it is
+/// open.
+pub fn row_back(ui: &Ui, p: Palette, rect: egui::Rect, response: &Response, open: bool) {
     let painter = ui.painter();
-    if selected {
-        painter.rect_filled(rect, 4., p.chosen);
-        let bar = rect.with_max_x(rect.left() + 3.);
-        painter.rect_filled(bar, 1.5, p.mark);
+    if open {
+        painter.rect_filled(rect, 0., p.raised);
     } else if response.hovered() {
-        painter.rect_filled(rect, 4., p.raised.gamma_multiply(0.7));
+        painter.rect_filled(rect, 0., p.raised.gamma_multiply(0.7));
     }
     if response.has_focus() {
         let stroke = Stroke::new(2_f32, p.mark);
-        painter.rect_stroke(rect, 4., stroke, egui::StrokeKind::Inside);
+        painter.rect_stroke(rect, 0., stroke, egui::StrokeKind::Inside);
     }
     if response.gained_focus() {
         response.scroll_to_me(None);
+    }
+}
+
+/// The same for the one that is selected: a crimson field. Its text must have
+/// the colour `on_accent`.
+pub fn row_chosen(ui: &Ui, p: Palette, rect: egui::Rect, response: &Response) {
+    ui.painter().rect_filled(rect, 0., p.accent);
+    if response.has_focus() {
+        let stroke = Stroke::new(2_f32, p.text);
+        ui.painter()
+            .rect_stroke(rect, 0., stroke, egui::StrokeKind::Inside);
     }
 }
 
@@ -372,11 +454,15 @@ pub fn switch(ui: &mut Ui, p: Palette, on: &mut bool, label: &str) -> Response {
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, *on, label)
     });
     let track = egui::Rect::from_center_size(rect.left_center() + vec2(22., 0.), vec2(40., 22.));
-    let (fill, knob) = if *on { (p.blue, p.card) } else { (p.bg, p.dim) };
+    let (fill, knob) = if *on {
+        (p.accent, p.on_accent)
+    } else {
+        (p.bg, p.dim)
+    };
     let edge = if response.has_focus() {
         Stroke::new(2_f32, p.text)
     } else if *on {
-        Stroke::new(1_f32, p.blue)
+        Stroke::new(1_f32, p.accent)
     } else {
         Stroke::new(1_f32, if response.hovered() { p.text } else { p.edge })
     };
@@ -394,7 +480,7 @@ pub fn switch(ui: &mut Ui, p: Palette, on: &mut bool, label: &str) -> Response {
         let tick = [(-3., 0.), (-1., 2.5), (3.2, -2.5)].map(|(x, y)| c + vec2(x, y));
         painter.add(egui::Shape::line(
             tick.to_vec(),
-            Stroke::new(1.6_f32, p.blue),
+            Stroke::new(1.6_f32, p.accent),
         ));
     }
     let at = egui::pos2(rect.left() + 54., rect.center().y - text.size().y / 2.);
@@ -449,21 +535,18 @@ pub fn number<T: egui::emath::Numeric>(
     ui.end_row();
 }
 
-/// One of several things to choose from. The chosen one is underlined, so that
-/// it is not only a shade.
+/// One of several things to choose from. The chosen one is a crimson field.
 pub fn choice(ui: &mut Ui, p: Palette, on: bool, enabled: bool, name: &str) -> Response {
-    let text = Text::new(name).color(if on { p.text } else { p.dim });
+    let text = Text::new(name).color(if on { p.on_accent } else { p.dim });
     let button = egui::Button::new(text)
-        .fill(if on { p.raised } else { Color::TRANSPARENT })
-        .stroke((1., if on { p.edge } else { Color::TRANSPARENT }));
+        .fill(if on { p.accent } else { Color::TRANSPARENT })
+        .stroke(Stroke::NONE);
     let r = ui.add_enabled(enabled, button);
-    if on {
-        let y = r.rect.bottom() - 3.;
-        let x = r.rect.x_range().shrink(10.);
-        ui.painter().hline(x, y, Stroke::new(2.5_f32, p.mark));
-    }
+    r.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, enabled, on, name)
+    });
     if r.has_focus() {
-        let stroke = Stroke::new(2_f32, p.mark);
+        let stroke = Stroke::new(2_f32, p.text);
         ui.painter()
             .rect_stroke(r.rect, ROUND, stroke, egui::StrokeKind::Inside);
     }
@@ -474,13 +557,43 @@ pub fn choice(ui: &mut Ui, p: Palette, on: bool, enabled: bool, name: &str) -> R
 pub fn tabs(ui: &mut Ui, p: Palette, names: &[&str], at: usize) -> Option<usize> {
     let mut chosen = None;
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(6., 6.);
+        ui.spacing_mut().item_spacing = vec2(4., 4.);
         for (i, name) in names.iter().enumerate() {
             if choice(ui, p, i == at, true, name).clicked() {
                 chosen = Some(i);
             }
         }
     });
+    chosen
+}
+
+/// The same below each other, with large lines from edge to edge of a panel.
+pub fn list(ui: &mut Ui, p: Palette, names: &[&str], at: usize) -> Option<usize> {
+    let mut chosen = None;
+    ui.spacing_mut().item_spacing.y = 0.;
+    for (i, name) in names.iter().enumerate() {
+        let size = vec2(ui.available_width(), 48.);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let wide = rect.expand2(vec2(28., 0.));
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, i == at, *name)
+        });
+        if i == at {
+            row_chosen(ui, p, wide, &response);
+        } else {
+            row_back(ui, p, wide, &response, false);
+        }
+        ui.painter().text(
+            rect.left_center(),
+            Align2::LEFT_CENTER,
+            name,
+            FontId::proportional(TITLE),
+            if i == at { p.on_accent } else { p.text },
+        );
+        if response.clicked() {
+            chosen = Some(i);
+        }
+    }
     chosen
 }
 

@@ -67,6 +67,7 @@ fn connected() -> Test {
     let (app, tx, jobs) = harness();
     let ctx = egui::Context::default();
     style(&ctx);
+    crate::desktop::tests::unfold(&ctx, "ram");
     tx.send(Message::Sample(Box::new(status(1, 1)))).unwrap();
     Test { app, tx, jobs, ctx }
 }
@@ -179,7 +180,7 @@ fn labels_are_not_cut_in_any_window_width() {
     let mut columns = [false; 2];
     // 640 is the narrowest window. The others are around each layout change.
     for width in [
-        640., 700., 879., 880., 900., 1073., 1074., 1080., 1120., 1920.,
+        640., 700., 900., 959., 960., 1000., 1073., 1074., 1080., 1120., 1920.,
     ] {
         let mut t = connected();
         t.tx.send(answer(&figures())).unwrap();

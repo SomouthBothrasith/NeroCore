@@ -37,7 +37,7 @@ pub(super) fn titled_ranges(
     range: &mut usize,
     history: bool,
 ) {
-    if ui.available_width() < 560. {
+    if ui.available_width() < 490. {
         ui.label(title);
         ranges(ui, p, range, history);
     } else {
@@ -240,7 +240,200 @@ pub(super) fn event_text(r: &Record) -> String {
     }
 }
 /// The height of a row of "Largest apps": its text and the bar below.
-const APP: f32 = 40.;
+const APP: f32 = 54.;
+
+const SPACE: f32 = 22.;
+/// A window that is as high as a new one, or lower.
+fn low(ctx: &egui::Context) -> bool {
+    ctx.content_rect().height() < 860.
+}
+/// The edge of the panel with the answer, and the space between its parts.
+const PANEL: f32 = 34.;
+const GAP: f32 = 22.;
+
+/// Keep a height for the next frame, which comes at once if it is another one.
+fn remember(ui: &Ui, id: egui::Id, height: f32) {
+    let last = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(id, 0.), height));
+    if (last - height).abs() > 1. {
+        ui.ctx().request_repaint();
+    }
+}
+
+/// A title on the open page, without a card.
+fn heading(text: &str) -> Text {
+    Text::new(text).size(look::HEAD)
+}
+
+/// Where a button of the answer leads. Never further than to a page.
+enum Go {
+    App(usize),
+    Apps,
+}
+
+/// What the panel with the answer shows, taken from the window before drawing.
+struct Answer {
+    verdict: verdict::Verdict,
+    level: Option<Level>,
+    used: Option<f32>,
+    app: Option<(usize, String)>,
+    closing: Option<&'static str>,
+    /// The colour of a shortage.
+    warning: Option<Color>,
+    p: Palette,
+}
+
+impl Answer {
+    fn new(app: &App) -> Self {
+        let p = app.p;
+        let facts = app.facts();
+        let level = facts.level.filter(|_| facts.online);
+        let alarm = p.alarm(level);
+        let latest = app.status.as_ref().and_then(|s| s.latest);
+        let largest = app.largest().map(|(i, a)| {
+            let name = val(a.name.clone()).unwrap_or_else(|| "the largest app".into());
+            (i, processes::shorten(&name, 22))
+        });
+        Self {
+            verdict: verdict::verdict(facts),
+            level,
+            used: latest
+                .and_then(|s| val(s.data.utilization_bps))
+                .map(|n| f32::from(n) / 10_000.),
+            app: largest.filter(|_| alarm.is_some()),
+            closing: alarm.map(|_| app.closing_now().sentence()),
+            warning: alarm,
+            p,
+        }
+    }
+
+    fn size(&self, room: f32) -> f32 {
+        if self.warning.is_some() || room > 560. {
+            look::LOUD
+        } else {
+            look::ANSWER
+        }
+    }
+
+    fn gauge(&self, ui: &Ui, rect: egui::Rect) {
+        use egui::{Align2, FontId};
+        let p = self.p;
+        let known = self.level.is_some();
+        let mut figure = p.text;
+        let mut ink = seal::Ink {
+            // Bone or ink while all is well. The crimson is only its frame.
+            band: if known { p.blue } else { p.edge },
+            track: p.raised,
+            disc: if known { p.accent } else { p.edge },
+            plate: p.hero,
+            locks: p.hero,
+            width: 0.115,
+            parts: 0,
+        };
+        if let Some(color) = self.warning {
+            ink.band = color;
+            ink.width = 0.15;
+        }
+        // The ring breaks and the star is filled. Without colour, too, this is
+        // another picture than a high level.
+        match self.level {
+            Some(Level::Critical) => {
+                (ink.plate, figure) = (p.text, p.hero);
+                ink.parts = 24;
+            }
+            Some(Level::Emergency) => {
+                (ink.plate, ink.disc, figure) = (p.text, p.hero, p.hero);
+                ink.locks = p.text;
+                (ink.parts, ink.width) = (12, 0.21);
+            }
+            _ => {}
+        }
+        let radius = rect.width() / 2.;
+        let painter = ui.painter();
+        seal::gauge(
+            painter,
+            rect.center(),
+            radius,
+            &ink,
+            self.used.unwrap_or(0.),
+        );
+        // Few sizes, because every size needs its own glyphs in memory.
+        let size = match radius {
+            ..130. => 40.,
+            130. ..230. => 84.,
+            _ => 120.,
+        };
+        let text = self
+            .used
+            .map_or_else(|| "?".into(), |n| format!("{:.0}%", n * 100.));
+        let up = Vec2::new(0., size * 0.12);
+        let font = FontId::proportional(size);
+        let middle = rect.center() - up;
+        painter.text(middle, Align2::CENTER_CENTER, text, font, figure);
+        let label = if known { "in use" } else { "not current" };
+        let small = if radius > 130. {
+            look::TITLE
+        } else {
+            look::SMALL
+        };
+        painter.text(
+            middle + Vec2::new(0., size * 0.58),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(small),
+            if figure == p.text { p.dim } else { figure },
+        );
+    }
+
+    fn words(&self, ui: &mut Ui, size: f32) -> Option<Go> {
+        let p = self.p;
+        let v = &self.verdict;
+        let mut to = None;
+        ui.spacing_mut().item_spacing.y = 6.;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = 22.;
+            let color = self.warning.unwrap_or(p.dim);
+            let large = match self.level {
+                Some(Level::Critical | Level::Emergency) => look::ANSWER,
+                Some(Level::High) => look::DISPLAY,
+                _ => look::HEAD,
+            };
+            ui.label(Text::new(sign(self.level)).size(large).color(color));
+            if let Some(level) = self.level {
+                let size = if self.warning.is_some() {
+                    look::TITLE
+                } else {
+                    look::BODY
+                };
+                let name = format!("Memory pressure: {level:?}");
+                ui.label(Text::new(name).size(size).color(color));
+            }
+        });
+        ui.label(Text::new(v.answer).size(size));
+        if !v.because.is_empty() {
+            ui.colored_label(p.dim, &v.because);
+        }
+        ui.label(Text::new(&v.todo).size(look::TITLE));
+        let Some(closing) = self.closing else {
+            return to;
+        };
+        ui.colored_label(p.dim, closing);
+        ui.add_space(4.);
+        ui.horizontal_wrapped(|ui| {
+            let tall = Vec2::new(0., 42.);
+            if let Some((i, name)) = &self.app {
+                let button = look::primary(p, &format!("Show {name}")).min_size(tall);
+                if ui.add(button).clicked() {
+                    to = Some(Go::App(*i));
+                }
+            }
+            let button = egui::Button::new("Show all apps").min_size(tall);
+            if ui.add(button).clicked() {
+                to = Some(Go::Apps);
+            }
+        });
+        to
+    }
+}
 
 /// The sign of a level. Without a level, nothing is known.
 fn sign(level: Option<Level>) -> &'static str {
@@ -255,62 +448,38 @@ fn sign(level: Option<Level>) -> &'static str {
 }
 
 impl App {
-    pub(super) fn dashboard(&mut self, ui: &mut Ui) {
+    /// Everything beside the answer, or below it in a narrow window.
+    pub(super) fn dashboard(&mut self, ui: &mut Ui, compact: bool) {
         let p = self.p;
-        self.answer(ui);
+        if compact {
+            self.answer_above(ui);
+        }
         self.earlier_shortage(ui);
         self.problems(ui);
-        // Five rows and the note about estimates.
-        let height = 5. * APP + 4. * 2. + 20.;
-        let chart = |app: &mut Self, ui: &mut Ui| {
-            p.card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                titled_ranges(
-                    ui,
-                    p,
-                    look::title("Memory in use"),
-                    &mut app.range,
-                    app.history.enabled,
-                );
-                let points = series(&app.history, &app.live, app.range, wall());
-                // As high as the list beside it.
-                let room = if ui.available_width() < 560. {
-                    40.
-                } else {
-                    10.
-                };
-                plot(
-                    ui,
-                    p,
-                    &points,
-                    RANGES[app.range].1,
-                    height - room,
-                    "%",
-                    100.,
-                );
-            });
-        };
-        if ui.available_width() >= 780. {
-            let mut show = None;
-            ui.columns(2, |u| {
-                show = self.largest_apps(&mut u[0], height);
-                chart(self, &mut u[1]);
-            });
-            self.follow(show);
+        let (height, space) = if low(ui.ctx()) {
+            (140., 14.)
         } else {
-            let show = self.largest_apps(ui, 0.);
-            self.follow(show);
-            chart(self, ui);
-        }
+            (190., SPACE)
+        };
+        let show = self.largest_apps(ui);
+        self.follow(show);
+        ui.add_space(space);
         self.ram(ui);
+        ui.add_space(space);
+        titled_ranges(
+            ui,
+            p,
+            heading("Memory in use"),
+            &mut self.range,
+            self.history.enabled,
+        );
+        let points = series(&self.history, &self.live, self.range, wall());
+        plot(ui, p, &points, RANGES[self.range].1, height, "%", 100.);
+        ui.add_space(SPACE);
         self.done_by_nerocore(ui);
-        p.card()
-            .inner_margin(egui::Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let name = ["Details", "Exact figures and the state of monitoring"];
-                look::fold(ui, p, "details", name, |ui| self.details_for_experts(ui));
-            });
+        ui.add_space(SPACE / 2.);
+        let name = ["Details", "Exact figures and the state of monitoring"];
+        look::fold(ui, p, "details", name, |ui| self.details_for_experts(ui));
     }
 
     fn follow(&mut self, app: Option<usize>) {
@@ -350,98 +519,79 @@ impl App {
         }
     }
 
-    /// The answer to "Is my computer fine?", with a sign and words for each
-    /// level, so that nobody has to know what a colour means.
-    fn answer(&mut self, ui: &mut Ui) {
+    /// The answer to "Is my computer fine?" and the gauge, in a panel of their
+    /// own as high as the window, so that they are in sight at every place of the
+    /// page.
+    pub(super) fn answer_panel(&mut self, ctx: &egui::Context) {
         let p = self.p;
-        let facts = self.facts();
-        let v = verdict::verdict(facts);
-        let level = facts.level.filter(|_| facts.online);
-        let short = level.is_some_and(|l| l >= Level::High);
-        let alarm = level.is_some_and(|l| l >= Level::Critical);
-        let used = self
-            .status
-            .as_ref()
-            .and_then(|s| val(s.latest?.data.utilization_bps))
-            .map(|n| f32::from(n) / 10_000.);
-        let app = self.largest().map(|(i, a)| (i, val(a.name.clone())));
-        let closing = short.then(|| self.closing_now().sentence());
-        let (fill, text, dim) = if alarm {
-            (p.alarm, p.on_alarm, p.on_alarm)
-        } else {
-            (p.card, p.text, p.dim)
+        let window = ctx.content_rect().width();
+        let width = ((window - RAIL) * 0.45).clamp(380., 700.);
+        let id = egui::Id::new("answer");
+        let answer = Answer::new(self);
+        egui::SidePanel::left(id)
+            .exact_width(width)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(p.hero))
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                let room = rect.shrink2(Vec2::new(PANEL, 0.));
+                // The gauge has the room that the words leave, by the last frame.
+                let words = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(260.);
+                let free = rect.height() - words - 3. * GAP;
+                let side = free.min(room.width()).clamp(150., 640.);
+                let spare = (free - side).max(0.);
+                let corner = egui::pos2(room.left(), rect.top() + GAP + spare * 0.4);
+                answer.gauge(ui, egui::Rect::from_min_size(corner, Vec2::splat(side)));
+                let below = room.with_min_y(corner.y + side + GAP);
+                let scope = egui::UiBuilder::new().max_rect(below);
+                let used = ui.scope_builder(scope, |ui| {
+                    let used = ui.scope(|ui| answer.words(ui, answer.size(room.width())));
+                    let height = used.response.rect.height();
+                    remember(ui, id, height);
+                    used.inner
+                });
+                self.go(used.inner);
+            });
+    }
+
+    /// The same above the page, in a narrow window.
+    fn answer_above(&mut self, ui: &mut Ui) {
+        let answer = Answer::new(self);
+        let id = ui.id().with("answer above");
+        let last = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(200.);
+        let mut rect = ui.available_rect_before_wrap();
+        rect.set_height(last);
+        ui.painter().rect_filled(rect, 0., self.p.hero);
+        let margin = egui::Margin {
+            left: 14,
+            right: 14,
+            top: 12,
+            bottom: 14,
         };
-        let color = level.map_or(p.dim, |l| p.pressure(l));
-        let mut frame = p.card().fill(fill);
-        if short {
-            frame = frame.stroke((2., if alarm { p.alarm } else { color }));
-        }
-        let compact = ui.available_width() < 700.;
-        let (mut show, mut all) = (None, false);
-        frame.show(ui, |ui| {
+        let shown = egui::Frame::new().inner_margin(margin).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_top(|ui| {
-                let ink = if alarm { text } else { color };
-                ui.label(Text::new(sign(level)).size(36.).color(ink));
-                ui.add_space(6.);
-                ui.vertical(|ui| {
-                    if let Some(level) = level {
-                        let mut name = format!("Memory pressure: {level:?}");
-                        if let Some(used) = used {
-                            name += &format!("  ·  {:.0}% in use", used * 100.);
-                        }
-                        ui.label(Text::new(name).small().color(dim));
-                    }
-                    let size = if compact { look::HEAD } else { look::DISPLAY };
-                    ui.label(Text::new(v.answer).size(size).color(text));
-                    ui.set_max_width(ui.available_width().min(720.));
-                    if !v.because.is_empty() {
-                        ui.colored_label(dim, &v.because);
-                    }
-                    ui.label(Text::new(&v.todo).color(text));
-                    if let Some(closing) = closing {
-                        ui.colored_label(dim, closing);
-                    }
-                    if !short {
-                        return;
-                    }
-                    ui.add_space(4.);
-                    ui.horizontal_wrapped(|ui| {
-                        if let Some((i, name)) = app {
-                            let name = name.unwrap_or_else(|| "the largest app".into());
-                            let label = format!("Show {}", processes::shorten(&name, 28));
-                            let button = if alarm {
-                                // The main button would not stand out from this red.
-                                egui::Button::new(Text::new(label).color(p.alarm)).fill(p.on_alarm)
-                            } else {
-                                look::primary(p, &label)
-                            };
-                            if ui.add(button).clicked() {
-                                show = Some(i);
-                            }
-                        }
-                        all = ui.button("Show all apps").clicked();
-                    });
-                });
-            });
-            let Some(used) = used else { return };
-            ui.add_space(6.);
-            let wide = Vec2::new(ui.available_width(), 8.);
-            let (rect, response) = ui.allocate_exact_size(wide, egui::Sense::hover());
-            let (empty, full) = if alarm {
-                (Color::from_black_alpha(80), text)
-            } else {
-                (p.raised, color)
-            };
-            ui.painter().rect_filled(rect, 4., empty);
-            let part = rect.with_max_x(rect.left() + rect.width() * used.clamp(0.01, 1.));
-            ui.painter().rect_filled(part, 4., full);
-            response.on_hover_text(format!("{:.1}% of the memory is in use", used * 100.));
+                let side = Vec2::splat(158.);
+                let (rect, _) = ui.allocate_exact_size(side, egui::Sense::hover());
+                answer.gauge(ui, rect);
+                ui.add_space(8.);
+                ui.vertical(|ui| answer.words(ui, look::DISPLAY)).inner
+            })
+            .inner
         });
-        if all {
-            self.page = 1;
+        let height = shown.response.rect.height();
+        remember(ui, id, height);
+        ui.add_space(10.);
+        self.go(shown.inner);
+    }
+
+    fn go(&mut self, to: Option<Go>) {
+        match to {
+            Some(Go::App(app)) => self.show_app(app),
+            Some(Go::Apps) => self.page = 1,
+            None => {}
         }
-        self.follow(show);
     }
 
     /// What does not work right now. Never hidden in the details.
@@ -458,28 +608,20 @@ impl App {
             all.push((p.yellow, format!("Process scan failed: {e:?}")));
         }
         for (color, text) in all {
-            p.notice(color).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.colored_label(color, format!("{}  {text}", icon::WARNING));
+            look::notice(ui, color, icon::WARNING, |ui| {
+                ui.label(text);
             });
         }
     }
 
     /// Returns the app whose row was clicked.
-    fn largest_apps(&self, ui: &mut Ui, height: f32) -> Option<usize> {
-        let p = self.p;
-        let online = self.online();
-        let mut show = None;
-        p.card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(look::title("Largest apps"));
-            ui.scope(|ui| {
-                ui.set_min_height(height);
-                ui.spacing_mut().item_spacing.y = 2.;
-                show = self.app_rows(ui, online);
-            });
-        });
-        show
+    fn largest_apps(&self, ui: &mut Ui) -> Option<usize> {
+        ui.label(heading("Largest apps"));
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            self.app_rows(ui, self.online())
+        })
+        .inner
     }
 
     fn app_rows(&self, ui: &mut Ui, online: bool) -> Option<usize> {
@@ -491,7 +633,9 @@ impl App {
         let list = &scan.apps;
         let mut apps: Vec<_> = list.apps.iter().enumerate().collect();
         apps.sort_by_key(|(_, a)| std::cmp::Reverse(val(a.app_bytes)));
-        apps.truncate(5);
+        // One less in a low window, so that the chart is in the first view.
+        let low = low(ui.ctx());
+        apps.truncate(if low { 4 } else { 5 });
         if apps.is_empty() {
             ui.colored_label(p.dim, "No apps in the latest scan");
         }
@@ -513,7 +657,7 @@ impl App {
             look::row_back(ui, p, rect.expand2(Vec2::new(8., 0.)), &response, false);
             // Stale values are dimmed so they are not read as current.
             let ink = if online { p.text } else { p.dim };
-            let font = egui::FontId::proportional(look::BODY);
+            let font = egui::FontId::proportional(look::TITLE);
             let painter = ui.painter();
             let size = processes::app_size(val(app.app_bytes), app.estimate);
             let size = painter.layout_no_wrap(size, font.clone(), ink);
@@ -521,18 +665,22 @@ impl App {
             let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), font, ink);
             job.wrap = egui::text::TextWrapping::truncate_at_width(room);
             let name = painter.layout_job(job);
-            let y = rect.top() + 7.;
+            let y = rect.top() + 6.;
             painter.galley(egui::pos2(rect.left(), y), name, ink);
             painter.galley(egui::pos2(rect.right() - size.size().x, y), size, ink);
             let share = val(app.app_bytes).unwrap_or(0) as f32 / most.max(1) as f32;
             let bar = egui::Rect::from_min_size(
-                egui::pos2(rect.left(), rect.bottom() - 9.),
-                Vec2::new(rect.width(), 4.),
+                egui::pos2(rect.left(), rect.bottom() - 21.),
+                Vec2::new(rect.width(), 12.),
             );
-            painter.rect_filled(bar, 2., p.raised);
+            painter.rect_filled(bar, 0., p.raised);
             let bar = bar.with_max_x(bar.left() + (bar.width() * share).max(2.));
-            let color = if online { p.blue } else { p.dim };
-            painter.rect_filled(bar, 2., color);
+            let color = match online {
+                true if response.hovered() => p.accent,
+                true => p.blue,
+                false => p.edge,
+            };
+            painter.rect_filled(bar, 0., color);
             let tip = format!(
                 "{}\n\nClick to see it on the Processes page.",
                 processes::about(app.estimate, list)
@@ -555,11 +703,12 @@ impl App {
     fn done_by_nerocore(&mut self, ui: &mut Ui) {
         let p = self.p;
         let mut more = false;
-        look::section(ui, p, "What NeroCore did", "", |ui| {
+        ui.label(heading("What NeroCore did"));
+        ui.scope(|ui| {
             if self.audit.events.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(Text::new(icon::SHIELD_CHECK).size(look::TITLE).color(p.dim));
-                    ui.colored_label(p.dim, "No actions recorded. When NeroCore closes or pauses an app, you see it here.");
+                look::notice(ui, p.dim, icon::SHIELD_CHECK, |ui| {
+                    let text = "No actions recorded. When NeroCore closes or pauses an app, you see it here.";
+                    ui.colored_label(p.dim, text);
                 });
                 return;
             }

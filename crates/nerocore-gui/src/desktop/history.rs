@@ -334,9 +334,8 @@ impl App {
         let now = wall();
         let enabled = self.history.enabled;
         let notice = |ui: &mut Ui, color: Color, text: &str| {
-            p.notice(color).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.colored_label(color, format!("{}  {text}", icon::WARNING));
+            look::notice(ui, color, icon::WARNING, |ui| {
+                ui.label(text);
             });
         };
         if !enabled {
@@ -354,12 +353,12 @@ impl App {
             );
         }
         self.records(ui);
-        p.card().show(ui, |ui| {
+        ui.scope(|ui| {
             ui.set_width(ui.available_width());
             dashboard::titled_ranges(
                 ui,
                 p,
-                look::title("Memory in use"),
+                Text::new("Memory in use").size(look::HEAD),
                 &mut self.hist.range,
                 enabled,
             );
@@ -368,6 +367,7 @@ impl App {
             dashboard::plot(ui, p, &points, seconds, 170., "%", 100.);
             self.level_band(ui, seconds);
             self.level_names(ui);
+            ui.add_space(26.);
         });
         let incidents = incidents(&self.history.timeline);
         look::section(ui, p, "When memory was low", "", |ui| {
@@ -433,8 +433,8 @@ impl App {
                 }
             },
         );
-        p.card()
-            .inner_margin(egui::Margin::symmetric(20, 10))
+        egui::Frame::new()
+            .inner_margin(egui::Margin { bottom: 22, ..Default::default() })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {

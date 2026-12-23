@@ -40,7 +40,7 @@ fn closing(c: &Config, guard: Option<&GuardStatus>, total: Option<u64>, now: u64
     if !a.enabled && !g.enabled {
         return Closing {
             state: State::Off,
-            details: vec!["It only watches and warns. This is the case until you turn on the freeze guard or automatic recovery below.".into()],
+            details: vec!["It only watches and warns. This is the case until you turn on the freeze guard or automatic recovery on this page.".into()],
         };
     }
     if a.paused {
@@ -244,65 +244,80 @@ impl App {
         policy.protected.extend(chosen);
     }
 
-    /// The first card of the Automation page.
+    /// The answer beside the Automation page.
+    pub(super) fn closing_panel(&mut self, ctx: &egui::Context) {
+        let p = self.p;
+        let width = (ctx.content_rect().width() * 0.36).clamp(350., 520.);
+        look::panel(ctx, p, true, "closing", width, |ui| {
+            ui.add_space(12.);
+            self.closing_words(ui, true);
+        });
+    }
+
+    /// The same above the page, where there is no room beside it.
     pub(super) fn closing_card(&mut self, ui: &mut Ui) {
+        if look::compact(ui.ctx()) {
+            self.closing_words(ui, false);
+            ui.add_space(26.);
+        }
+    }
+
+    fn closing_words(&mut self, ui: &mut Ui, large: bool) {
         let p = self.p;
         let online = self.online();
         let paused = self.saved.automation.paused;
         let c = self.closing_now();
         let color = if c.acts() { p.yellow } else { p.text };
-        let frame = if c.acts() {
-            p.card().stroke((2., p.yellow))
+        let sentence = |size| egui::Label::new(Text::new(c.sentence()).size(size)).wrap();
+        ui.spacing_mut().item_spacing.y = 10.;
+        if large {
+            ui.label(Text::new(c.sign()).size(look::LOUD).color(color));
+            ui.add(sentence(look::ANSWER));
         } else {
-            p.card()
-        };
-        frame.show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_top(|ui| {
                 ui.label(Text::new(c.sign()).size(look::DISPLAY).color(color));
-                ui.add(egui::Label::new(Text::new(c.sentence()).size(look::HEAD)).wrap());
+                ui.add(sentence(look::DISPLAY));
             });
-            for text in &c.details {
-                ui.horizontal_top(|ui| {
-                    ui.colored_label(p.dim, "•");
-                    ui.add(egui::Label::new(text).wrap());
+        }
+        ui.add_space(4.);
+        for text in &c.details {
+            ui.add(egui::Label::new(Text::new(text)).wrap());
+        }
+        if c.acts() {
+            let text = "Protected apps, system processes and NeroCore itself are never acted on.";
+            ui.colored_label(p.dim, text);
+        }
+        if self.draft != self.saved {
+            ui.colored_label(
+                p.yellow,
+                "This is about your saved settings, not about changes that you have not saved.",
+            );
+        }
+        ui.add_space(6.);
+        let tall = Vec2::new(0., 42.);
+        if paused {
+            let resume = egui::Button::new("Resume automation…").min_size(tall);
+            if ui.add_enabled(online, resume).clicked() {
+                self.dialog = Some(Dialog::Resume);
+            }
+        } else {
+            let pause = if c.acts() {
+                look::primary(p, "Pause automation")
+            } else {
+                egui::Button::new("Pause automation")
+            };
+            if ui.add_enabled(online, pause.min_size(tall)).clicked() {
+                self.operate(Operation::Pause {
+                    paused: true,
+                    confirmed: false,
                 });
             }
-            if c.acts() {
-                ui.colored_label(p.dim, "Protected apps, system processes and NeroCore itself are never acted on.");
-            }
-            if self.draft != self.saved {
-                ui.colored_label(
-                    p.yellow,
-                    "This is about your saved settings, not about changes that you have not saved.",
-                );
-            }
-            ui.add_space(2.);
-            ui.horizontal_wrapped(|ui| {
-                if paused {
-                    let resume = egui::Button::new("Resume automation…");
-                    if ui.add_enabled(online, resume).clicked() {
-                        self.dialog = Some(Dialog::Resume);
-                    }
-                    return;
-                }
-                let pause = if c.acts() {
-                    look::primary(p, "Pause automation")
-                } else {
-                    egui::Button::new("Pause automation")
-                };
-                if ui.add_enabled(online, pause).clicked() {
-                    self.operate(Operation::Pause {
-                        paused: true,
-                        confirmed: false,
-                    });
-                }
-            });
-            ui.colored_label(
-                p.dim,
-                "Pausing stops automatic and manual recovery and the freeze guard immediately. Measuring, warnings and history continue. Existing memory limits stay in place.",
-            );
-        });
+        }
+        ui.label(
+            Text::new("Pausing stops automatic and manual recovery and the freeze guard immediately. Measuring, warnings and history continue. Existing memory limits stay in place.")
+                .small()
+                .color(p.dim),
+        );
     }
 }
 

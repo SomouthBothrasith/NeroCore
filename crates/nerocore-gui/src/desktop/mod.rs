@@ -83,6 +83,8 @@ fn rgb(n: u32) -> Color {
 }
 /// The room for the scroll bar at the right edge of a page.
 const BAR: f32 = 12.;
+/// The width of the rail with the pages.
+const RAIL: f32 = 84.;
 const NAV: [(&str, &str); 5] = [
     (icon::SQUARES_FOUR, "Dashboard"),
     (icon::STACK, "Processes"),
@@ -839,7 +841,7 @@ impl App {
         let p = Palette::new(self.light);
         self.p = p;
         p.paint(ctx, self.light);
-        let compact = ctx.content_rect().width() < 880.;
+        let compact = look::compact(ctx);
         let typing = ctx.memory(|m| m.focused().is_some()) && ctx.wants_keyboard_input();
         for (i, k) in [
             egui::Key::Num1,
@@ -869,17 +871,26 @@ impl App {
             self.welcome_screen(ctx);
             return self.dialogs(ctx);
         }
-        self.side_bar(ctx, compact, online);
+        self.rail(ctx, online);
         self.unsaved_bar(ctx);
+        if !compact {
+            match self.page {
+                0 => self.answer_panel(ctx),
+                1 => self.details_panel(ctx),
+                2 => self.closing_panel(ctx),
+                4 => self.settings_panel(ctx),
+                _ => {}
+            }
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin {
-                left: if compact { 14 } else { 24 },
-                right: if compact { 4 } else { 12 },
+                left: if compact { 14 } else { 28 },
+                right: if compact { 4 } else { 14 },
                 top: if compact { 10 } else { 16 },
                 bottom: 0,
             }))
             .show(ctx, |ui| {
-                // The scroll bar is beside the cards, not on them.
+                // The scroll bar is beside the page, not on it.
                 let width = ui.available_width() - BAR;
                 ui.scope(|ui| {
                     ui.set_max_width(width);
@@ -901,12 +912,12 @@ impl App {
                         .show(ui, |ui| {
                             ui.set_max_width(width);
                             match self.page {
-                                0 => self.dashboard(ui),
+                                0 => self.dashboard(ui, compact),
                                 2 => self.automation(ui),
                                 3 => self.history_page(ui),
                                 _ => self.settings(ui),
                             }
-                            ui.add_space(8.);
+                            ui.add_space(12.);
                         });
                 }
             });
@@ -914,9 +925,13 @@ impl App {
         #[cfg(target_os = "linux")]
         self.open_with_limit(ctx);
     }
+
     fn title_row(&mut self, ui: &mut Ui, compact: bool) {
         ui.horizontal(|ui| {
-            ui.label(Text::new(NAV[self.page].1).size(look::DISPLAY));
+            // The panel beside the others says what they are about.
+            if matches!(self.page, 1 | 3) || compact && self.page > 0 {
+                ui.label(Text::new(NAV[self.page].1).size(look::DISPLAY));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .button(Text::new(icon::ARROW_CLOCKWISE).size(look::TITLE))
@@ -932,159 +947,107 @@ impl App {
         });
     }
 
-    /// The pages and the state of monitoring.
-    fn side_bar(&mut self, ctx: &egui::Context, compact: bool, online: bool) {
+    /// The pages, each a large sign with its name, and the state of monitoring.
+    fn rail(&mut self, ctx: &egui::Context, online: bool) {
         let p = self.p;
-        let frame = egui::Frame::new()
-            .fill(p.side)
-            .inner_margin(if compact { 6 } else { 12 });
+        let short = ctx.content_rect().height() < 600.;
         egui::SidePanel::left("nav")
-            .exact_width(if compact { 86. } else { 196. })
+            .exact_width(RAIL)
             .resizable(false)
             .show_separator_line(false)
-            .frame(frame)
+            .frame(egui::Frame::new().fill(p.side))
             .show(ctx, |ui| {
-                ui.add_space(8.);
-                let size = Vec2::new(ui.available_width(), 40.);
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let size = Vec2::new(RAIL, if short { 62. } else { 98. });
                 let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                let mark = if compact {
-                    rect.center()
-                } else {
-                    rect.left_center() + Vec2::new(24., 0.)
-                };
-                seal::paint(ui.painter(), mark, 16., ui.visuals().dark_mode);
-                if !compact {
-                    ui.painter().text(
-                        mark + Vec2::new(30., 0.),
-                        egui::Align2::LEFT_CENTER,
-                        "NeroCore",
-                        egui::FontId::proportional(look::HEAD),
-                        p.text,
-                    );
-                }
-                ui.add_space(if compact { 6. } else { 16. });
-                ui.spacing_mut().item_spacing.y = 4.;
-                for i in 0..NAV.len() {
-                    if self.nav_item(ui, i, compact).clicked() {
+                let (radius, top) = if short { (17., 23.) } else { (25., 39.) };
+                let middle = rect.center_top() + Vec2::new(0., top);
+                seal::paint(ui.painter(), middle, radius, true);
+                ui.painter().text(
+                    rect.center_bottom() - Vec2::new(0., if short { 13. } else { 19. }),
+                    egui::Align2::CENTER_CENTER,
+                    "NeroCore",
+                    egui::FontId::proportional(look::BODY),
+                    p.on_side,
+                );
+                let height = if short { 54. } else { 68. };
+                for (i, (sign, name)) in NAV.into_iter().enumerate() {
+                    let r = self.rail_item(ui, sign, name, height, self.page == i);
+                    let tip = format!("{name}   Ctrl+{}", i + 1);
+                    if r.on_hover_text(tip).clicked() {
                         self.page = i;
                     }
                 }
-                let align = if compact {
-                    egui::Align::Center
-                } else {
-                    egui::Align::Min
-                };
-                ui.with_layout(egui::Layout::bottom_up(align), |ui| {
-                    self.connection(ui, compact, online);
-                    ui.add_space(4.);
-                    self.theme_button(ui, compact, online);
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                    ui.add_space(if short { 4. } else { 12. });
+                    let (color, sign, label) = if online {
+                        (p.on_side, icon::CHECK_CIRCLE, "Connected")
+                    } else {
+                        (p.side_warn, icon::WARNING_CIRCLE, "Offline")
+                    };
+                    let tip = "Whether monitoring runs and answers";
+                    ui.label(Text::new(label).small().color(color))
+                        .on_hover_text(tip);
+                    if !short {
+                        ui.label(Text::new(sign).size(look::TITLE).color(color));
+                        ui.add_space(6.);
+                    }
+                    ui.add_space(if short { 4. } else { 0. });
+                    self.theme_button(ui, online, if short { 48. } else { 58. });
                 });
             });
     }
 
-    fn nav_item(&self, ui: &mut Ui, i: usize, compact: bool) -> egui::Response {
-        use egui::{Align2, FontId, Stroke};
+    fn rail_item(
+        &self,
+        ui: &mut Ui,
+        sign: &str,
+        name: &str,
+        height: f32,
+        selected: bool,
+    ) -> egui::Response {
+        use egui::{Align2, FontId};
         let p = self.p;
-        let (sign, name) = NAV[i];
-        let selected = self.page == i;
-        let size = Vec2::new(ui.available_width(), if compact { 52. } else { 42. });
-        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(RAIL, height), egui::Sense::click());
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, name)
         });
         let painter = ui.painter();
-        if selected || response.hovered() {
-            let fade = if selected { 1. } else { 0.5 };
-            painter.rect_filled(rect, 6., p.raised.gamma_multiply(fade));
+        if selected {
+            painter.rect_filled(rect, 0., p.accent);
+        } else if response.hovered() {
+            painter.rect_filled(rect, 0., p.on_side.gamma_multiply(0.12));
         }
         if response.has_focus() {
-            let stroke = Stroke::new(2_f32, p.mark);
-            painter.rect_stroke(rect, 6., stroke, egui::StrokeKind::Inside);
+            let stroke = egui::Stroke::new(2_f32, p.on_side);
+            let inside = egui::StrokeKind::Inside;
+            painter.rect_stroke(rect.shrink(2.), 2., stroke, inside);
         }
-        if selected {
-            let bar = egui::Rect::from_center_size(
-                rect.left_center() + Vec2::new(2., 0.),
-                Vec2::new(4., rect.height() * 0.5),
-            );
-            painter.rect_filled(bar, 2., p.mark);
-        }
-        let ink = if selected { p.text } else { p.dim };
-        let (at, size, align) = if compact {
-            let top = rect.center_top();
+        let ink = if selected { p.on_accent } else { p.side_dim };
+        let middle = rect.center();
+        for (text, size, y) in [(sign, 26., -10.), (name, look::SMALL, 17.)] {
+            let font = FontId::proportional(size);
             painter.text(
-                top + Vec2::new(0., 38.),
+                middle + Vec2::new(0., y),
                 Align2::CENTER_CENTER,
-                name,
-                FontId::proportional(look::SMALL),
+                text,
+                font,
                 ink,
             );
-            (top + Vec2::new(0., 17.), look::TITLE, Align2::CENTER_CENTER)
-        } else {
-            let left = rect.left_center();
-            painter.text(
-                left + Vec2::new(46., 0.),
-                Align2::LEFT_CENTER,
-                name,
-                FontId::proportional(look::BODY),
-                ink,
-            );
-            (
-                left + Vec2::new(26., 0.),
-                look::TITLE,
-                Align2::CENTER_CENTER,
-            )
-        };
-        painter.text(at, align, sign, FontId::proportional(size), ink);
-        response.on_hover_text(format!("{name}   Ctrl+{}", i + 1))
-    }
-
-    fn connection(&self, ui: &mut Ui, compact: bool, online: bool) {
-        let p = self.p;
-        let label = if online { "Connected" } else { "Offline" };
-        let (color, sign) = if online {
-            (p.green, icon::CHECK_CIRCLE)
-        } else {
-            (p.yellow, icon::WARNING_CIRCLE)
-        };
-        let (tip, small) = ("Whether monitoring runs and answers", look::SMALL);
-        if compact {
-            ui.label(Text::new(label).size(small).color(color))
-                .on_hover_text(tip);
-            return;
         }
-        ui.horizontal(|ui| {
-            ui.add_space(8.);
-            ui.spacing_mut().item_spacing.x = 8.;
-            ui.label(Text::new(sign).size(look::TITLE).color(color));
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.;
-                ui.label(Text::new("Monitoring").size(small).color(p.dim));
-                ui.label(Text::new(label).color(color)).on_hover_text(tip);
-            });
-        });
+        response
     }
 
-    fn theme_button(&mut self, ui: &mut Ui, compact: bool, online: bool) {
-        let p = self.p;
-        let sign = if self.light { icon::MOON } else { icon::SUN };
-        let name = if self.light { "Dark" } else { "Light" };
-        let text = if compact {
-            Text::new(sign).size(look::TITLE)
+    fn theme_button(&mut self, ui: &mut Ui, online: bool, height: f32) {
+        let (sign, name) = if self.light {
+            (icon::MOON, "Dark")
         } else {
-            Text::new(format!("{sign}   {name}"))
+            (icon::SUN, "Light")
         };
-        let button = egui::Button::new(text.color(p.dim))
-            .fill(Color::TRANSPARENT)
-            .stroke((1., Color::TRANSPARENT))
-            .min_size(Vec2::new(
-                if compact { ui.available_width() } else { 0. },
-                look::TARGET,
-            ));
-        if !ui
-            .add(button)
-            .on_hover_text(format!("Switch theme to {}", name.to_lowercase()))
-            .clicked()
-        {
+        let r = self.rail_item(ui, sign, name, height, false);
+        let tip = format!("Switch theme to {}", name.to_lowercase());
+        if !r.on_hover_text(tip).clicked() {
             return;
         }
         let mut c = self.saved.clone();
@@ -1106,32 +1069,26 @@ impl App {
     fn messages(&mut self, ui: &mut Ui, online: bool) {
         let p = self.p;
         if !online {
-            p.notice(p.yellow).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    let text = if self.offline.is_empty() {
-                        "Samples stale or unavailable. Showing last observations."
-                    } else {
-                        &self.offline
-                    };
-                    ui.colored_label(p.yellow, icon::WARNING);
-                    ui.label(text);
-                    if let Some(step) = self.update {
-                        self.offer_restart(ui, step);
-                    } else if !self.offline.is_empty() {
-                        let start = look::primary(p, "Start monitoring");
-                        if ui.add_enabled(!self.starting(), start).clicked() {
-                            self.begin(Job::Start);
-                        }
+            look::notice(ui, p.yellow, icon::WARNING, |ui| {
+                let text = if self.offline.is_empty() {
+                    "Samples stale or unavailable. Showing last observations."
+                } else {
+                    &self.offline
+                };
+                ui.label(text);
+                if let Some(step) = self.update {
+                    self.offer_restart(ui, step);
+                } else if !self.offline.is_empty() {
+                    let start = look::primary(p, "Start monitoring");
+                    if ui.add_enabled(!self.starting(), start).clicked() {
+                        self.begin(Job::Start);
                     }
-                });
+                }
             });
         }
         if self.status.as_ref().is_some_and(|s| s.config_fallback) {
-            p.notice(p.red).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let text = "Invalid configuration. Daemon is using safe defaults.";
-                ui.colored_label(p.red, format!("{}  {text}", icon::WARNING));
+            look::notice(ui, p.red, icon::WARNING, |ui| {
+                ui.label("Invalid configuration. Daemon is using safe defaults.");
             });
         }
         if !self.banner.is_empty() {
@@ -1140,16 +1097,12 @@ impl App {
             } else {
                 (p.green, icon::CHECK_CIRCLE)
             };
-            p.notice(color).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(color, sign);
-                    ui.label(&self.banner);
-                    if ui.button("Dismiss").clicked() {
-                        self.banner.clear();
-                        self.outdated = None;
-                    }
-                });
+            look::notice(ui, color, sign, |ui| {
+                ui.label(&self.banner);
+                if ui.button("Dismiss").clicked() {
+                    self.banner.clear();
+                    self.outdated = None;
+                }
             });
         }
     }

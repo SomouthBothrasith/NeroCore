@@ -569,21 +569,23 @@ impl App {
             return;
         };
         let (mut see, mut dismiss) = (false, false);
-        p.card().stroke((1.5, p.yellow)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        ui.scope(|ui| {
             let what = match entry.report.ended {
                 Some(How::Restarted) => "The PC restarted during a memory shortage",
                 Some(How::DaemonLost) => "NeroCore stopped unexpectedly during a memory shortage",
                 _ => "The record of a memory shortage stops early",
             };
-            let title = Text::new(format!("{}  {what}", icon::WARNING));
-            ui.label(title.size(look::TITLE));
+            ui.horizontal(|ui| {
+                ui.label(Text::new(icon::WARNING).size(look::HEAD).color(p.yellow));
+                ui.label(Text::new(what).size(look::HEAD));
+            });
             ui.colored_label(p.dim, &entry.when);
             ui.label(&entry.summary);
             ui.horizontal(|ui| {
                 see = ui.add(look::primary(p, "See what happened")).clicked();
                 dismiss = ui.button("Dismiss").clicked();
             });
+            ui.add_space(14.);
         });
         if see || dismiss {
             data.dismissed = data.told();

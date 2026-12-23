@@ -104,32 +104,53 @@ impl App {
         let mut login = view.login.unwrap_or(self.saved.ui.launch_at_login);
         let mut record = view.record.unwrap_or(self.saved.incidents.enabled);
         let (mut done, mut skip) = (false, false);
-        let side = |ui: &Ui| ((ui.available_width() - WIDTH) / 2.).max(0.);
+        let compact = look::compact(ctx);
+        if !compact {
+            let width = (ctx.content_rect().width() * 0.4).clamp(380., 640.);
+            look::panel(ctx, p, true, "welcome", width, |ui| {
+                let radius = (ui.available_width() / 2.).min(190.);
+                let space = ui.ctx().content_rect().height() - 2. * radius - 200.;
+                ui.add_space((space / 2.).clamp(0., 200.));
+                let size = Vec2::new(ui.available_width(), 2. * radius + 20.);
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let at = egui::pos2(rect.left() + radius, rect.top() + radius);
+                seal::paint(ui.painter(), at, radius * 0.93, ui.visuals().dark_mode);
+                ui.label(Text::new("Welcome to NeroCore").size(look::ANSWER));
+            });
+        }
         // Always in sight, also in a small window.
-        let frame = egui::Frame::new().fill(p.bg).inner_margin(24);
-        let bottom = frame.inner_margin(egui::Margin::symmetric(24, 14));
-        let buttons = egui::TopBottomPanel::bottom("welcome").show_separator_line(false);
+        let frame = egui::Frame::new().fill(p.bg).inner_margin(28);
+        let bottom = frame.inner_margin(egui::Margin::symmetric(28, 16));
+        let buttons = egui::TopBottomPanel::bottom("welcome buttons").show_separator_line(false);
         buttons.frame(bottom).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.add_space(side(ui));
-                done = ui.add(look::primary(p, "Start using NeroCore")).clicked();
-                skip = ui.button("Skip").clicked();
+                let tall = Vec2::new(0., 42.);
+                let start = look::primary(p, "Start using NeroCore").min_size(tall);
+                done = ui.add(start).clicked();
+                skip = ui.add(egui::Button::new("Skip").min_size(tall)).clicked();
             });
         });
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.add_space(side(ui));
-                    ui.vertical(|ui| {
-                        ui.set_max_width(WIDTH.min(ui.available_width()));
-                        self.introduction(ui);
-                        self.monitoring_state(ui, online);
-                        choices(ui, p, online, &mut login, &mut record);
-                        if self.failed && !self.banner.is_empty() {
-                            ui.colored_label(p.red, &self.banner);
-                        }
+                ui.set_max_width(WIDTH.min(ui.available_width() - 10.));
+                if compact {
+                    ui.horizontal(|ui| {
+                        let size = Vec2::splat(56.);
+                        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        seal::paint(ui.painter(), rect.center(), 28., ui.visuals().dark_mode);
+                        ui.label(Text::new("Welcome to NeroCore").size(look::DISPLAY));
                     });
-                });
+                } else {
+                    ui.add_space(30.);
+                }
+                self.promises(ui);
+                ui.add_space(10.);
+                self.monitoring_state(ui, online);
+                ui.add_space(18.);
+                choices(ui, p, online, &mut login, &mut record);
+                if self.failed && !self.banner.is_empty() {
+                    ui.colored_label(p.red, &self.banner);
+                }
             });
         });
         // The key belongs to a question that is open.
@@ -158,18 +179,6 @@ impl App {
         self.welcome = Some(view);
     }
 
-    fn introduction(&self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(56.), egui::Sense::hover());
-            seal::paint(ui.painter(), rect.center(), 28., ui.visuals().dark_mode);
-            ui.add_space(6.);
-            ui.label(Text::new("Welcome to NeroCore").size(look::DISPLAY));
-        });
-        ui.add_space(8.);
-        self.promises(ui);
-        ui.add_space(8.);
-    }
-
     fn promises(&self, ui: &mut Ui) {
         let p = self.p;
         let (a, g) = (&self.saved.automation, &self.saved.guard);
@@ -192,10 +201,11 @@ impl App {
             ),
         ] {
             ui.horizontal_top(|ui| {
-                ui.spacing_mut().interact_size.y = 20.;
-                ui.label(Text::new(sign).size(look::TITLE).color(p.blue));
-                ui.add(egui::Label::new(Text::new(text)).wrap());
+                ui.spacing_mut().interact_size.y = 22.;
+                ui.label(Text::new(sign).size(look::HEAD).color(p.mark));
+                ui.add(egui::Label::new(Text::new(text).size(look::TITLE)).wrap());
             });
+            ui.add_space(4.);
         }
     }
 

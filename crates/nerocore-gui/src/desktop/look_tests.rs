@@ -12,7 +12,7 @@ const LEVELS: [Level; 5] = [
     Level::Critical,
     Level::Emergency,
 ];
-const FOLDS: [&str; 4] = ["details", "limits", "guard", "tuning"];
+const FOLDS: [&str; 5] = ["ram", "details", "limits", "guard", "tuning"];
 
 fn at(level: Level) -> Message {
     let mut s = status(1, 9);
@@ -110,18 +110,32 @@ pub fn everywhere(size: [f32; 2], mut check: impl FnMut(&str, &egui::Context, &e
     }
 }
 
-/// How much of the window has a red ground.
-fn red(out: &egui::FullOutput) -> f32 {
-    let alarm = [Palette::new(false).alarm, Palette::new(true).alarm];
-    let rects = out.shapes.iter().filter_map(|s| match &s.shape {
-        Shape::Rect(r) if alarm.contains(&r.fill) => Some(r.rect.intersect(s.clip_rect).area()),
-        _ => None,
-    });
-    rects.sum()
+/// The gauge without its colours: the parts and the width of its ring, and
+/// whether the star and the disc are light or dark.
+fn shape(out: &egui::FullOutput) -> (usize, u32, [bool; 2]) {
+    let light = |c: Color| c.r() > 128 && c.g() > 128;
+    let mut ring = (0, 0.);
+    let mut star = false;
+    let mut disc = (0., false);
+    for s in &out.shapes {
+        match &s.shape {
+            Shape::Path(p) if !p.closed && p.stroke.width > 12. => {
+                ring = (ring.0 + 1, p.stroke.width);
+            }
+            Shape::Path(p) if p.closed && p.visual_bounding_rect().width() > 90. => {
+                star = light(p.fill);
+            }
+            Shape::Circle(c) if c.radius > disc.0 && c.fill.a() > 0 => {
+                disc = (c.radius, light(c.fill));
+            }
+            _ => {}
+        }
+    }
+    (ring.0, ring.1.round() as u32, [star, disc.1])
 }
 
 #[test]
-fn a_level_is_told_by_words_and_only_a_shortage_is_red() {
+fn a_level_is_told_by_words_and_by_the_shape_of_the_gauge() {
     let size = [1120., 764.];
     for light in [false, true] {
         let (mut app, tx, _jobs) = harness();
@@ -129,7 +143,7 @@ fn a_level_is_told_by_words_and_only_a_shortage_is_red() {
         style(&ctx);
         app.light = light;
         loaded(&tx, 10);
-        let mut answers = Vec::new();
+        let (mut answers, mut shapes) = (Vec::new(), Vec::new());
         for level in LEVELS {
             tx.send(at(level)).unwrap();
             frame(&ctx, &mut app, size, vec![]);
@@ -143,7 +157,22 @@ fn a_level_is_told_by_words_and_only_a_shortage_is_red() {
             let short = level >= Level::High;
             assert_eq!(text.contains("Show all apps"), short);
             assert_eq!(text.contains("NeroCore closes no app by itself."), short);
-            assert_eq!(red(&out) > 100_000., level >= Level::Critical, "{level:?}");
+            let warm: Vec<_> = LEVELS
+                .iter()
+                .filter_map(|l| app.p.alarm(Some(*l)))
+                .collect();
+            // A warning is a sign and words, never a coloured field.
+            for s in &out.shapes {
+                if let Shape::Rect(r) = &s.shape {
+                    let area = r.rect.intersect(s.clip_rect).area();
+                    assert!(!warm.contains(&r.fill) || area < 100., "{level:?}");
+                }
+            }
+            if level != Level::Elevated {
+                let shape = shape(&out);
+                assert!(!shapes.contains(&shape), "{level:?}: {shape:?}");
+                shapes.push(shape);
+            }
         }
     }
 }

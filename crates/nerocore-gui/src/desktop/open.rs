@@ -564,7 +564,7 @@ impl App {
         }
         let mut close = false;
         ui.horizontal(|ui| {
-            let button = egui::Button::new("Open with this limit");
+            let button = look::primary(p, "Open with this limit");
             if ui.add_enabled(ready && !full, button).clicked() {
                 self.open_selected(ui.ctx(), dialog);
             }
@@ -674,13 +674,19 @@ fn list(ui: &mut Ui, p: Palette, dialog: &mut Dialog, height: f32) {
                 for i in &dialog.matches[rows] {
                     let app = &loaded.apps[*i];
                     let usable = !app.terminal && app.command.is_ok();
-                    let mut text = Text::new(&loaded.names[*i]);
-                    if !usable {
-                        text = text.color(p.dim);
-                    }
-                    let button = egui::Button::selectable(dialog.selected == Some(*i), text)
+                    let chosen = dialog.selected == Some(*i);
+                    let color = match () {
+                        () if chosen => p.on_accent,
+                        () if usable => p.text,
+                        () => p.dim,
+                    };
+                    let text = Text::new(&loaded.names[*i]).color(color);
+                    let mut button = egui::Button::selectable(chosen, text)
                         .truncate()
                         .min_size(Vec2::new(0., row));
+                    if chosen {
+                        button = button.fill(p.accent);
+                    }
                     if ui.add(button).on_hover_text(&app.id).clicked() {
                         clicked = Some(*i);
                     }

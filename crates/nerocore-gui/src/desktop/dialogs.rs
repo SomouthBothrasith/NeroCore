@@ -184,7 +184,7 @@ impl RuleEditor {
 
 /// The title of a dialog.
 pub(super) fn title(text: &str) -> Text {
-    Text::new(text).size(look::HEAD)
+    Text::new(text).size(look::DISPLAY)
 }
 
 fn limit(ui: &mut Ui, label: &str, value: &mut Option<u64>) {
