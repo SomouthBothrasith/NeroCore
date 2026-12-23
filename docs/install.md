@@ -13,13 +13,13 @@ There are three ways to install NeroCore. Choose one, because [two copies confli
 ### Ubuntu and Debian
 
 ```sh
-sudo apt install ./nerocore_0.2.0-1_amd64.deb
+sudo apt install ./nerocore_1.0.0-1_amd64.deb
 ```
 
 ### Fedora
 
 ```sh
-sudo dnf install ./nerocore-0.2.0-1.x86_64.rpm
+sudo dnf install ./nerocore-1.0.0-1.x86_64.rpm
 ```
 
 The package manager also installs the libraries that NeroCore needs. Installing starts and enables nothing and writes no configuration. The dashboard's libraries are recommended packages, so do not turn those off if you want to use it. Each user [starts monitoring](#first-run) for themselves. The manual pages are `man nerocore`, `man nerocore-daemon`, `man nerocore-gui` and `man nerocore-agent`.
@@ -37,9 +37,9 @@ This also replaces a daemon of an older version. Settings and history are kept.
 The archive needs no root access, network or language runtime. It does not install missing libraries.
 
 ```sh
-sha256sum -c nerocore-0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256
-tar -xzf nerocore-0.2.0-x86_64-unknown-linux-gnu.tar.gz
-cd nerocore-0.2.0-x86_64-unknown-linux-gnu
+sha256sum -c nerocore-1.0.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+tar -xzf nerocore-1.0.0-x86_64-unknown-linux-gnu.tar.gz
+cd nerocore-1.0.0-x86_64-unknown-linux-gnu
 ./install.sh                     # or: PREFIX=/opt/nerocore ./install.sh
 ```
 

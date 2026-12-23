@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 — 2026-12-23
 
 Settings, rules, protected apps and history are kept. Run `nerocore-gui --quit; nerocore daemon stop` before updating. See [Update](docs/install.md#update), also before going back to an older version.
 

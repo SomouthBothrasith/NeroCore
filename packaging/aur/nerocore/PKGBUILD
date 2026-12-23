@@ -2,7 +2,7 @@
 # Upstream keeps this file in packaging/aur. update.sh sets the version and checksums.
 
 pkgname=nerocore
-pkgver=0.9.0
+pkgver=1.0.0
 pkgrel=1
 pkgdesc='Memory pressure monitor with a desktop dashboard'
 arch=('x86_64')

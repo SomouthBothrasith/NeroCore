@@ -1,6 +1,6 @@
 pkgbase = nerocore-bin
 	pkgdesc = Memory pressure monitor with a desktop dashboard (release build)
-	pkgver = 0.9.0
+	pkgver = 1.0.0
 	pkgrel = 1
 	url = https://github.com/SomouthBothrasith/NeroCore
 	install = nerocore-bin.install
@@ -20,11 +20,11 @@ pkgbase = nerocore-bin
 	depends = wayland
 	depends = hicolor-icon-theme
 	optdepends = notification-daemon: show warnings, if your desktop has no notifications of its own
-	provides = nerocore=0.9.0
+	provides = nerocore=1.0.0
 	conflicts = nerocore
 	options = !strip
 	options = !debug
-	source = https://github.com/SomouthBothrasith/NeroCore/releases/download/v0.9.0/nerocore-0.9.0-x86_64-unknown-linux-gnu.tar.gz
+	source = https://github.com/SomouthBothrasith/NeroCore/releases/download/v1.0.0/nerocore-1.0.0-x86_64-unknown-linux-gnu.tar.gz
 	sha256sums = 0000000000000000000000000000000000000000000000000000000000000000
 
 pkgname = nerocore-bin
