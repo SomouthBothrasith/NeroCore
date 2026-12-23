@@ -137,6 +137,8 @@ fn monitoring_can_be_started_here() {
     let mut w = Window::offline();
     w.press("Start monitoring");
     assert!(matches!(w.jobs.try_recv(), Ok(Job::Start)));
+    let text = w.text();
+    assert!(text.contains("Starting monitoring…") && !text.contains("not running yet"));
     loaded(&w.tx, 5);
     assert!(w.text().contains("Monitoring is running."));
     w.press("Start using NeroCore");

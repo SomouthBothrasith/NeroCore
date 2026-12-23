@@ -4,6 +4,7 @@ use crate::history::timestamp;
 use nerocore_engine::{
     pressure::Level,
     rules::{Policy, installed_path},
+    snapshot::full_name,
 };
 use nerocore_ipc::{Event, Outcome, Record};
 use nerocore_platform::control::{GuardCandidate, GuardMemory, GuardSystem};
@@ -539,8 +540,8 @@ impl<S: GuardSystem> Engine<S> {
 
 /// The process name for the notification, as untrusted text.
 fn describe(c: &GuardCandidate) -> String {
-    let name: String = c
-        .name
+    let name: String = full_name(&c.name, &c.executable)
+        .unwrap_or(&c.name)
         .chars()
         .filter(|ch| !ch.is_control() && !matches!(ch, '<' | '>' | '&'))
         .take(40)

@@ -164,7 +164,7 @@ fn off_explains_the_feature_and_turning_it_on_is_confirmed() {
     w.app.draft.history.retention_days = 3;
     w.app.turn_on_recording();
     assert!(updates(&w).is_empty() && w.app.dialog.is_none());
-    assert!(w.app.draft.incidents.enabled && w.app.banner.contains("Settings"));
+    assert!(w.app.draft.incidents.enabled && w.app.banner.contains("Save them"));
 }
 
 #[test]

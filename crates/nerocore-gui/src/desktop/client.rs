@@ -1,7 +1,11 @@
 //! Only this worker touches the monitoring socket. Never replay mutations on reconnect.
 use super::*;
 use nerocore_ipc::{Request, local::query, other_version};
+use nerocore_platform::daemon::Started;
 use std::sync::mpsc::{self, Receiver, SyncSender};
+
+/// How long a new daemon may take to answer.
+const START_TIME: Duration = Duration::from_secs(10);
 
 /// What tells two history pages apart without keeping a copy. Pages only
 /// gain records at the end and lose them at the start, and every change
@@ -63,10 +67,19 @@ pub struct Client {
     pub replies: Receiver<Message>,
 }
 
-/// Start this installation's daemon, detached from the GUI.
+/// Start this installation's daemon, detached from the GUI. It may not answer
+/// yet.
 pub fn start_daemon(dir: &Path) -> Result<(), String> {
+    if let Some(started) = launch(dir)? {
+        started.detach();
+    }
+    Ok(())
+}
+
+/// `None` when a daemon runs already.
+fn launch(dir: &Path) -> Result<Option<Started>, String> {
     match query(dir, Request::Status) {
-        Ok(Response::Status(_)) => return Ok(()),
+        Ok(Response::Status(_)) => return Ok(None),
         // A second daemon could not start beside it.
         Err(e) if other_version(&e).is_some() => return Err(e.to_string()),
         _ => {}
@@ -74,9 +87,33 @@ pub fn start_daemon(dir: &Path) -> Result<(), String> {
     nerocore_platform::daemon::start(|command| {
         command.env_clear_gpu_choice();
     })
-    .map_err(|e| e.to_string())?
-    .detach();
-    Ok(())
+    .map(Some)
+    .map_err(|e| e.to_string())
+}
+
+/// Start the daemon and wait until it answers, or say why it does not.
+fn start_and_wait(dir: &Path) -> Result<(), String> {
+    let Some(mut started) = launch(dir)? else {
+        return Ok(());
+    };
+    let deadline = Instant::now() + START_TIME;
+    let result = loop {
+        if matches!(query(dir, Request::Status), Ok(Response::Status(_))) {
+            break Ok(());
+        }
+        if let Err(e) = started.pid() {
+            break Err(e.to_string());
+        }
+        if Instant::now() >= deadline {
+            break Err(
+                "Monitoring was started but does not answer. Run 'nerocore doctor' for details."
+                    .into(),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    started.detach();
+    result
 }
 
 /// Stop the running daemon and start this installation's one.
@@ -87,7 +124,7 @@ fn restart_daemon(dir: &Path) -> Result<(), String> {
         Err(e) if !matches!(e.kind(), NotFound | ConnectionRefused) => return Err(refusal(&e)),
         _ => {}
     }
-    start_daemon(dir)?;
+    start_and_wait(dir)?;
     replace_agent(dir);
     Ok(())
 }
@@ -224,18 +261,18 @@ impl Client {
                     Ok(Job::Stop) => {
                         Message::Result(query(&dir, Request::Stop).map_err(|e| refusal(&e)))
                     }
-                    Ok(Job::Start) => match start_daemon(&dir) {
+                    // The next poll shows that it runs.
+                    Ok(Job::Start) => match start_and_wait(&dir) {
                         Ok(()) => {
-                            // Give the new daemon a moment to bind before the next poll.
-                            std::thread::sleep(Duration::from_millis(500));
-                            Message::Notice("Starting monitoring…".into())
+                            refresh = true;
+                            continue;
                         }
                         Err(e) => Message::Result(Err(e)),
                     },
                     Ok(Job::Restart) => match restart_daemon(&dir) {
                         Ok(()) => {
-                            std::thread::sleep(Duration::from_millis(500));
-                            Message::Notice("Monitoring was restarted.".into())
+                            refresh = true;
+                            continue;
                         }
                         Err(e) => Message::Result(Err(e)),
                     },

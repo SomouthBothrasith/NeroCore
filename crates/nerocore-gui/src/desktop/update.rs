@@ -20,8 +20,7 @@ impl App {
         ui.label("Monitoring stops for a few seconds. Settings and history are kept.");
         if ui.button("Restart now").clicked() {
             self.update = Some(Step::Offer);
-            self.notify("Restarting monitoring…", false);
-            self.act(Job::Restart);
+            self.begin(Job::Restart);
         }
         if ui.button("Cancel").clicked() {
             self.update = Some(Step::Offer);

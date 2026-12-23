@@ -1,11 +1,12 @@
 use crate::{
     history::{self, HistoryView, Recorder},
     incidents,
-    warnings::Observer,
+    warnings::{Fresh, Observer},
 };
 use nerocore_engine::{
     config::{Config, Growth, Monitor},
     growth::{GrowthFinding, GrowthTracker},
+    incidents::{Figures, Tracker},
     killers::Killer,
     metrics::{Metric, Unavailable},
     prediction::{Contributor, Forecast, Predictor, leaders},
@@ -76,7 +77,9 @@ pub struct Batch {
     pub rows: Vec<ProcessSnapshot>,
     pub apps: nerocore_engine::apps::AppList,
     /// The largest and fastest growing apps, while incidents are recorded.
-    pub figures: Option<Arc<nerocore_engine::incidents::Figures>>,
+    pub figures: Option<Arc<Figures>>,
+    /// The same for desktop warnings, while those are on. Never stored.
+    pub leading: Option<Arc<Figures>>,
     pub killers: Metric<Vec<Killer>>,
     pub truncated: bool,
     pub error: Option<Unavailable>,
@@ -232,6 +235,7 @@ fn scan_loop(
     mut warnings: crate::warnings::BudgetWarnings,
 ) {
     let mut tracker = GrowthTracker::default();
+    let mut apps = Tracker::default();
     let mut scanner = Processes::default();
     let mut spare = Vec::new();
     while rx.recv().is_ok() && !shared.stop.load(Ordering::Relaxed) {
@@ -253,6 +257,18 @@ fn scan_loop(
         batch.apps = scanner.apps();
         batch.apps.finish(&mut batch.rows);
         batch.figures = shared.incidents.figures(&batch);
+        if warnings.wanted() {
+            batch.leading = batch.figures.clone().or_else(|| {
+                Some(Arc::new(apps.scan(
+                    batch.at?,
+                    history::timestamp(),
+                    &batch.apps,
+                    &batch.rows,
+                    batch.error,
+                    batch.truncated,
+                )))
+            });
+        }
         batch.findings = tracker.scan(
             &mut batch.rows,
             batch.error.is_none() && !batch.truncated,
@@ -326,7 +342,6 @@ fn run_with(
     control: crate::control::Handle,
     guard: impl FnOnce(Shared, &Observer) -> io::Result<Option<thread::JoinHandle<()>>>,
 ) -> io::Result<()> {
-    let scan_age = Duration::from_millis(config.monitor.process_interval_ms * 2);
     let mut schedule = Schedule::new(config.monitor);
     let (log, journal) = history::start(config.history, &paths, shared.journal.clone())?;
     shared.incidents.enable(config.incidents.enabled);
@@ -404,10 +419,10 @@ fn run_with(
             };
             if let Ok(sample) = &result {
                 observer.observe(sample, &pressure, || {
-                    let batch = shared.processes.try_lock().ok()?;
-                    (batch.error.is_none()
-                        && batch.at.is_some_and(|t| at.saturating_sub(t) <= scan_age))
-                    .then(|| batch.clone())
+                    // The last scan can be from before a program filled the
+                    // memory. If one waits already, it is as good.
+                    let _ = tx.try_send(());
+                    Some(Fresh::new(&shared, at))
                 });
             }
             let mut wait = schedule.intervals[pressure.level as usize];
@@ -587,6 +602,39 @@ mod tests {
             }))
         });
         assert!(by_itself && result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn a_warning_gets_the_apps_of_a_new_scan_without_recording() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = nerocore_platform::storage::Paths {
+            config: tmp.path().join("config.toml"),
+            logs: tmp.path().join("logs"),
+            history: tmp.path().join("history"),
+            incidents: tmp.path().join("incidents"),
+            runtime: tmp.path().join("run"),
+        };
+        let shared = Shared::default();
+        let (log, _disk) =
+            history::start(Default::default(), &paths, shared.journal.clone()).unwrap();
+        let observer = Observer::new(Default::default(), log.clone()).unwrap();
+        let control = crate::control::Controller::native(&paths, Config::default());
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (worker, warnings) = (shared.clone(), observer.budget_warnings());
+        let scanner = thread::spawn(move || {
+            scan_loop(rx, worker, Growth::default(), log, control, warnings);
+        });
+        for _ in 0..2 {
+            let at = now();
+            tx.send(()).unwrap();
+            let fresh = Fresh::new(&shared, at);
+            let apps = (0..5).find_map(|_| fresh.wait()).expect("a scan");
+            assert!(!apps.largest.is_empty());
+            assert!(shared.processes.lock().unwrap().at >= Some(at));
+        }
+        assert!(shared.processes.lock().unwrap().figures.is_none());
+        drop(tx);
+        scanner.join().unwrap();
     }
 
     #[test]

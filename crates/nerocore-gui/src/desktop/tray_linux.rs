@@ -200,8 +200,7 @@ impl ksni::Tray for Tray {
         } else {
             Self::item("Start monitoring", true, |t| {
                 let r = client::start_daemon(&t.runtime);
-                *t.note.lock().unwrap_or_else(|e| e.into_inner()) =
-                    r.map_or_else(|e| e, |_| "Starting monitoring…".into());
+                *t.note.lock().unwrap_or_else(|e| e.into_inner()) = r.err().unwrap_or_default();
                 let _ = t.wake.try_send("poll".into());
             })
         });

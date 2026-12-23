@@ -2,7 +2,7 @@
 
 An unavailable countdown means the trend or limit does not support a reliable estimate. On Linux, only strict overcommit mode enables commit forecasting. A pressure level alone cannot trigger process control.
 
-Desktop alerts require a running notification service on the session bus. They start at High pressure with sufficient confidence and include up to three process names. Disable notifications to keep this information off the desktop. These settings can be added to a version 1 config.
+Desktop alerts require a running notification service on the session bus. They start at High pressure with sufficient confidence and name up to three apps: the one that grew the most in the last five minutes, if that was at least 128 MiB, and the largest ones. A `~` marks an [estimate](architecture.md#memory-per-app). The names come from a process scan that starts with the warning. If it takes longer than two seconds or misses programs, the message names no apps. Disable notifications to keep this information off the desktop. These settings can be added to a version 1 config.
 
 ```toml
 version = 1
