@@ -35,6 +35,7 @@ Settings, rules, protected apps and history are kept. Run `nerocore-gui --quit; 
 - The daemon no longer ends when it runs out of open files or kernel memory while a client connects.
 - Clients that send slowly can no longer keep others from pausing automation.
 - The daemon no longer prints lines of a damaged settings file, which could put the paths of your programs into the system journal.
+- Fixed a rule with `track_children` making recovery refuse every app on desktops with systemd, whether or not the app belonged to that rule.
 - Fixed the tray icon missing after login when the panel starts later than NeroCore, for example Waybar or the icon extension of GNOME. The icon also comes back when the panel restarts.
 
 ## 0.2.0 — 2026-12-22

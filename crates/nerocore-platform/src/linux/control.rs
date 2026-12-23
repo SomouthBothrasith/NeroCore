@@ -80,6 +80,50 @@ pub(super) fn app_scope(pid: u32) -> Option<PathBuf> {
     Some(Path::new("/sys/fs/cgroup").join(relative))
 }
 
+/// Whether a `/proc/PID/cgroup` file is that of the systemd user manager,
+/// which starts the user's services and adopts what a launcher leaves behind.
+fn in_manager_group(cgroup: &str, scope_parent: &str) -> bool {
+    scope_parent
+        .strip_suffix("app.slice/")
+        .is_some_and(|manager| {
+            unified_path(cgroup).and_then(|p| p.strip_prefix(manager)) == Some("init.scope")
+        })
+}
+
+/// The systemd user manager. It has a capability, so the kernel hides its
+/// program. No program of the user is above it.
+fn user_manager(pid: u32) -> bool {
+    fs::read_to_string(proc_dir(pid).join("cgroup"))
+        .is_ok_and(|cgroup| in_manager_group(&cgroup, &scope_parent()))
+}
+
+/// The user's own programs above a process, nearest first, and whether that
+/// is all of them. They end at another user's process, the systemd user
+/// manager or the first process. A parent whose program is hidden for another
+/// reason stays in the list, so that rules which track children refuse.
+fn ancestry(
+    first: Metric<u32>,
+    owner: &Metric<String>,
+    mut read: impl FnMut(u32) -> Option<ProcessMetrics>,
+    mut manager: impl FnMut(u32) -> bool,
+) -> (Vec<ProcessMetrics>, bool) {
+    let mut parents = Vec::new();
+    let mut parent = first;
+    for _ in 0..32 {
+        let Metric::Value(pid) = parent else { break };
+        if pid <= 1 {
+            return (parents, true);
+        }
+        let Some(p) = read(pid) else { break };
+        if p.owner_id != *owner || matches!(p.executable, Metric::Missing(_)) && manager(pid) {
+            return (parents, true);
+        }
+        parent = p.parent_pid;
+        parents.push(p);
+    }
+    (parents, false)
+}
+
 /// The guard tells applications from session services by their systemd
 /// scope, so at least one of the user's processes must run in one.
 fn guard_support(cgroup: &Path, proc: &Path) -> Result<(), String> {
@@ -519,10 +563,7 @@ impl GuardSystem for Guard {
             return Ok(None);
         }
         let Metric::Value(executable) = row.executable else {
-            // The user manager has a capability, so its program is hidden.
-            let cgroup = fs::read_to_string(proc_dir(pid).join("cgroup")).unwrap_or_default();
-            let manager = self.scope_parent.replace("app.slice/", "init.scope");
-            return if unified_path(&cgroup) == Some(manager.as_str()) {
+            return if user_manager(pid) {
                 Ok(None)
             } else {
                 Err("the program of a parent process is unknown".into())
@@ -724,23 +765,12 @@ impl Backend for Linux {
         let owner = self.owner();
         let protection = protected(id, &row, &status, &owner);
         row.protection = Metric::Value(protection);
-        let mut parents = Vec::new();
-        let mut parent = row.parent_pid;
-        let mut complete = false;
-        for _ in 0..32 {
-            let Metric::Value(ppid) = parent else { break };
-            if ppid <= 1 {
-                complete = true;
-                break;
-            }
-            let Ok((p, _)) = process_row(ppid) else { break };
-            if p.owner_id != row.owner_id {
-                complete = true;
-                break;
-            }
-            parent = p.parent_pid;
-            parents.push(p);
-        }
+        let (parents, complete) = ancestry(
+            row.parent_pid,
+            &row.owner_id,
+            |pid| process_row(pid).ok().map(|r| r.0),
+            user_manager,
+        );
         let mut supported = Vec::new();
         if protection == Protection::Unprotected
             && process::pidfd_open(pid, PidfdFlags::empty()).is_ok()
@@ -1215,6 +1245,79 @@ time.sleep(120)
         }
         child.wait().unwrap();
         assert!(!guard.running(target.identity));
+    }
+
+    /// Rules with `track_children` need the whole line of parents. It used to
+    /// end at the user manager, whose program is hidden, so that one such rule
+    /// made recovery refuse every application.
+    #[test]
+    fn the_user_manager_ends_the_parents_and_other_hidden_programs_do_not() {
+        use nerocore_engine::rules::{Denial, Target};
+        let process = |pid: u32, parent: u32, exe: Option<&str>, owner: &str| {
+            let mut p = ProcessMetrics::new(pid);
+            p.start_ticks = Metric::Value(pid.into());
+            p.parent_pid = Metric::Value(parent);
+            p.owner_id = Metric::Value(owner.into());
+            if let Some(exe) = exe {
+                p.executable = Metric::Value(exe.into());
+            }
+            p
+        };
+        let policy = nerocore_engine::config::Config::parse(
+            "version = 1\n\
+             [[policy.rules]]\nname = 'app'\nexecutables = ['/app']\nactions = ['close']\n\
+             [[policy.rules]]\nname = 'ide'\nexecutables = ['/ide']\nprotected = true\ntrack_children = true",
+        )
+        .unwrap()
+        .policy;
+        // systemd (10) > something (20) > the target (30).
+        let resolve = |middle: ProcessMetrics, manager: u32| {
+            let mut row = process(30, 20, Some("/app"), "1000");
+            row.protection = Metric::Value(Protection::Unprotected);
+            let tree = [middle, process(10, 1, None, "1000")];
+            let (parents, complete) = ancestry(
+                row.parent_pid,
+                &row.owner_id,
+                |pid| tree.iter().find(|p| p.pid == pid).cloned(),
+                |pid| pid == manager,
+            );
+            let target = Target {
+                identity: row.identity().unwrap(),
+                row: &row,
+                parents: &parents,
+                complete,
+            };
+            policy.resolve(&target, "1000", 0).map(|r| r.name.clone())
+        };
+        let shell = || process(20, 10, Some("/shell"), "1000");
+        assert_eq!(resolve(shell(), 10), Ok("app".into()));
+        // Only the manager ends the search. Any other hidden program protects.
+        assert_eq!(resolve(shell(), 0), Err(Denial::IncompleteAncestry));
+        let hidden = process(20, 10, None, "1000");
+        assert_eq!(resolve(hidden, 10), Err(Denial::IncompleteAncestry));
+        let ide = process(20, 10, Some("/ide"), "1000");
+        assert_eq!(resolve(ide, 10), Err(Denial::Protected));
+        // Another user's process ends it, and a parent that is gone does not.
+        assert_eq!(resolve(process(20, 10, None, "0"), 0), Ok("app".into()));
+        let orphan = process(20, 99, Some("/shell"), "1000");
+        assert_eq!(resolve(orphan, 10), Err(Denial::IncompleteAncestry));
+    }
+
+    #[test]
+    fn only_the_group_of_the_user_manager_counts_as_the_manager() {
+        let parent = "user.slice/user-7.slice/user@7.service/app.slice/";
+        let group = |path: &str| in_manager_group(&format!("0::/{path}\n"), parent);
+        assert!(group("user.slice/user-7.slice/user@7.service/init.scope"));
+        for other in [
+            "init.scope",
+            "user.slice/user-8.slice/user@8.service/init.scope",
+            "user.slice/user-7.slice/user@7.service/app.slice/init.scope",
+            "user.slice/user-7.slice/user@7.service/init.scope/x",
+            "user.slice/user-7.slice/session-2.scope",
+            "",
+        ] {
+            assert!(!group(other), "{other}");
+        }
     }
 
     #[test]
