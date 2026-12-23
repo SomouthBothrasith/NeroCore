@@ -48,6 +48,31 @@ nerocore run --limit 4G -- make -j12     # run a job with a memory limit
 
 If a job reaches its limit, Linux stops it, and unsaved work in it is lost. [All commands](docs/commands.md)
 
+## Build from source
+
+This works on Linux, Windows and macOS. Windows and macOS are experimental: they have no downloads, nobody has used them on a real computer yet, and the memory view and the freeze guard work only on Linux.
+
+First install [Git](https://git-scm.com/downloads), [Rust](https://rustup.rs/) and the tools for your system:
+
+| System | Tools |
+| --- | --- |
+| Ubuntu, Debian | `sudo apt install build-essential pkg-config libdbus-1-dev` |
+| Fedora | `sudo dnf install gcc pkgconf-pkg-config dbus-devel` |
+| Arch | `sudo pacman -S --needed base-devel dbus` |
+| Windows | [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++" |
+| macOS | `xcode-select --install` |
+
+Then build and open the app:
+
+```sh
+git clone https://github.com/SomouthBothrasith/NeroCore.git
+cd NeroCore
+cargo build --workspace --release --locked
+./target/release/nerocore-gui            # on Windows: .\target\release\nerocore-gui.exe
+```
+
+Keep the programs in `target/release` together, because they need each other. [More about building](docs/install.md#build-from-source-on-linux)
+
 ## Good to know
 
 - NeroCore cannot promise that a computer never freezes. See the [known limitations](docs/limitations.md).

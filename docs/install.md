@@ -131,7 +131,7 @@ The uninstaller closes the dashboard and tray, stops the daemon and removes the 
 
 ## Build from source on Linux
 
-Install [stable Rust](https://rustup.rs/), a native linker, pkg-config and D-Bus development files (Arch packages `pkgconf` and `dbus`, or Debian packages `pkg-config` and `libdbus-1-dev`). The isolated notification test also requires `dbus-daemon`. If rustup was installed without updating PATH, run `. "$HOME/.cargo/env"` in your shell. Build the binaries and keep them in the same directory.
+Install [stable Rust](https://rustup.rs/), a native linker, pkg-config and D-Bus development files (Arch packages `base-devel` and `dbus`, Debian packages `build-essential`, `pkg-config` and `libdbus-1-dev`, or Fedora packages `gcc`, `pkgconf-pkg-config` and `dbus-devel`). The isolated notification test also requires `dbus-daemon`. If rustup was installed without updating PATH, run `. "$HOME/.cargo/env"` in your shell. Build the binaries and keep them in the same directory.
 
 ```sh
 cargo build --workspace --release --locked
@@ -152,6 +152,6 @@ To build an archive for your own system, run `packaging/linux/build.sh`. The pro
 
 ## Experimental Windows and macOS builds
 
-On a native host with stable Rust and a platform linker, run `cargo build --workspace --release --locked`. Keep the binaries together under `target/release`. Run `nerocore daemon start`, `nerocore doctor` and `nerocore-gui` from that directory using the local executable paths. Windows uses the .exe suffix. Use `nerocore daemon stop` to stop monitoring.
+Install stable Rust and the tools for your system. On Windows these are the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++", on macOS the command line tools (`xcode-select --install`). GitHub builds NeroCore and runs its tests on both systems for every change, but nobody has used the app on a real computer there yet. Run `cargo build --workspace --release --locked`. Keep the binaries together under `target/release`. Run `nerocore daemon start`, `nerocore doctor` and `nerocore-gui` from that directory using the local executable paths. Windows uses the .exe suffix. Use `nerocore daemon stop` to stop monitoring.
 
 Both adapters support cooperative release only. Windows reads existing named Job Object limits. macOS budgets are advisory, and the standalone daemon needs an authorized application bundle for desktop warnings. A failed warning prevents automatic recovery. The Linux configuration paths, systemd scope controls and X11 shortcuts below apply to Linux.

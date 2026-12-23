@@ -1,6 +1,6 @@
 # Platform support
 
-Linux is the tested platform. The Windows and macOS adapters have passed cross-target checks only. A cross-target check compiles Rust metadata for the application and tests. It does not link the binaries, exercise native APIs or establish compatibility with an OS release.
+Linux is the tested platform. The Windows and macOS versions are experimental. GitHub builds them and runs the automatic tests on its Windows and macOS machines, but nobody has used the window, the tray icon or the warnings on a real computer there. A cross-target check from Linux compiles only Rust metadata. It does not link the programs or show that they work on a release of the system.
 
 | Platform | Architecture | Evidence |
 | --- | --- | --- |
@@ -59,7 +59,7 @@ NeroCore checks for these features while it runs. Without one, it still runs and
 
 ## Capability matrix
 
-The Linux column describes the tested implementation. The Windows and macOS columns describe **compile-only** implementations. “Unavailable” means the adapter deliberately supplies no value or action.
+The Linux column describes the tested implementation. The Windows and macOS columns describe implementations that are built and tested only automatically. “Unavailable” means the adapter deliberately supplies no value or action.
 
 | Capability | Linux | Windows 10 and 11 | macOS |
 | --- | --- | --- | --- |
