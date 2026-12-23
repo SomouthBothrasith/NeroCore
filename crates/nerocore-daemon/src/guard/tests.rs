@@ -20,12 +20,23 @@ fn app(pid: u32, exe: &str, rss_mib: u64, oom: u32) -> GuardCandidate {
             start_ticks: u64::from(pid) * 10,
         },
         parent_pid: Some(1),
-        name: exe.rsplit('/').next().unwrap().into(),
+        // As the kernel cuts it.
+        name: exe.rsplit('/').next().unwrap().chars().take(15).collect(),
         executable: exe.into(),
         resident_bytes: rss_mib * MIB,
         oom_score: oom,
         scope: None,
     }
+}
+
+#[test]
+fn the_notification_has_the_whole_name() {
+    let named = |exe| describe(&app(7, exe, 1, 1));
+    assert_eq!(
+        named("/usr/bin/gnome-calculator"),
+        "gnome-calculator (PID 7)"
+    );
+    assert_eq!(named("/usr/bin/a<b>"), "ab (PID 7)");
 }
 
 /// The same process in an application scope.

@@ -10,6 +10,7 @@ use crate::{
     metrics::{Metric, Unavailable},
     pressure::Level,
     rules::Action,
+    snapshot::SHORT_NAME,
 };
 use serde::Serialize;
 use std::{collections::HashMap, fmt::Write};
@@ -260,6 +261,25 @@ fn growth(scans: &[&crate::incidents::Figures], chosen: std::ops::Range<usize>) 
     grown
 }
 
+/// The kernel cuts long names in its messages. The scans have the whole name,
+/// unless more than one app could be meant.
+fn whole(scans: &[&crate::incidents::Figures], message: &Message) -> Option<String> {
+    let short = message.name.as_deref()?;
+    let mut found: Option<&String> = None;
+    if message.by == Reporter::Kernel && short.len() == SHORT_NAME {
+        for scan in scans {
+            let largest = scan.largest.iter().map(|a| &a.name);
+            let all = largest.chain(scan.growing.iter().map(|g| &g.name));
+            for name in all.flatten().filter(|n| n.starts_with(short)) {
+                if *found.get_or_insert(name) != name {
+                    return message.name.clone();
+                }
+            }
+        }
+    }
+    Some(found.map_or(short, |n| n).to_owned())
+}
+
 fn evidence(growing: &[Grown], measured: bool, much: u64) -> Evidence {
     let top = growing.first().map_or(0, |g| g.grown_bytes);
     let sum = growing
@@ -401,7 +421,7 @@ impl IncidentReport {
                 .iter()
                 .filter_map(|l| match l {
                     Line::Message(m) => Some(Message {
-                        name: clean(&m.name),
+                        name: clean(&whole(&scans, m)),
                         ..m.clone()
                     }),
                     _ => None,

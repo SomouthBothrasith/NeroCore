@@ -557,3 +557,32 @@ fn durations_and_sizes_are_short() {
     assert_eq!(size(GIB - 1), "1023 MiB");
     assert_eq!(about(3 * GIB, true), "~3.0 GiB");
 }
+
+#[test]
+fn a_name_that_the_kernel_cut_is_completed_from_the_scans() {
+    let named = |by, short: &str, apps_seen: Large| {
+        let lines = [
+            start(Cause::Pressure),
+            apps(0, apps_seen, &[]),
+            message(5, by, short, false),
+        ];
+        let report = IncidentReport::new(T, &lines, None);
+        report.messages[0].name.clone().unwrap()
+    };
+    let calculator: Large = &[("gnome-calculator", 900), ("firefox", 800)];
+    let kernel = Reporter::Kernel;
+    assert_eq!(
+        named(kernel, "gnome-calculato", calculator),
+        "gnome-calculator"
+    );
+    // Not a cut name, or not one from the kernel.
+    assert_eq!(named(kernel, "gnome-calc", calculator), "gnome-calc");
+    let oomd = Reporter::SystemdOomd;
+    assert_eq!(
+        named(oomd, "gnome-calculato", calculator),
+        "gnome-calculato"
+    );
+    // Two programs could be meant.
+    let two: Large = &[("gnome-calculator", 900), ("gnome-calculator-search", 8)];
+    assert_eq!(named(kernel, "gnome-calculato", two), "gnome-calculato");
+}
