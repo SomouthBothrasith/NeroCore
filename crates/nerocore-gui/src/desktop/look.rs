@@ -485,5 +485,8 @@ pub fn tabs(ui: &mut Ui, p: Palette, names: &[&str], at: usize) -> Option<usize>
 }
 
 #[cfg(test)]
+#[path = "painted_tests.rs"]
+mod painted_tests;
+#[cfg(test)]
 #[path = "look_tests.rs"]
 mod tests;
