@@ -36,7 +36,7 @@ NeroCore reduces the risk of a memory-exhaustion freeze. It cannot guarantee tha
 
 ## Desktop
 
-- On the Intel/NVIDIA test laptop the default dashboard averaged 56 MiB. The explicit Mesa-only run used 54 MiB, including 14.81 MiB anonymous memory. Other runs exceeded 15 MiB private. With every driver loaded the dashboard can exceed the 80 MB goal. Software rendering averaged 114 MiB and 9% of one core. A display driven by NVIDIA and a single-GPU machine remain untested. See [validation](validation.md#dashboard-by-graphics-driver).
+- On the Intel/NVIDIA test laptop the default dashboard averaged 67 MiB in 1.0.0 and 56 MiB in an earlier version. The explicit Mesa-only run of that earlier version used 54 MiB, including 14.81 MiB anonymous memory. Other runs exceeded 15 MiB private. With every driver loaded the dashboard can exceed the 80 MB goal. Software rendering averaged 114 MiB and 9% of one core. A display driven by NVIDIA and a single-GPU machine remain untested. See [validation](validation.md#dashboard-by-graphics-driver).
 - The title bar of the window belongs to the desktop. On GNOME it stays dark in the light theme, and on KDE Plasma it follows the colours of the desktop.
 - The smaller text and icon font set covers the interface and test fixtures. Some process names, including those with emoji, may show missing glyphs.
 - The tray runs after the dashboard closes by default. It used 6.7 MiB and 0.117% of one core in the Linux release test. CPU cost varies with changes in the readings and the host's property requests.

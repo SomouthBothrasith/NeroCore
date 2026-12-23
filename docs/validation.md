@@ -20,6 +20,19 @@ With the freeze guard armed in dry run, the daemon locked about 3.5 MiB. Ten rel
 
 On 2026-12-23, the desktop app was measured before and after its new layout, for 120 seconds each and one after the other, with everything else the same. It needed 66.9 and 67.5 MiB of resident memory, of which 15.6 and 15.9 MiB were anonymous, and 0.18% and 0.23% of a core. Both drew one frame per second, which is when new figures arrive. The graphics driver took 41 MiB in both, more than in the table above.
 
+The figures in the README are from 1.0.0 on 2026-12-23, on the same laptop. The first two rows are from the installed programs over 60 seconds in a normal session, with the window closed. The others are from the measurement driver, with all three runs at the same time.
+
+| 1.0.0 | Seconds | RSS (MiB) | CPU |
+| --- | ---: | ---: | ---: |
+| Installed daemon | 60 | 7.0 | 0.42% |
+| Installed tray agent | 60 | 6.3 | 0.47% |
+| Daemon idle, guard off | 120.1 | 5.5 | 0.391% |
+| Daemon with dashboard | 120.1 | 5.6 | 0.508% |
+| GPU dashboard | 120.3 | 66.7 | 0.258% |
+| Tray agent | 60.0 | 6.3 | 0.267% |
+
+Of the dashboard's memory, 39 MiB were the graphics driver. RSS also counts files that other programs share. Divided by the programs that use them, the dashboard needed 36 MiB.
+
 ### Incident records
 
 Release daemons ran side by side for 300 seconds on btrfs on 2026-12-22. In two of them, `/proc/meminfo` was replaced with a file that showed 293 MiB available, so they reported Critical pressure while nothing was short of memory.
