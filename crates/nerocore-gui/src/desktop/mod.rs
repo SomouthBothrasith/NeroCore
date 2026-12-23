@@ -389,8 +389,8 @@ fn open_dashboard(paths: &Paths, minimized: bool, page: Option<usize>) -> ExitCo
             .with_title("NeroCore")
             .with_app_id("org.nerocore.NeroCore")
             .with_icon(Arc::new(window_icon()))
-            .with_inner_size([1120., 764.])
-            .with_min_inner_size([640., 480.]),
+            .with_inner_size(WINDOW)
+            .with_min_inner_size(SMALLEST),
         ..Default::default()
     };
     let runtime = paths.runtime.clone();
@@ -409,6 +409,7 @@ fn open_dashboard(paths: &Paths, minimized: bool, page: Option<usize>) -> ExitCo
             app.page = page.unwrap_or_default();
             app.commands = Some(commands);
             app.minimize_once = minimized;
+            app.fit_once = true;
             app.welcome = welcome;
             Ok(Box::new(app))
         }),
@@ -473,6 +474,8 @@ struct App {
     runtime: PathBuf,
     commands: Option<Receiver<String>>,
     minimize_once: bool,
+    /// The new window was not yet compared with the screen.
+    fit_once: bool,
     page: usize,
     p: Palette,
     light: bool,
@@ -510,6 +513,21 @@ struct App {
     welcome: Option<welcome::View>,
     release: memory::Release,
 }
+/// The size of a new window without its title bar, and the smallest one.
+const WINDOW: [f32; 2] = [1120., 764.];
+const SMALLEST: [f32; 2] = [640., 480.];
+/// Room for the title bar and the panels of the desktop. A window cannot ask
+/// how large they are. On KDE Plasma they need 88 points.
+const AROUND: f32 = 110.;
+
+/// A smaller size for a window that would reach under a panel.
+fn fitting(window: Vec2, screen: Vec2) -> Option<Vec2> {
+    let room = Vec2::new(screen.x, screen.y - AROUND).max(SMALLEST.into());
+    let size = window.min(room);
+    // A screen without a size says nothing.
+    (screen.min_elem() > 1. && size != window).then_some(size)
+}
+
 impl App {
     fn new(client: Client, c: Config, runtime: PathBuf) -> Self {
         let light = c.ui.theme == Theme::Light;
@@ -518,6 +536,7 @@ impl App {
             runtime,
             commands: None,
             minimize_once: false,
+            fit_once: false,
             page: 0,
             p: Palette::new(light),
             light,
@@ -833,6 +852,17 @@ impl App {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
                 }
+            }
+        }
+        // The screen is known only once the window is on it.
+        if self.fit_once
+            && let Some(screen) = ctx.input(|i| i.viewport().monitor_size)
+        {
+            self.fit_once = false;
+            let view = ctx.input(|i| i.viewport().clone());
+            let placed = view.maximized == Some(true) || view.fullscreen == Some(true);
+            if let Some(size) = fitting(ctx.content_rect().size(), screen).filter(|_| !placed) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
             }
         }
         if std::mem::take(&mut self.minimize_once) {
