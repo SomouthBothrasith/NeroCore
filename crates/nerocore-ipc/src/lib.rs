@@ -181,9 +181,12 @@ pub struct GuardStatus {
     pub dry_run: bool,
     /// The global pause also stops the guard.
     pub paused: bool,
-    /// Why the guard cannot act on this system. `None` when it can, or
-    /// before the first check.
+    /// Why the guard cannot act now. `None` when it can, or before the first
+    /// check.
     pub unavailable: Option<String>,
+    /// Only because no app runs that it could end. The system has what the
+    /// guard needs.
+    pub idle: bool,
     /// Available memory below which it asks the target to close, and below
     /// which it kills it. Unknown until total memory has been read.
     pub term_bytes: Option<u64>,

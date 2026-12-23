@@ -64,13 +64,23 @@ A desktop warning can show the names of up to three apps. You can turn off histo
 
 ## Why is the freeze guard unavailable?
 
-The freeze guard must know which processes belong to an app, so that it never ends a part of your desktop. For this, the desktop must start each app in its own "scope" of systemd. `nerocore doctor` shows the reason:
+The freeze guard must know which processes belong to an app, so that it never ends a part of your desktop. For this, the desktop must start each app in its own "scope" of systemd, or as an app service like KDE Plasma. `nerocore doctor` shows the reason:
 
-- **Your desktop does not start apps in their own scopes.** GNOME and KDE Plasma do. On other desktops, use an app launcher that does.
+- **No open app runs in its own scope or app service.** Either no app is open, or your desktop starts them in another way. See the next question.
 - **cgroup v2 is missing.** Your Linux is old or uses old settings. The freeze guard cannot work there.
 - **It is not Linux.** The freeze guard is for Linux only.
 
 Everything else in NeroCore still works. You can also limit a single app or job, see [commands](commands.md#run-a-big-job-with-a-memory-limit).
+
+## Which of my apps can the freeze guard end?
+
+`nerocore guard show` and the Automation page count the apps from your menu that run now, and name those that are out of its reach. Some, such as Calendar, can run without a window. This depends on how your desktop starts an app:
+
+- **GNOME** starts most apps from its menu in their own scope. It does not do this for Files, and on Ubuntu not for Text Editor. GNOME Terminal and everything that runs in its tabs are out of reach, too. In Ubuntu's own Terminal, only the window is, and the guard can end what runs in a tab.
+- **KDE Plasma** 6 starts each app from its menu as a service with a random name, which the guard recognizes. It does not reach Konsole, with everything that runs in its tabs, or apps that start by themselves at login.
+- **Other desktops** need an app launcher that creates a scope for each app.
+
+If one of the other apps fills the memory, the guard can end the largest app that it reaches, although that app is not the cause, or do nothing.
 
 ## Why do some apps have a `~`?
 

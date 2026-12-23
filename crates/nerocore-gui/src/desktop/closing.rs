@@ -56,9 +56,12 @@ fn closing(c: &Config, guard: Option<&GuardStatus>, total: Option<u64>, now: u64
             "The freeze guard is in dry run. It only writes down what it would do.".to_owned(),
         );
     } else if let Some(why) = guard.unavailable.as_ref().filter(|_| g.enabled) {
-        cannot.push(format!(
-            "The freeze guard is on, but it does not work here: {why}."
-        ));
+        let why = why.trim_end_matches('.');
+        cannot.push(if guard.idle {
+            format!("The freeze guard is on, but it has nothing to close now. {why}. This can change when you open an app.")
+        } else {
+            format!("The freeze guard is on, but it does not work here: {why}.")
+        });
     } else if g.enabled {
         let limits = total.filter(|_| g.validate_percentages());
         let below = limits.map(|t| g.thresholds(t)).map_or_else(
@@ -151,7 +154,8 @@ impl Closing {
     fn short(&self) -> &'static str {
         match self.state {
             State::Unknown => "Status unknown",
-            State::Off | State::Idle => "Closes no apps",
+            State::Off => "Closes no apps",
+            State::Idle => "Closes no apps now",
             State::Paused => "Paused, closes no apps",
             State::Trial => "Dry run, closes no apps",
             State::Acts => "Can act on apps",
@@ -358,6 +362,15 @@ mod tests {
         let broken = case(false, false, true);
         assert_eq!(broken.state, State::Idle);
         assert!(broken.details[0].contains("no scopes"));
+        // It works here, but no app runs that it could end.
+        let idle = state(&|c, g| {
+            c.guard.enabled = true;
+            c.guard.dry_run = false;
+            g.unavailable = Some("No app is open.".into());
+            g.idle = true;
+        });
+        assert_eq!(idle.state, State::Idle);
+        assert!(idle.details[0].contains("nothing to close now. No app is open. This can change"));
 
         let recovery = |text: &str, terminate: bool| {
             state(&|c, _| {

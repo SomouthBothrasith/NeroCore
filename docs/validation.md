@@ -82,6 +82,33 @@ This case checks that the guard goes on after an action that helped, and stops w
 
 The kernel's OOM killer never ran, and the protected heartbeat survived but ran late. In one run, the first 220 MiB application raised available memory by only 38 MiB at first, because Linux held another 193 MiB on per-CPU free lists. The guard therefore counts these lists after its first action.
 
+### Desktop guests
+
+These runs used full desktops in KVM guests with 4 CPUs and 4 GB of RAM on 2026-12-22 and 23, and development builds after 0.2.0. A program from the application menu filled the memory at about 250 MiB a second.
+
+| Desktop | Case | Result |
+| --- | --- | --- |
+| Ubuntu 26.04, GNOME | One process, guard on, fast disk, systemd-oomd on or stopped | The guard closed it, 2 runs |
+| Fedora 45, KDE Plasma | One process, guard on, systemd-oomd on or stopped | The guard closed or killed it, 2 runs |
+| Fedora 45, KDE Plasma | Four processes of one program | All four closed together. Killed together when they ignored the request |
+| Fedora 45, KDE Plasma | A protected program in the same service as the target | The target was killed, the protected program kept running |
+| Fedora 45, KDE Plasma | One process that ignores the close request | The guard's kill came too late. The kernel ended the process, after all programs had stood still for 7 seconds |
+| Fedora 45, KDE Plasma | Guard off, systemd-oomd on | The kernel ended the process |
+| Fedora 45, KDE Plasma | The memory was taken by a system process, which the guard may not end | The guard ended three other applications, which did not help, and stopped at its limit of three actions |
+
+Apart from the last case, the desktop, the other applications and the daemon survived each run in which the guard acted. In one run after the guard had used up its three actions, the kernel ended the KDE desktop shell, which then started again.
+
+### The freeze guard with slow swap
+
+On Ubuntu with GNOME, the disk of the guest was limited, systemd-oomd was turned off and the guard was on. In both runs all programs stood still for most of the time until the limit was removed. The guard acted only then.
+
+| Disk limit | Seconds recorded | Seconds with all programs stalled for more than half of the time | Available RAM meanwhile | Free swap meanwhile |
+| --- | ---: | ---: | --- | --- |
+| 30 MB/s, 400 operations a second | 240 | 204 | 217–396 MiB | 1371 to 310 MiB |
+| 100 MB/s, 120 operations a second | 200 | 164 | 191–577 MiB | 1480 to 73 MiB |
+
+The guard waits until available RAM is below 4%, here 135 MiB, and free swap is at or below 10%, here 205 MiB. Linux slowed all programs down before that. In the second run, swap was nearly full for about 100 seconds, but available RAM stayed above the limit. With systemd-oomd on, as by default, it ended a program after about 75 seconds in an earlier run. In another run it ended Firefox first and the program that filled the memory 16 seconds later.
+
 ### Findings
 
 - The protected heartbeat exited normally in all 16 trials. Every recorded victim was a workload process. In the six eligible guard trials the kernel OOM counter stayed at zero. Both three-process applications ended as a unit.

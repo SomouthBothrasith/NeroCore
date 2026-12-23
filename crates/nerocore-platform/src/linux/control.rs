@@ -19,7 +19,7 @@ use std::{
 };
 
 pub use crate::control::{
-    Backend, GuardAncestor, GuardCandidate, GuardMemory, GuardSystem, Inspection,
+    Backend, GuardAncestor, GuardCandidate, GuardMemory, GuardSupport, GuardSystem, Inspection,
 };
 pub struct Linux {
     pub runtime: PathBuf,
@@ -65,37 +65,180 @@ pub(super) fn unified_path(cgroup: &str) -> Option<&str> {
 }
 
 /// The cgroup path in a `/proc/PID/cgroup` file, relative to the cgroup
-/// root, if it is a scope directly under `parent`.
+/// root, if it is a scope directly under `parent`, or a service there with the
+/// name of an opened app. Ask [`Services`] about a service, too.
 fn scope_in<'a>(cgroup: &'a str, parent: &str) -> Option<&'a str> {
     let relative = unified_path(cgroup)?;
-    let leaf = relative.strip_prefix(parent)?;
-    (!leaf.contains('/') && leaf.ends_with(".scope")).then_some(relative)
+    unit_name(relative.strip_prefix(parent)?).then_some(relative)
 }
 
-/// A scope is never itself sufficient authorization. Exclude session managers,
+fn unit_name(leaf: &str) -> bool {
+    !leaf.contains('/')
+        && (leaf.strip_suffix(".scope").is_some_and(|n| !n.is_empty()) || opened_app(leaf))
+}
+
+/// Whether a service has the name that KDE Plasma gives an app that the user
+/// opens: `app-ID@INSTANCE.service` with a random instance of 32 hexadecimal
+/// digits. Autostart entries (`@autostart`), services that D-Bus starts
+/// (`dbus-...@0`), portals and `nerocore.service` have other names.
+fn opened_app(leaf: &str) -> bool {
+    leaf.strip_prefix("app-")
+        .and_then(|l| l.strip_suffix(".service")?.rsplit_once('@'))
+        .is_some_and(|(id, instance)| {
+            !id.is_empty()
+                && instance.len() == 32
+                && instance
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+/// The most that is read of a unit file. It contains the environment.
+const MAX_UNIT_FILE: u64 = 256 << 10;
+
+/// Which services behave like a scope when one of their processes ends.
+struct Services {
+    /// Where the user manager keeps the units that programs create. This is in
+    /// RAM, not on a disk.
+    folder: PathBuf,
+    /// Answers for one listing, so each file is read once.
+    known: std::collections::HashMap<String, bool>,
+}
+
+impl Default for Services {
+    fn default() -> Self {
+        let uid = process::geteuid().as_raw();
+        Self {
+            folder: format!("/run/user/{uid}/systemd/transient").into(),
+            known: Default::default(),
+        }
+    }
+}
+
+impl Services {
+    /// Whether the unit at a path from [`scope_in`] is a scope, or a service
+    /// that systemd neither restarts nor stops as a whole when one process in
+    /// it ends. Without a readable file the answer is no.
+    fn allow(&mut self, path: &str) -> bool {
+        let leaf = path.rsplit('/').next().unwrap_or(path);
+        if leaf.ends_with(".scope") {
+            return true;
+        }
+        if let Some(known) = self.known.get(leaf) {
+            return *known;
+        }
+        let mut text = Vec::new();
+        let read = fs::File::open(self.folder.join(leaf))
+            .and_then(|f| f.take(MAX_UNIT_FILE).read_to_end(&mut text));
+        let allowed = read.is_ok_and(|n| (n as u64) < MAX_UNIT_FILE)
+            && ends_like_a_scope(&String::from_utf8_lossy(&text));
+        self.known.insert(leaf.to_owned(), allowed);
+        allowed
+    }
+}
+
+/// With `ExitType=cgroup` a service runs until its last process ends. By
+/// default it is over when its main process ends, and systemd then ends the
+/// others, also those that the user protects.
+fn ends_like_a_scope(unit_file: &str) -> bool {
+    let all = |key: &str, value: &str| {
+        let mut lines = unit_file.lines().filter_map(|l| l.strip_prefix(key));
+        lines.all(|v| v.trim() == value)
+    };
+    unit_file.lines().any(|l| l.trim_end() == "ExitType=cgroup")
+        && all("ExitType=", "cgroup")
+        && all("Restart=", "no")
+}
+
+/// The unit of an app: a scope, or a service like those of KDE Plasma. A unit
+/// is never itself sufficient authorization. Exclude session managers, other
 /// services, system slices and processes with elevated credentials.
 pub(super) fn app_scope(pid: u32) -> Option<PathBuf> {
     let text = fs::read_to_string(proc_dir(pid).join("cgroup")).ok()?;
     let relative = scope_in(&text, &scope_parent())?;
-    Some(Path::new("/sys/fs/cgroup").join(relative))
+    Services::default()
+        .allow(relative)
+        .then(|| Path::new("/sys/fs/cgroup").join(relative))
 }
 
-/// The guard tells applications from session services by their systemd
-/// scope, so at least one of the user's processes must run in one.
-fn guard_support(cgroup: &Path, proc: &Path) -> Result<(), String> {
-    if !cgroup.join("cgroup.controllers").exists() {
-        return Err("The freeze guard needs the unified cgroup v2 hierarchy, which this system does not mount.".into());
+/// Whether a `/proc/PID/cgroup` file is that of the systemd user manager,
+/// which starts the user's services and adopts what a launcher leaves behind.
+fn in_manager_group(cgroup: &str, scope_parent: &str) -> bool {
+    scope_parent
+        .strip_suffix("app.slice/")
+        .is_some_and(|manager| {
+            unified_path(cgroup).and_then(|p| p.strip_prefix(manager)) == Some("init.scope")
+        })
+}
+
+/// The systemd user manager. It has a capability, so the kernel hides its
+/// program. No program of the user is above it.
+fn user_manager(pid: u32) -> bool {
+    fs::read_to_string(proc_dir(pid).join("cgroup"))
+        .is_ok_and(|cgroup| in_manager_group(&cgroup, &scope_parent()))
+}
+
+/// The user's own programs above a process, nearest first, and whether that
+/// is all of them. They end at another user's process, the systemd user
+/// manager or the first process. A parent whose program is hidden for another
+/// reason stays in the list, so that rules which track children refuse.
+fn ancestry(
+    first: Metric<u32>,
+    owner: &Metric<String>,
+    mut read: impl FnMut(u32) -> Option<ProcessMetrics>,
+    mut manager: impl FnMut(u32) -> bool,
+) -> (Vec<ProcessMetrics>, bool) {
+    let mut parents = Vec::new();
+    let mut parent = first;
+    for _ in 0..32 {
+        let Metric::Value(pid) = parent else { break };
+        if pid <= 1 {
+            return (parents, true);
+        }
+        let Some(p) = read(pid) else { break };
+        if p.owner_id != *owner || matches!(p.executable, Metric::Missing(_)) && manager(pid) {
+            return (parents, true);
+        }
+        parent = p.parent_pid;
+        parents.push(p);
     }
-    let scoped = fs::read_dir(proc)
-        .map_err(|_| "The process list is unreadable.")?
+    (parents, false)
+}
+
+/// The guard tells applications from session services by their systemd scope.
+/// A scope alone is not enough: NeroCore's own and those that hold only
+/// protected programs give the guard nothing to end.
+fn guard_support(cgroup: &Path, proc: &Path, policy: &Policy) -> GuardSupport {
+    if !cgroup.join("cgroup.controllers").exists() {
+        return GuardSupport::Missing("The freeze guard needs the unified cgroup v2 hierarchy, which this system does not mount.".into());
+    }
+    let Ok(entries) = fs::read_dir(proc) else {
+        return GuardSupport::Missing("The process list is unreadable.".into());
+    };
+    let owner = process::geteuid().as_raw().to_string();
+    let endable = |pid: u32| {
+        app_scope(pid).is_some()
+            && process_row(pid).is_ok_and(|(row, status)| {
+                let chosen =
+                    matches!(&row.executable, Metric::Value(exe) if policy.protected_path(exe));
+                !chosen
+                    && row.identity().is_ok_and(|id| {
+                        protected_in(id, &row, &status, &owner, true) == Protection::Unprotected
+                    })
+            })
+    };
+    if entries
         .flatten()
         .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
-        .any(|pid| app_scope(pid).is_some());
-    if !scoped {
-        return Err("Your desktop does not start applications in their own systemd scopes, so the freeze guard cannot tell applications from session services. GNOME, KDE Plasma and other systemd-managed sessions do this. With another desktop, start applications through a launcher that creates a scope for each one.".into());
+        .any(endable)
+    {
+        GuardSupport::Ready
+    } else {
+        GuardSupport::Idle(NO_TARGET.into())
     }
-    Ok(())
 }
+
+const NO_TARGET: &str = "No open app runs in its own systemd scope or app service, so there is nothing that the freeze guard could end. If apps are open, your desktop starts them in another way. Start them through a launcher that creates a scope for each app.";
 
 fn process_row(pid: u32) -> Result<(ProcessMetrics, String), String> {
     let dir = proc_dir(pid);
@@ -314,11 +457,12 @@ fn whole_group(dir: &Path) -> Result<Vec<u32>, String> {
 }
 
 impl Guard {
-    /// The cgroup directory of an application scope of this user.
+    /// The cgroup directory of an application scope of this user, or of a
+    /// service with the name of an opened app.
     fn scope_dir(&self, scope: &str) -> Result<PathBuf, String> {
         scope
             .strip_prefix(self.scope_parent.as_str())
-            .filter(|leaf| !leaf.contains('/') && leaf.ends_with(".scope") && *leaf != ".scope")
+            .filter(|leaf| unit_name(leaf))
             .ok_or("not one of your application scopes")?;
         Ok(Path::new("/sys/fs/cgroup").join(scope))
     }
@@ -440,6 +584,7 @@ impl GuardSystem for Guard {
             scope_parent,
             ..
         } = self;
+        let mut services = Services::default();
         let mut dir = RawDir::new(&proc, entries.spare_capacity_mut());
         while let Some(entry) = dir.next() {
             let entry = entry.map_err(|_| "process list unreadable")?;
@@ -459,7 +604,10 @@ impl GuardSystem for Guard {
             if pid <= 1 || pid == me || !read_proc(&proc, path, pid, "cgroup", buffer) {
                 continue;
             }
-            let Some(scope) = scope_in(buffer, scope_parent).map(str::to_owned) else {
+            let Some(scope) = scope_in(buffer, scope_parent)
+                .filter(|path| services.allow(path))
+                .map(str::to_owned)
+            else {
                 continue;
             };
             // One read of each file. `signal` checks identity and
@@ -519,10 +667,7 @@ impl GuardSystem for Guard {
             return Ok(None);
         }
         let Metric::Value(executable) = row.executable else {
-            // The user manager has a capability, so its program is hidden.
-            let cgroup = fs::read_to_string(proc_dir(pid).join("cgroup")).unwrap_or_default();
-            let manager = self.scope_parent.replace("app.slice/", "init.scope");
-            return if unified_path(&cgroup) == Some(manager.as_str()) {
+            return if user_manager(pid) {
                 Ok(None)
             } else {
                 Err("the program of a parent process is unknown".into())
@@ -630,6 +775,9 @@ impl GuardSystem for Guard {
         kill: bool,
     ) -> Result<usize, String> {
         let dir = self.scope_dir(scope)?;
+        if !Services::default().allow(scope) {
+            return Err("systemd would not leave this service alone".into());
+        }
         let owner = process::geteuid().as_raw().to_string();
         // Pin and check every process before signalling any. One that is
         // not eligible, or runs another program, keeps the whole scope
@@ -706,8 +854,8 @@ impl GuardSystem for Guard {
 }
 
 impl Backend for Linux {
-    fn guard_support(&self) -> Result<(), String> {
-        guard_support(Path::new("/sys/fs/cgroup"), Path::new("/proc"))
+    fn guard_support(&self, policy: &Policy) -> GuardSupport {
+        guard_support(Path::new("/sys/fs/cgroup"), Path::new("/proc"), policy)
     }
     fn budget(&self, id: ProcessIdentity, rule: Option<&Rule>) -> nerocore_engine::budget::Report {
         super::budget::report(id, rule)
@@ -724,23 +872,12 @@ impl Backend for Linux {
         let owner = self.owner();
         let protection = protected(id, &row, &status, &owner);
         row.protection = Metric::Value(protection);
-        let mut parents = Vec::new();
-        let mut parent = row.parent_pid;
-        let mut complete = false;
-        for _ in 0..32 {
-            let Metric::Value(ppid) = parent else { break };
-            if ppid <= 1 {
-                complete = true;
-                break;
-            }
-            let Ok((p, _)) = process_row(ppid) else { break };
-            if p.owner_id != row.owner_id {
-                complete = true;
-                break;
-            }
-            parent = p.parent_pid;
-            parents.push(p);
-        }
+        let (parents, complete) = ancestry(
+            row.parent_pid,
+            &row.owner_id,
+            |pid| process_row(pid).ok().map(|r| r.0),
+            user_manager,
+        );
         let mut supported = Vec::new();
         if protection == Protection::Unprotected
             && process::pidfd_open(pid, PidfdFlags::empty()).is_ok()
@@ -1217,6 +1354,79 @@ time.sleep(120)
         assert!(!guard.running(target.identity));
     }
 
+    /// Rules with `track_children` need the whole line of parents. It used to
+    /// end at the user manager, whose program is hidden, so that one such rule
+    /// made recovery refuse every application.
+    #[test]
+    fn the_user_manager_ends_the_parents_and_other_hidden_programs_do_not() {
+        use nerocore_engine::rules::{Denial, Target};
+        let process = |pid: u32, parent: u32, exe: Option<&str>, owner: &str| {
+            let mut p = ProcessMetrics::new(pid);
+            p.start_ticks = Metric::Value(pid.into());
+            p.parent_pid = Metric::Value(parent);
+            p.owner_id = Metric::Value(owner.into());
+            if let Some(exe) = exe {
+                p.executable = Metric::Value(exe.into());
+            }
+            p
+        };
+        let policy = nerocore_engine::config::Config::parse(
+            "version = 1\n\
+             [[policy.rules]]\nname = 'app'\nexecutables = ['/app']\nactions = ['close']\n\
+             [[policy.rules]]\nname = 'ide'\nexecutables = ['/ide']\nprotected = true\ntrack_children = true",
+        )
+        .unwrap()
+        .policy;
+        // systemd (10) > something (20) > the target (30).
+        let resolve = |middle: ProcessMetrics, manager: u32| {
+            let mut row = process(30, 20, Some("/app"), "1000");
+            row.protection = Metric::Value(Protection::Unprotected);
+            let tree = [middle, process(10, 1, None, "1000")];
+            let (parents, complete) = ancestry(
+                row.parent_pid,
+                &row.owner_id,
+                |pid| tree.iter().find(|p| p.pid == pid).cloned(),
+                |pid| pid == manager,
+            );
+            let target = Target {
+                identity: row.identity().unwrap(),
+                row: &row,
+                parents: &parents,
+                complete,
+            };
+            policy.resolve(&target, "1000", 0).map(|r| r.name.clone())
+        };
+        let shell = || process(20, 10, Some("/shell"), "1000");
+        assert_eq!(resolve(shell(), 10), Ok("app".into()));
+        // Only the manager ends the search. Any other hidden program protects.
+        assert_eq!(resolve(shell(), 0), Err(Denial::IncompleteAncestry));
+        let hidden = process(20, 10, None, "1000");
+        assert_eq!(resolve(hidden, 10), Err(Denial::IncompleteAncestry));
+        let ide = process(20, 10, Some("/ide"), "1000");
+        assert_eq!(resolve(ide, 10), Err(Denial::Protected));
+        // Another user's process ends it, and a parent that is gone does not.
+        assert_eq!(resolve(process(20, 10, None, "0"), 0), Ok("app".into()));
+        let orphan = process(20, 99, Some("/shell"), "1000");
+        assert_eq!(resolve(orphan, 10), Err(Denial::IncompleteAncestry));
+    }
+
+    #[test]
+    fn only_the_group_of_the_user_manager_counts_as_the_manager() {
+        let parent = "user.slice/user-7.slice/user@7.service/app.slice/";
+        let group = |path: &str| in_manager_group(&format!("0::/{path}\n"), parent);
+        assert!(group("user.slice/user-7.slice/user@7.service/init.scope"));
+        for other in [
+            "init.scope",
+            "user.slice/user-8.slice/user@8.service/init.scope",
+            "user.slice/user-7.slice/user@7.service/app.slice/init.scope",
+            "user.slice/user-7.slice/user@7.service/init.scope/x",
+            "user.slice/user-7.slice/session-2.scope",
+            "",
+        ] {
+            assert!(!group(other), "{other}");
+        }
+    }
+
     #[test]
     fn ancestors_are_found_whether_or_not_they_are_candidates() {
         let mut guard = Guard::default();
@@ -1278,12 +1488,69 @@ time.sleep(120)
     }
 
     #[test]
-    fn services_are_never_application_scopes() {
+    fn only_scopes_and_opened_apps_are_application_units() {
         let parent = "user.slice/user-1000.slice/user@1000.service/app.slice/";
         let find = |leaf: &str| scope_in(&format!("0::/{parent}{leaf}\n"), parent).is_some();
+        let random = "2759a53ca22c46ea9c73f51b2de69c0d";
         assert!(find("app-browser-7.scope"));
+        assert!(find(&format!("app-org.kde.kate@{random}.service")));
+        assert!(find(&format!(r"app-my\x2dapp@{random}.service")));
         // The daemon's own service, `packaging/linux/nerocore.service`.
         assert!(!find(super::super::service::UNIT));
+        // Names from Fedora 45 with KDE Plasma and Ubuntu 26.04 with GNOME.
+        for other in [
+            "app-org.kde.kdeconnect.daemon@autostart.service",
+            "app-org.kde.discover.notifier@autostart.service",
+            "dbus-:1.2-org.freedesktop.impl.portal.desktop.kwallet@0.service",
+            "xdg-desktop-portal-gtk.service",
+            "gnome-keyring-daemon.service",
+            "ssh-agent.service",
+            "dconf.service",
+            ".scope",
+        ] {
+            assert!(!find(other), "{other}");
+        }
+        for wrong in [
+            format!("app-@{random}.service"),
+            format!("app-kate@{}.service", random.to_uppercase()),
+            format!("app-kate@{}.service", &random[1..]),
+            format!("app-kate@{random}0.service"),
+            format!("kate@{random}.service"),
+            format!("app-kate@{random}.service/tab(7).scope"),
+            format!("app-x.slice/app-kate@{random}.service"),
+        ] {
+            assert!(!find(&wrong), "{wrong}");
+        }
+    }
+
+    /// Ending one process must not make systemd end protected ones beside it,
+    /// nor start the app again.
+    #[test]
+    fn services_must_end_like_a_scope() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut services = Services {
+            folder: folder.path().into(),
+            known: Default::default(),
+        };
+        assert!(services.allow("a/app-x-1.scope"));
+        assert!(!services.allow("a/missing.service"));
+        // As KDE Plasma 6.8 writes it.
+        let kde = "[Service]\nType=simple\nExitType=cgroup\nSlice=app.slice\n";
+        let env = "Environment=\"A=ExitType=main\" \"B=Restart=always\"\n";
+        for (name, text, allowed) in [
+            ("kde", format!("{kde}{env}"), true),
+            ("never", format!("{kde}Restart=no\n"), true),
+            ("default", kde.replace("ExitType=cgroup\n", ""), false),
+            ("main", kde.replace("cgroup", "main"), false),
+            ("both", format!("{kde}ExitType=main\n"), false),
+            ("always", format!("{kde}Restart=always\n"), false),
+            ("failure", format!("{kde}Restart=on-failure\n"), false),
+            ("env", "Environment=\"X=\n".into(), false),
+            ("large", format!("{kde}{}", "#".repeat(256 << 10)), false),
+        ] {
+            fs::write(folder.path().join(name), text).unwrap();
+            assert_eq!(services.allow(&format!("a/{name}")), allowed, "{name}");
+        }
     }
 
     #[test]
@@ -1295,12 +1562,20 @@ time.sleep(120)
         for pid in ["4194305", "4194306", "self", "sys"] {
             fs::create_dir_all(proc.join(pid)).unwrap();
         }
-        let err = guard_support(&cgroup, &proc).unwrap_err();
-        assert!(err.contains("cgroup v2"), "{err}");
+        let support = |proc: &Path| guard_support(&cgroup, proc, &Policy::default());
+        let missing = |support: GuardSupport, why: &str| match support {
+            GuardSupport::Missing(text) => assert!(text.contains(why), "{text}"),
+            other => panic!("{other:?}"),
+        };
+        missing(support(&proc), "cgroup v2");
         fs::write(cgroup.join("cgroup.controllers"), "memory pids").unwrap();
-        let err = guard_support(&cgroup, &proc).unwrap_err();
-        assert!(err.contains("systemd scopes"), "{err}");
-        let err = guard_support(&cgroup, &root.path().join("missing")).unwrap_err();
-        assert!(err.contains("unreadable"), "{err}");
+        missing(support(&root.path().join("missing")), "unreadable");
+        let idle = GuardSupport::Idle(NO_TARGET.into());
+        assert_eq!(support(&proc), idle);
+        // This test is NeroCore's own program, which the guard never ends. It
+        // may run in a scope, for example that of a terminal.
+        let own = proc.join(std::process::id().to_string());
+        fs::create_dir(own).unwrap();
+        assert_eq!(support(&proc), idle);
     }
 }

@@ -51,9 +51,9 @@ A copy from the archive in `~/.local` and a package are separate, but they share
 
 ## First run
 
-The desktop app shows a short [first screen](desktop.md#the-first-screen) that can start monitoring for you. In the terminal:
+The desktop app shows a short [first screen](desktop.md#the-first-screen) that can start monitoring for you. Without a configuration file, NeroCore monitors and warns only. Nothing is closed or paused.
 
-Without a configuration file, NeroCore monitors and warns only. Nothing is closed or paused.
+In the terminal:
 
 ```sh
 nerocore daemon start             # start monitoring for this user

@@ -266,58 +266,120 @@ const SHARED: [&str; 18] = [
     "zsh",
 ];
 
-/// Whether a copy of `app` seems to run already: a process of the user with
-/// the same program, or a systemd unit with the app's ID.
-pub fn running(app: &App, places: &Places) -> bool {
-    let program = app.command.as_ref().ok().and_then(|c| program(c));
-    let program = program.filter(|p| {
-        let name = base(p).trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-'));
-        !SHARED.contains(&name)
-    });
-    let file = program
-        .and_then(|p| places.find(p))
-        .and_then(|p| fs::canonicalize(p).ok());
-    let id = app.id.trim_end_matches(".desktop");
+fn shared(program: &str) -> bool {
+    let name =
+        base(program).trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-'));
+    SHARED.contains(&name)
+}
+
+/// What a running copy of an app looks like.
+pub(super) struct Signs<'a> {
+    program: Option<&'a str>,
+    file: Option<PathBuf>,
+    id: &'a str,
+}
+
+impl<'a> Signs<'a> {
+    pub(super) fn new(app: &'a App, places: &Places) -> Self {
+        let program = app.command.as_ref().ok().and_then(|c| program(c));
+        let program = program.filter(|p| !shared(p));
+        Self {
+            // The command of every Snap app leads to the same program, `snap`.
+            file: program
+                .and_then(|p| places.find(p))
+                .and_then(|p| fs::canonicalize(p).ok())
+                .filter(|p| !p.to_str().is_none_or(shared)),
+            program,
+            id: app.id.trim_end_matches(".desktop"),
+        }
+    }
+
+    /// A process of the user with the same program, or in a systemd unit with
+    /// the app's ID.
+    pub(super) fn fit(&self, p: &Process) -> bool {
+        // A script in /usr/bin often starts a program of the same name.
+        self.program.is_some_and(|own| base(own) == base(&p.exe))
+            || self.file.as_deref() == Some(Path::new(&p.exe))
+            || self.named(p)
+    }
+
+    /// The process runs in a unit with the app's ID.
+    pub(super) fn named(&self, p: &Process) -> bool {
+        p.unit
+            .as_deref()
+            .is_some_and(|unit| unit_is_for(unit, self.id))
+    }
+}
+
+/// One of the user's processes.
+pub(super) struct Process {
+    pub(super) pid: u32,
+    pub(super) exe: String,
+    /// Its control group below the user's `app.slice`.
+    pub(super) unit: Option<String>,
+}
+
+/// The processes whose program can be read. Those of other users are not
+/// among them.
+pub(super) fn processes() -> impl Iterator<Item = Process> {
     let parent = super::control::scope_parent();
     fs::read_dir("/proc")
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.file_name().as_encoded_bytes()[0].is_ascii_digit())
-        .any(|e| {
+        .filter_map(move |e| {
+            let pid = e.file_name().to_str()?.parse().ok()?;
             let dir = e.path();
-            // Only the user's own processes let their program be read.
-            let Ok(exe) = fs::read_link(dir.join("exe")) else {
-                return false;
-            };
+            let exe = fs::read_link(dir.join("exe")).ok()?;
             let exe = exe.to_string_lossy();
-            let exe = exe.strip_suffix(" (deleted)").unwrap_or(&exe);
-            // A script in /usr/bin often starts a program of the same name.
-            if program.is_some_and(|p| base(p) == base(exe))
-                || file.as_deref() == Some(Path::new(exe))
-            {
-                return true;
-            }
             let cgroup = fs::read_to_string(dir.join("cgroup")).unwrap_or_default();
-            super::control::unified_path(cgroup.trim_end())
-                .and_then(|p| p.strip_prefix(&parent))
-                .is_some_and(|unit| unit_is_for(unit, id))
+            Some(Process {
+                pid,
+                exe: exe.strip_suffix(" (deleted)").unwrap_or(&exe).to_owned(),
+                unit: super::control::unified_path(cgroup.trim_end())
+                    .and_then(|p| p.strip_prefix(&parent))
+                    .map(str::to_owned),
+            })
         })
 }
 
+/// Whether a copy of `app` seems to run already.
+pub fn running(app: &App, places: &Places) -> bool {
+    let signs = Signs::new(app, places);
+    processes().any(|p| signs.fit(&p))
+}
+
 /// Desktops name units `app-LAUNCHER-ID-NUMBER.scope` or `app-ID@NUMBER.service`,
-/// with every hyphen inside a part escaped.
-fn unit_is_for(unit: &str, id: &str) -> bool {
-    let unit = unit.split('/').next().unwrap_or(unit);
+/// with every hyphen inside a part escaped. An app that D-Bus starts gets a
+/// slice, `app-dbus\x2d:1.2\x2dID.slice/dbus-:1.2-ID@0.service`, and some
+/// terminals have `app-ID.slice`.
+fn unit_is_for(path: &str, id: &str) -> bool {
+    let mut parts = path.split('/');
+    let unit = parts.next().unwrap_or(path);
     // Opened by NeroCore itself.
     if let Some(rest) = unit.strip_prefix("nerocore-run-") {
         let name = super::open::scope_name(id);
         return name.is_some_and(|n| rest.strip_prefix(&n).is_some_and(|r| r.starts_with('-')));
     }
+    // Snap: `snap.NAME.APP-RANDOM.scope` for `NAME_APP.desktop`.
+    if let Some(rest) = unit.strip_prefix("snap.") {
+        return id
+            .split_once('_')
+            .and_then(|(name, app)| {
+                rest.strip_prefix(name)?
+                    .strip_prefix('.')?
+                    .strip_prefix(app)
+            })
+            .is_some_and(|random| random.starts_with('-'));
+    }
     let Some(rest) = unit.strip_prefix("app-") else {
         return false;
     };
     let id = id.replace('-', r"\x2d");
+    if let Some(slice) = rest.strip_suffix(".slice") {
+        let by_dbus = parts.next().and_then(|u| u.strip_prefix("dbus-"));
+        return slice == id || by_dbus.is_some_and(|u| u.split(['-', '@']).any(|part| part == id));
+    }
     rest.split(['-', '@']).any(|part| part == id)
 }
 
@@ -390,6 +452,34 @@ mod tests {
         t.write("home/org.nerocore.NeroCore.desktop", "Name=N\nExec=app");
         let expected = ["x-y-f.desktop F", "a.desktop New", "kde-e.desktop Own E"];
         assert_eq!(t.list(), (expected.map(String::from).to_vec(), 2));
+    }
+
+    /// Ubuntu always runs a helper of Snap, which made every Snap app look open.
+    #[test]
+    fn a_helper_of_snap_is_not_every_snap_app() {
+        let t = Test::new();
+        for name in ["snap", "own"] {
+            fs::write(t.path(&format!("bin/{name}")), "").unwrap();
+            let run = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(t.path(&format!("bin/{name}")), run).unwrap();
+        }
+        symlink(t.path("bin/snap"), t.path("bin/browser")).unwrap();
+        symlink(t.path("bin/own"), t.path("bin/link")).unwrap();
+        t.write("system/a.desktop", "Name=Browser\nExec=browser");
+        t.write("system/b.desktop", "Name=Link\nExec=link");
+        let apps = t.places.apps().apps;
+        let process = |name: &str| Process {
+            pid: 7,
+            exe: fs::canonicalize(t.path("bin"))
+                .unwrap()
+                .join(name)
+                .to_string_lossy()
+                .into_owned(),
+            unit: None,
+        };
+        let fits = |app: usize, name| Signs::new(&apps[app], &t.places).fit(&process(name));
+        assert!(!fits(0, "snap"));
+        assert!(fits(0, "browser") && fits(1, "own") && !fits(1, "snap"));
     }
 
     #[test]
@@ -538,6 +628,33 @@ mod tests {
             ("app-org.kde.konsole@ab12.service", "org.kde.konsole", true),
             ("app-flatpak-org.x.Y-12.scope/sub", "org.x.Y", true),
             (r"app-gnome-my\x2dapp-485.scope", "app", false),
+            (
+                r"app-dbus\x2d:1.2\x2dorg.x.Y.slice/dbus-:1.2-org.x.Y@0.service",
+                "org.x.Y",
+                true,
+            ),
+            (
+                r"app-dbus\x2d:1.2\x2dorg.x.Y.slice/dbus-:1.2-org.x.Y@0.service",
+                "org.x",
+                false,
+            ),
+            (
+                "snap.chromium.chromium-4a7e4022-7a6f.scope",
+                "chromium_chromium",
+                true,
+            ),
+            (
+                "snap.chromium.daemon-4a7e4022-7a6f.scope",
+                "chromium_chromium",
+                false,
+            ),
+            (
+                "snap.chromium.chromium-4a7e4022-7a6f.scope",
+                "chrom_chromium",
+                false,
+            ),
+            ("app-org.x.Term.slice/vte-spawn-1.scope", "org.x.Term", true),
+            ("app-org.x.Term.slice/vte-spawn-1.scope", "org.x", false),
             ("app-niri-kitty-485.scope", "kit", false),
             ("kitty-485.scope", "kitty", false),
             ("nerocore-run-org.x.Y-12-ab.scope", "org.x.Y", true),

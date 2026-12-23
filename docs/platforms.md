@@ -5,7 +5,7 @@ Linux is the tested platform. The Windows and macOS versions are experimental. G
 | Platform | Architecture | Evidence |
 | --- | --- | --- |
 | Arch Linux, kernel 7.3 | x86_64 | Native tests, including real RAM and process reads |
-| Other Linux distributions | x86_64 | Release archive and packages tested in containers. See [below](#tested-linux-systems) |
+| Other Linux distributions | x86_64 | Release archive and packages tested in containers, and packages on [desktops in virtual machines](#tested-desktops) |
 | Windows 10 | x86_64 | MSVC target checked from Linux. Native runtime unverified |
 | Windows 11 | x86_64 | Same MSVC target. Native runtime unverified |
 | macOS | arm64 | Darwin target checked from Linux. Native runtime unverified |
@@ -30,7 +30,32 @@ The `.deb` package was tested on the Ubuntu and Debian systems, and the `.rpm` p
 
 On Debian 13 the package was also tested once in a container with a systemd user session. `nerocore daemon start` used the service in `/usr/lib/systemd/user`, also after an update.
 
-On Ubuntu 22.04 the dashboard was also opened once in Weston, a Wayland compositor. The containers have no notification service, tray host or graphics card, and apart from that one test no systemd user session. So warnings, the tray icon and the freeze guard were not tested on these systems, and the service only on Debian 13. Their own kernels were not tested either.
+On Ubuntu 22.04 the dashboard was also opened once in Weston, a Wayland compositor. The containers have no notification service, tray host or graphics card, and apart from that one test no systemd user session. Warnings, the tray icon, the freeze guard and the kernels of three of these systems were tested in the virtual machines [below](#tested-desktops). On Ubuntu 22.04 they were not.
+
+### Tested desktops
+
+These tests followed the [testing checklist](testing-checklist.md) with development builds of the packages after 0.2.0. Every one of them ran in a virtual machine (KVM) with 4 CPUs, 4 GB of RAM, a screen of 1280 × 800 and software rendering. **No row is a real computer.** Step 9, a few normal days, does not apply to them, and the explanations in step 3 were opened on Fedora only. Reports from real computers are welcome.
+
+| System | Desktop | Session | systemd | Where, when | Result |
+| --- | --- | --- | --- | --- | --- |
+| Ubuntu 26.04.1 LTS | GNOME 50.1 | Wayland | 259 | VM, 2026-12-22 and 23 | All steps passed, also the update from the published 0.2.0 archive and removal |
+| Fedora 45 | KDE Plasma 6.8.4 | Wayland | 262 | VM, 2026-12-23 | All steps passed, also an update and removal |
+| Debian 13.8 | GNOME 48.7 | Wayland | 257 | VM, 2026-12-23 | All steps passed, but no tray icon, because GNOME has no place for it there. Update untested |
+| Debian 13.8 | GNOME 48.7 | X11 | 257 | VM, 2026-12-23 | Window, message, start at login and freeze guard work. No tray icon, as above. Hotkey and update untested |
+| Fedora 45 | GNOME | | | | Untested |
+| Ubuntu, Debian | KDE Plasma | | | | Untested |
+| Any | Cinnamon, Xfce, MATE and others | | | | Untested |
+
+What differs between the desktops:
+
+| | Ubuntu, GNOME | Fedora, KDE Plasma | Debian, GNOME |
+| --- | --- | --- | --- |
+| Tray icon | Yes, with the extension that Ubuntu includes | Yes | No. It needs the extension `gnome-shell-extension-appindicator`, which was not tested |
+| Tray icon after login | Yes | Yes | No, as above |
+| Desktop messages | Yes | Yes, but Plasma does not keep them in its list after they disappear | Yes |
+| Apps from the menu run in | Scopes. Files, Text Editor and the window of Terminal (Ptyxis) in `dbus.service` | Services, `app-ID@RANDOM.service`. Konsole in a scope with groups inside | Scopes. Files in `dbus.service`, GNOME Terminal in a slice of its own |
+| [Freeze guard](faq.md#which-of-my-apps-can-the-freeze-guard-end) under real memory pressure | Closed the program that filled the memory | The same, also with several processes, and without ending a protected program in the same service | Closed the program that filled the memory, on Wayland and X11 |
+| systemd-oomd | On by default | On by default | Not installed |
 
 ### Libraries
 
@@ -76,7 +101,7 @@ The Linux column describes the tested implementation. The Windows and macOS colu
 | Recovery | Cooperative release and eligible opt-in Linux actions | Cooperative release only | Cooperative release only |
 | Warnings | Session D-Bus | Windows toast | UserNotifications with an authorized application bundle. Unbundled daemon skips delivery |
 | Restart after a crash | systemd user service for an installed copy | Unavailable | Unavailable |
-| Freeze guard | Applications in their own systemd user scopes | Unavailable | Unavailable |
+| Freeze guard | Applications in their own systemd user scopes, or app services like those of KDE Plasma 6 | Unavailable | Unavailable |
 
 ## Cooperative release
 

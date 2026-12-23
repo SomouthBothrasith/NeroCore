@@ -4,6 +4,66 @@ use super::*;
 use dialogs::{Dialog, RuleEditor, RuleMode, action_name};
 use look::{explained, number, section, tuning};
 
+/// What the freeze guard could end, looked up in a thread, because it reads
+/// from disk. Shared with that thread and kept by the user interface.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Look {
+    busy: bool,
+    at: Option<Instant>,
+    found: Option<nerocore_platform::reach::Reach>,
+}
+
+#[cfg(target_os = "linux")]
+type Shared = std::sync::Arc<std::sync::Mutex<Look>>;
+
+#[cfg(target_os = "linux")]
+fn shared(ctx: &egui::Context) -> Shared {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Shared>(egui::Id::new("guard reach"))
+            .clone()
+    })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn set_reach(ctx: &egui::Context, found: nerocore_platform::reach::Reach) {
+    shared(ctx).lock().unwrap().found = Some(found);
+}
+
+/// How often it is looked up again while the page is shown.
+#[cfg(target_os = "linux")]
+const LOOK_AGAIN: Duration = Duration::from_secs(15);
+
+/// The open apps that the guard could end, in short sentences.
+#[cfg(target_os = "linux")]
+fn reach(ctx: &egui::Context, policy: &nerocore_engine::rules::Policy) -> Vec<String> {
+    let shared = shared(ctx);
+    let Ok(mut look) = shared.lock() else {
+        return Vec::new();
+    };
+    // Tests must not depend on what runs on the computer.
+    if !cfg!(test) && !look.busy && look.at.is_none_or(|t| t.elapsed() >= LOOK_AGAIN) {
+        look.busy = true;
+        let (shared, policy, ctx) = (shared.clone(), policy.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let found = nerocore_platform::linux::reach::reach(&policy).ok();
+            if let Ok(mut look) = shared.lock() {
+                *look = Look {
+                    busy: false,
+                    at: Some(Instant::now()),
+                    found,
+                };
+            }
+            ctx.request_repaint();
+        });
+    }
+    look.found.iter().flat_map(|r| r.lines()).collect()
+}
+#[cfg(not(target_os = "linux"))]
+fn reach(_: &egui::Context, _: &nerocore_engine::rules::Policy) -> Vec<String> {
+    Vec::new()
+}
+
 impl App {
     pub(super) fn automation(&mut self, ui: &mut Ui) {
         let p = self.p;
@@ -97,6 +157,10 @@ impl App {
             .as_ref()
             .filter(|_| self.online())
             .map(|s| (s.guard.clone(), s.latest));
+        let reach = match live {
+            Some(_) => reach(ui.ctx(), &self.saved.policy),
+            None => Vec::new(),
+        };
         let g = &mut self.draft.guard;
         section(
             ui,
@@ -191,6 +255,9 @@ impl App {
                     Some((s, _)) => {
                         if let Some(why) = &s.unavailable {
                             ui.colored_label(p.yellow, format!("Unavailable: {why}"));
+                        }
+                        for line in &reach {
+                            ui.label(line);
                         }
                         if let Some(why) = &s.stopped {
                             ui.colored_label(p.yellow, format!("Holding back: {why}"));

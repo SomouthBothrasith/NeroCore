@@ -98,15 +98,36 @@ pub trait GuardSystem: Send {
     fn running(&mut self, id: ProcessIdentity) -> bool;
 }
 
+/// Whether the freeze guard could act now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GuardSupport {
+    /// At least one app runs that it could end.
+    Ready,
+    /// The system has what it needs, but no app runs that it could end.
+    Idle(String),
+    /// The system lacks something that it needs.
+    Missing(String),
+}
+
+impl GuardSupport {
+    /// Why it cannot act now.
+    pub fn problem(&self) -> Option<&str> {
+        match self {
+            Self::Ready => None,
+            Self::Idle(why) | Self::Missing(why) => Some(why),
+        }
+    }
+}
+
 pub trait Backend: Send {
     fn owner(&self) -> String;
     fn budget(&self, _: ProcessIdentity, _: Option<&Rule>) -> nerocore_engine::budget::Report {
         Default::default()
     }
     fn inspect(&mut self, id: ProcessIdentity) -> Result<Inspection, String>;
-    /// Why the freeze guard cannot act on this system, or `Ok` when it can.
-    fn guard_support(&self) -> Result<(), String> {
-        Err("The freeze guard is available on Linux only.".into())
+    /// Whether an app runs that the guard could end under `policy`.
+    fn guard_support(&self, _policy: &Policy) -> GuardSupport {
+        GuardSupport::Missing("The freeze guard is available on Linux only.".into())
     }
     fn execute(
         &mut self,

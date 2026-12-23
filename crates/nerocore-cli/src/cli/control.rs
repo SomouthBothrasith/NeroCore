@@ -220,11 +220,17 @@ fn protection_note(path: &Path) -> Option<String> {
     ))
 }
 
+/// The settings the daemon holds.
+fn settings(dir: &Path) -> io::Result<Box<nerocore_engine::config::Config>> {
+    match call(dir, Operation::Settings)? {
+        Response::Settings(current) => Ok(current),
+        _ => Err(io::Error::other("invalid settings response")),
+    }
+}
+
 /// Edit the guard settings the daemon holds, confirming any loosening.
 fn guard(dir: &Path, command: Guard) -> io::Result<Operation> {
-    let Response::Settings(current) = call(dir, Operation::Settings)? else {
-        return Err(io::Error::other("invalid settings response"));
-    };
+    let current = settings(dir)?;
     let mut next = current.clone();
     let g = &mut next.guard;
     let yes = match command {
@@ -275,10 +281,13 @@ pub fn run(dir: &Path, command: Command, json: bool) -> io::Result<()> {
         Command::Audit => Operation::Audit,
         Command::Guard(Guard::Show) => {
             let status = super::status(dir)?;
+            let reach = output::reach(Some(&*settings(dir)?));
             if json {
-                return output::json(&status.guard);
+                let mut shown = serde_json::to_value(&status.guard)?;
+                shown["reach"] = output::reach_json(reach.as_ref());
+                return output::json(&shown);
             }
-            return output::guard(&status.guard, &mut io::stdout().lock());
+            return output::guard(&status.guard, reach.as_ref(), &mut io::stdout().lock());
         }
         Command::Guard(g) => guard(dir, g)?,
         Command::Budget { pid } => Operation::Budget {
@@ -492,7 +501,8 @@ pub fn run(dir: &Path, command: Command, json: bool) -> io::Result<()> {
                     &serde_json::json!({"guard":config.guard,"status":status.guard}),
                 );
             }
-            output::guard(&status.guard, &mut out)
+            let reach = output::reach(Some(&config));
+            output::guard(&status.guard, reach.as_ref(), &mut out)
         }
         Response::Budget(report) => {
             if json {
