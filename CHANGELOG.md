@@ -35,6 +35,8 @@ Settings, rules, protected apps and history are kept. Run `nerocore-gui --quit; 
 - The daemon no longer ends when it runs out of open files or kernel memory while a client connects.
 - Clients that send slowly can no longer keep others from pausing automation.
 - The daemon no longer prints lines of a damaged settings file, which could put the paths of your programs into the system journal.
+- `nerocore doctor`, `nerocore guard show` and the Automation page now say how many of your open apps the freeze guard could end, and name those out of its reach. On GNOME these are for example Files, Text Editor and GNOME Terminal, and on KDE Plasma every app from the menu. Before, `doctor` said nothing about it, and the text claimed that KDE Plasma works.
+- The freeze guard is no longer shown as ready while no process runs that it could end.
 - Fixed a rule with `track_children` making recovery refuse every app on desktops with systemd, whether or not the app belonged to that rule.
 - Fixed the tray icon missing after login when the panel starts later than NeroCore, for example Waybar or the icon extension of GNOME. The icon also comes back when the panel restarts.
 

@@ -1,10 +1,12 @@
 use nerocore_engine::{
     apps::App,
     breakdown::{Kind, Report},
+    config::Config,
     killers,
     metrics::{Metric, Unavailable},
 };
 use nerocore_ipc::{Event, GuardStatus, ProcessList, Status};
+use nerocore_platform::reach::{How, Reach};
 use std::{
     cmp::Reverse,
     io::{self, Write},
@@ -80,8 +82,34 @@ pub fn service(service: Option<bool>, direct_reason: Option<&str>) -> Option<Str
     })
 }
 
-/// The freeze guard's state, thresholds, support and last action.
-pub fn guard(g: &GuardStatus, out: &mut impl Write) -> io::Result<()> {
+/// Which open apps the freeze guard could end, as this program sees them now.
+/// `None` where there is no guard, or without its settings.
+pub fn reach(config: Option<&Config>) -> Option<Reach> {
+    #[cfg(target_os = "linux")]
+    return nerocore_platform::linux::reach::reach(&config?.policy).ok();
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = config;
+        None
+    }
+}
+
+/// Counts for programs. The names are only in the text.
+pub fn reach_json(reach: Option<&Reach>) -> serde_json::Value {
+    let Some(reach) = reach else {
+        return serde_json::Value::Null;
+    };
+    let count = |how| reach.names(how).len();
+    serde_json::json!({
+        "open_apps": reach.apps.len(),
+        "can_end": count(How::CanEnd),
+        "protected": count(How::Protected),
+        "out_of_reach": count(How::OutOfReach),
+    })
+}
+
+/// The freeze guard's state, thresholds, support, reach and last action.
+pub fn guard(g: &GuardStatus, reach: Option<&Reach>, out: &mut impl Write) -> io::Result<()> {
     writeln!(out, "Freeze guard  {}", guard_state(g))?;
     let swap = if g.swap_percent >= 100 {
         "regardless of swap".to_string()
@@ -115,6 +143,9 @@ pub fn guard(g: &GuardStatus, out: &mut impl Write) -> io::Result<()> {
     }
     if let Some(why) = &g.unavailable {
         writeln!(out, "  Unavailable: {why}")?;
+    }
+    for line in reach.into_iter().flat_map(Reach::lines) {
+        writeln!(out, "  {line}")?;
     }
     if let Some(why) = &g.stopped {
         writeln!(out, "  Holding back: {why}")?;
@@ -687,6 +718,27 @@ mod tests {
         let mut out = Vec::new();
         super::memory(&Report { memory, folders }, &mut out).unwrap();
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn the_guard_says_which_open_apps_it_could_end() {
+        use nerocore_platform::reach::{App, How, Reach};
+        let app = |name: &str, how| App {
+            name: name.into(),
+            how,
+        };
+        let reach = Reach {
+            apps: vec![app("Files", How::OutOfReach), app("Maps", How::CanEnd)],
+        };
+        let mut out = Vec::new();
+        super::guard(&Default::default(), Some(&reach), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("\n  It could end 1 of your 2 open apps now.\n"));
+        assert!(text.contains("\n  Out of its reach, with everything that runs in them: Files."));
+        // Programs get counts, because people paste this text.
+        let json = super::reach_json(Some(&reach));
+        assert_eq!(json["out_of_reach"], 1);
+        assert!(!json.to_string().contains("Files"));
     }
 
     #[test]

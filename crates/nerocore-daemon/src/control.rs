@@ -14,7 +14,7 @@ use nerocore_engine::{
 };
 use nerocore_ipc::{Event, GuardStatus, Operation, Outcome, Record, Response};
 use nerocore_platform::{
-    control::Backend,
+    control::{Backend, GuardSupport},
     native::{Control, now},
     storage::{self, Paths},
 };
@@ -46,9 +46,9 @@ pub struct Controller {
     /// The last decision the automatic worker recorded for each target, so a
     /// long shortage cannot push actions out of the capped audit.
     noted: HashMap<ProcessIdentity, Event>,
-    /// When the guard's system support was last checked, and why it is unavailable.
+    /// When it was last checked whether the guard could act, and the answer.
     guard_checked: Option<Duration>,
-    guard_unavailable: Option<String>,
+    guard_support: GuardSupport,
 }
 
 /// Where protected links lead. Linux names a running program by its real path,
@@ -114,8 +114,10 @@ impl Links {
     }
 }
 
-/// How often the freeze guard's system support is checked again.
-const GUARD_RECHECK: Duration = Duration::from_secs(60);
+/// How often it is checked whether the freeze guard could act.
+const GUARD_RECHECK: Duration = Duration::from_secs(10);
+/// The same while the guard is off or can never act here.
+const GUARD_RECHECK_SLOW: Duration = Duration::from_secs(60);
 /// The most targets whose last decision is remembered.
 const MAX_NOTED: usize = 4096;
 
@@ -155,7 +157,7 @@ impl Controller {
             cursor: 0,
             noted: HashMap::new(),
             guard_checked: None,
-            guard_unavailable: None,
+            guard_support: GuardSupport::Ready,
         }
     }
 
@@ -213,11 +215,17 @@ impl Controller {
     fn refresh_guard(&mut self, shared: &Shared) {
         self.refresh_policy();
         let at = now();
+        // Apps come and go. What the system lacks does not change.
+        let wait = match self.guard_support {
+            GuardSupport::Missing(_) => GUARD_RECHECK_SLOW,
+            _ if !self.config.guard.enabled => GUARD_RECHECK_SLOW,
+            _ => GUARD_RECHECK,
+        };
         if self
             .guard_checked
-            .is_none_or(|t| at.saturating_sub(t) >= GUARD_RECHECK)
+            .is_none_or(|t| at.saturating_sub(t) >= wait)
         {
-            self.guard_unavailable = self.backend.guard_support().err();
+            self.guard_support = self.backend.guard_support(&self.policy);
             self.guard_checked = Some(at);
         }
         let total = shared.state.lock().ok().and_then(|s| {
@@ -235,7 +243,8 @@ impl Controller {
                 enabled: g.enabled,
                 dry_run: g.dry_run,
                 paused: self.config.automation.paused,
-                unavailable: self.guard_unavailable.clone(),
+                unavailable: self.guard_support.problem().map(Into::into),
+                idle: matches!(self.guard_support, GuardSupport::Idle(_)),
                 term_bytes: thresholds.map(|t| t.0),
                 kill_bytes: thresholds.map(|t| t.1),
                 swap_percent: g.swap_percent,
@@ -250,10 +259,12 @@ impl Controller {
             paused: self.config.automation.paused,
             policy: self.policy.clone(),
         };
-        // An unavailable guard cannot act, so it needs no early wake and
-        // no faster sampling.
+        // A guard that can never act needs no early wake and no faster
+        // sampling. One without a target does, because an app can open and
+        // fill the memory before the next check.
+        let missing = matches!(self.guard_support, GuardSupport::Missing(_));
         let trigger = match thresholds {
-            Some((term, _)) if plan.armed() && self.guard_unavailable.is_none() => term,
+            Some((term, _)) if plan.armed() && !missing => term,
             _ => 0,
         };
         shared.guard_trigger.store(trigger, Ordering::Release);
@@ -835,6 +846,13 @@ mod tests {
         fn owner(&self) -> String {
             "1000".into()
         }
+        fn guard_support(&self, _: &nerocore_engine::rules::Policy) -> GuardSupport {
+            match self.change {
+                "no target" => GuardSupport::Idle("nothing to end".into()),
+                "target" => GuardSupport::Ready,
+                _ => GuardSupport::Missing("The freeze guard is available on Linux only.".into()),
+            }
+        }
         fn inspect(&mut self, id: ProcessIdentity) -> Result<Inspection, String> {
             self.checks += 1;
             let mut row = ProcessMetrics::new(id.pid);
@@ -1407,6 +1425,30 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("Critical"), "{err}");
         assert_eq!(calls.load(Ordering::Relaxed), 0);
+    }
+
+    /// Without a target the guard is not shown as ready, but it still watches
+    /// closely, because an app can open and fill the memory at once.
+    #[test]
+    fn a_guard_without_a_target_is_not_ready_but_stays_alert() {
+        for (change, shown, alert) in [
+            ("target", None, true),
+            ("no target", Some("nothing to end"), true),
+            ("ok", Some("Linux only"), false),
+        ] {
+            let (_tmp, mut c, shared, _) = setup(change);
+            c.config.guard.enabled = true;
+            c.refresh_guard(&shared);
+            let status = shared.guard.lock().unwrap().clone();
+            match (shown, &status.unavailable) {
+                (None, None) => (),
+                (Some(want), Some(why)) => assert!(why.contains(want), "{why}"),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(status.idle, change == "no target");
+            let trigger = shared.guard_trigger.load(Ordering::Acquire);
+            assert_eq!(trigger > 0, alert, "{change}");
+        }
     }
 
     #[test]

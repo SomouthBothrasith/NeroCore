@@ -916,6 +916,32 @@ fn dry_run_preview_shows_the_daemon_decision() {
     }
 }
 
+/// On GNOME and KDE the guard reaches only some of the open apps.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_guard_says_which_open_apps_it_reaches() {
+    use nerocore_platform::reach::{App as Open, How, Reach};
+    let (mut app, tx, _jobs) = harness();
+    let ctx = egui::Context::default();
+    style(&ctx);
+    loaded(&tx, 5);
+    app.page = 2;
+    frame(&ctx, &mut app, [1280., 4000.], vec![]);
+    let open = |name: &str, how| Open {
+        name: name.into(),
+        how,
+    };
+    let apps = vec![open("Files", How::OutOfReach), open("Maps", How::CanEnd)];
+    automation::set_reach(&ctx, Reach { apps });
+    let text = painted(&frame(&ctx, &mut app, [1280., 4000.], vec![]));
+    for want in [
+        "It could end 1 of your 2 open apps now",
+        "Files. Your desktop",
+    ] {
+        assert!(text.contains(want), "missing {want:?}");
+    }
+}
+
 #[test]
 fn freeze_guard_is_shown_and_turning_it_on_is_confirmed() {
     let (mut app, tx, jobs) = harness();
@@ -924,9 +950,7 @@ fn freeze_guard_is_shown_and_turning_it_on_is_confirmed() {
     loaded(&tx, 5);
     let mut live = status(1, 2);
     live.guard = nerocore_ipc::GuardStatus {
-        unavailable: Some(
-            "Your desktop does not start applications in their own systemd scopes".into(),
-        ),
+        unavailable: Some("No open app runs in its own systemd scope".into()),
         swap_percent: 10,
         stopped: Some("The freeze guard reached its limit".into()),
         lock_warning: Some("The memory lock limit is 64 KiB".into()),
@@ -958,7 +982,7 @@ fn freeze_guard_is_shown_and_turning_it_on_is_confirmed() {
         "unsaved work in that application is lost",
         // 4% and 2% of the 16 GiB in the test sample.
         "close below 655.4 MiB and kill below 327.7 MiB available",
-        "Unavailable: Your desktop does not start applications",
+        "Unavailable: No open app runs in its own systemd scope",
         "Holding back: The freeze guard reached its limit",
         "The memory lock limit is 64 KiB",
         "PID 4321",

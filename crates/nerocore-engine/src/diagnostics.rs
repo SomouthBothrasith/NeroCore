@@ -154,8 +154,8 @@ const GUARD: &Reasons = &[
         "this system has no cgroup v2",
     ),
     (
-        "does not start applications in their own systemd scopes",
-        "the desktop does not start apps in their own systemd scopes",
+        "No open app runs in its own systemd scope",
+        "no open app runs in its own systemd scope",
     ),
     (
         "The process list is unreadable",

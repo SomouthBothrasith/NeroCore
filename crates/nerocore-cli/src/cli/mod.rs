@@ -253,13 +253,18 @@ fn run(command: Command, json: bool) -> io::Result<()> {
         Command::Doctor { report: false } => {
             let settings = load(&paths.config);
             let daemon = status(dir);
+            let reach = output::reach(settings.as_ref().ok());
+            // With no app open there is nothing to end, which is no fault.
+            let closed = reach.as_ref().is_some_and(|r| r.apps.is_empty());
             let healthy = settings.is_ok()
                 && daemon.as_ref().is_ok_and(|s| {
                     !s.config_fallback
                         && s.collection_error.is_none()
                         && s.scan_error.is_none()
                         && !output::stale(s)
-                        && !(s.guard.enabled && s.guard.unavailable.is_some())
+                        && !(s.guard.enabled
+                            && s.guard.unavailable.is_some()
+                            && !(s.guard.idle && closed))
                 });
             // Not part of the health check: a direct start is a normal setup.
             let service = daemon
@@ -276,6 +281,7 @@ fn run(command: Command, json: bool) -> io::Result<()> {
                     "socket":nerocore_ipc::local::path(dir),"config_error":settings.err().map(|e|e.to_string()),
                     "daemon":daemon.as_ref().ok(),"daemon_error":daemon.as_ref().err().map(|e|e.to_string()),
                     "service":service,"direct_start_reason":direct_reason,"other_copies":copies,
+                    "guard_reach":output::reach_json(reach.as_ref()),
                 }))?;
             } else {
                 let mut out = io::stdout();
@@ -306,7 +312,7 @@ fn run(command: Command, json: bool) -> io::Result<()> {
                             "Native pressure events  {} · Process scan  {:?} · Error  {:?}",
                             s.native_pressure_events, s.process_age, s.scan_error
                         )?;
-                        output::guard(&s.guard, &mut out)?;
+                        output::guard(&s.guard, reach.as_ref(), &mut out)?;
                         output::killers(s, &mut out)?;
                     }
                     Err(e) if other_version(e).is_some() => writeln!(out, "{}", outdated(e))?,

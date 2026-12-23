@@ -19,7 +19,7 @@ use std::{
 };
 
 pub use crate::control::{
-    Backend, GuardAncestor, GuardCandidate, GuardMemory, GuardSystem, Inspection,
+    Backend, GuardAncestor, GuardCandidate, GuardMemory, GuardSupport, GuardSystem, Inspection,
 };
 pub struct Linux {
     pub runtime: PathBuf,
@@ -124,22 +124,40 @@ fn ancestry(
     (parents, false)
 }
 
-/// The guard tells applications from session services by their systemd
-/// scope, so at least one of the user's processes must run in one.
-fn guard_support(cgroup: &Path, proc: &Path) -> Result<(), String> {
+/// The guard tells applications from session services by their systemd scope.
+/// A scope alone is not enough: NeroCore's own and those that hold only
+/// protected programs give the guard nothing to end.
+fn guard_support(cgroup: &Path, proc: &Path, policy: &Policy) -> GuardSupport {
     if !cgroup.join("cgroup.controllers").exists() {
-        return Err("The freeze guard needs the unified cgroup v2 hierarchy, which this system does not mount.".into());
+        return GuardSupport::Missing("The freeze guard needs the unified cgroup v2 hierarchy, which this system does not mount.".into());
     }
-    let scoped = fs::read_dir(proc)
-        .map_err(|_| "The process list is unreadable.")?
+    let Ok(entries) = fs::read_dir(proc) else {
+        return GuardSupport::Missing("The process list is unreadable.".into());
+    };
+    let owner = process::geteuid().as_raw().to_string();
+    let endable = |pid: u32| {
+        app_scope(pid).is_some()
+            && process_row(pid).is_ok_and(|(row, status)| {
+                let chosen =
+                    matches!(&row.executable, Metric::Value(exe) if policy.protected_path(exe));
+                !chosen
+                    && row.identity().is_ok_and(|id| {
+                        protected_in(id, &row, &status, &owner, true) == Protection::Unprotected
+                    })
+            })
+    };
+    if entries
         .flatten()
         .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
-        .any(|pid| app_scope(pid).is_some());
-    if !scoped {
-        return Err("Your desktop does not start applications in their own systemd scopes, so the freeze guard cannot tell applications from session services. GNOME, KDE Plasma and other systemd-managed sessions do this. With another desktop, start applications through a launcher that creates a scope for each one.".into());
+        .any(endable)
+    {
+        GuardSupport::Ready
+    } else {
+        GuardSupport::Idle(NO_TARGET.into())
     }
-    Ok(())
 }
+
+const NO_TARGET: &str = "No open app runs in its own systemd scope, so there is nothing that the freeze guard could end. If apps are open, your desktop starts them in another way. Start them through a launcher that creates a scope for each app.";
 
 fn process_row(pid: u32) -> Result<(ProcessMetrics, String), String> {
     let dir = proc_dir(pid);
@@ -747,8 +765,8 @@ impl GuardSystem for Guard {
 }
 
 impl Backend for Linux {
-    fn guard_support(&self) -> Result<(), String> {
-        guard_support(Path::new("/sys/fs/cgroup"), Path::new("/proc"))
+    fn guard_support(&self, policy: &Policy) -> GuardSupport {
+        guard_support(Path::new("/sys/fs/cgroup"), Path::new("/proc"), policy)
     }
     fn budget(&self, id: ProcessIdentity, rule: Option<&Rule>) -> nerocore_engine::budget::Report {
         super::budget::report(id, rule)
@@ -1398,12 +1416,20 @@ time.sleep(120)
         for pid in ["4194305", "4194306", "self", "sys"] {
             fs::create_dir_all(proc.join(pid)).unwrap();
         }
-        let err = guard_support(&cgroup, &proc).unwrap_err();
-        assert!(err.contains("cgroup v2"), "{err}");
+        let support = |proc: &Path| guard_support(&cgroup, proc, &Policy::default());
+        let missing = |support: GuardSupport, why: &str| match support {
+            GuardSupport::Missing(text) => assert!(text.contains(why), "{text}"),
+            other => panic!("{other:?}"),
+        };
+        missing(support(&proc), "cgroup v2");
         fs::write(cgroup.join("cgroup.controllers"), "memory pids").unwrap();
-        let err = guard_support(&cgroup, &proc).unwrap_err();
-        assert!(err.contains("systemd scopes"), "{err}");
-        let err = guard_support(&cgroup, &root.path().join("missing")).unwrap_err();
-        assert!(err.contains("unreadable"), "{err}");
+        missing(support(&root.path().join("missing")), "unreadable");
+        let idle = GuardSupport::Idle(NO_TARGET.into());
+        assert_eq!(support(&proc), idle);
+        // This test is NeroCore's own program, which the guard never ends. It
+        // may run in a scope, for example that of a terminal.
+        let own = proc.join(std::process::id().to_string());
+        fs::create_dir(own).unwrap();
+        assert_eq!(support(&proc), idle);
     }
 }

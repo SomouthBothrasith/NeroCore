@@ -266,49 +266,92 @@ const SHARED: [&str; 18] = [
     "zsh",
 ];
 
-/// Whether a copy of `app` seems to run already: a process of the user with
-/// the same program, or a systemd unit with the app's ID.
-pub fn running(app: &App, places: &Places) -> bool {
-    let program = app.command.as_ref().ok().and_then(|c| program(c));
-    let program = program.filter(|p| {
-        let name = base(p).trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-'));
-        !SHARED.contains(&name)
-    });
-    let file = program
-        .and_then(|p| places.find(p))
-        .and_then(|p| fs::canonicalize(p).ok());
-    let id = app.id.trim_end_matches(".desktop");
+/// What a running copy of an app looks like.
+pub(super) struct Signs<'a> {
+    program: Option<&'a str>,
+    file: Option<PathBuf>,
+    id: &'a str,
+}
+
+impl<'a> Signs<'a> {
+    pub(super) fn new(app: &'a App, places: &Places) -> Self {
+        let program = app.command.as_ref().ok().and_then(|c| program(c));
+        let program = program.filter(|p| {
+            let name =
+                base(p).trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-'));
+            !SHARED.contains(&name)
+        });
+        Self {
+            file: program
+                .and_then(|p| places.find(p))
+                .and_then(|p| fs::canonicalize(p).ok()),
+            program,
+            id: app.id.trim_end_matches(".desktop"),
+        }
+    }
+
+    /// A process of the user with the same program, or in a systemd unit with
+    /// the app's ID.
+    pub(super) fn fit(&self, p: &Process) -> bool {
+        // A script in /usr/bin often starts a program of the same name.
+        self.program.is_some_and(|own| base(own) == base(&p.exe))
+            || self.file.as_deref() == Some(Path::new(&p.exe))
+            || self.named(p)
+    }
+
+    /// The process runs in a unit with the app's ID.
+    pub(super) fn named(&self, p: &Process) -> bool {
+        p.unit
+            .as_deref()
+            .is_some_and(|unit| unit_is_for(unit, self.id))
+    }
+}
+
+/// One of the user's processes.
+pub(super) struct Process {
+    pub(super) pid: u32,
+    pub(super) exe: String,
+    /// Its control group below the user's `app.slice`.
+    pub(super) unit: Option<String>,
+}
+
+/// The processes whose program can be read. Those of other users are not
+/// among them.
+pub(super) fn processes() -> impl Iterator<Item = Process> {
     let parent = super::control::scope_parent();
     fs::read_dir("/proc")
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.file_name().as_encoded_bytes()[0].is_ascii_digit())
-        .any(|e| {
+        .filter_map(move |e| {
+            let pid = e.file_name().to_str()?.parse().ok()?;
             let dir = e.path();
-            // Only the user's own processes let their program be read.
-            let Ok(exe) = fs::read_link(dir.join("exe")) else {
-                return false;
-            };
+            let exe = fs::read_link(dir.join("exe")).ok()?;
             let exe = exe.to_string_lossy();
-            let exe = exe.strip_suffix(" (deleted)").unwrap_or(&exe);
-            // A script in /usr/bin often starts a program of the same name.
-            if program.is_some_and(|p| base(p) == base(exe))
-                || file.as_deref() == Some(Path::new(exe))
-            {
-                return true;
-            }
             let cgroup = fs::read_to_string(dir.join("cgroup")).unwrap_or_default();
-            super::control::unified_path(cgroup.trim_end())
-                .and_then(|p| p.strip_prefix(&parent))
-                .is_some_and(|unit| unit_is_for(unit, id))
+            Some(Process {
+                pid,
+                exe: exe.strip_suffix(" (deleted)").unwrap_or(&exe).to_owned(),
+                unit: super::control::unified_path(cgroup.trim_end())
+                    .and_then(|p| p.strip_prefix(&parent))
+                    .map(str::to_owned),
+            })
         })
 }
 
+/// Whether a copy of `app` seems to run already.
+pub fn running(app: &App, places: &Places) -> bool {
+    let signs = Signs::new(app, places);
+    processes().any(|p| signs.fit(&p))
+}
+
 /// Desktops name units `app-LAUNCHER-ID-NUMBER.scope` or `app-ID@NUMBER.service`,
-/// with every hyphen inside a part escaped.
-fn unit_is_for(unit: &str, id: &str) -> bool {
-    let unit = unit.split('/').next().unwrap_or(unit);
+/// with every hyphen inside a part escaped. An app that D-Bus starts gets a
+/// slice, `app-dbus\x2d:1.2\x2dID.slice/dbus-:1.2-ID@0.service`, and some
+/// terminals have `app-ID.slice`.
+fn unit_is_for(path: &str, id: &str) -> bool {
+    let mut parts = path.split('/');
+    let unit = parts.next().unwrap_or(path);
     // Opened by NeroCore itself.
     if let Some(rest) = unit.strip_prefix("nerocore-run-") {
         let name = super::open::scope_name(id);
@@ -318,6 +361,10 @@ fn unit_is_for(unit: &str, id: &str) -> bool {
         return false;
     };
     let id = id.replace('-', r"\x2d");
+    if let Some(slice) = rest.strip_suffix(".slice") {
+        let by_dbus = parts.next().and_then(|u| u.strip_prefix("dbus-"));
+        return slice == id || by_dbus.is_some_and(|u| u.split(['-', '@']).any(|part| part == id));
+    }
     rest.split(['-', '@']).any(|part| part == id)
 }
 
@@ -538,6 +585,18 @@ mod tests {
             ("app-org.kde.konsole@ab12.service", "org.kde.konsole", true),
             ("app-flatpak-org.x.Y-12.scope/sub", "org.x.Y", true),
             (r"app-gnome-my\x2dapp-485.scope", "app", false),
+            (
+                r"app-dbus\x2d:1.2\x2dorg.x.Y.slice/dbus-:1.2-org.x.Y@0.service",
+                "org.x.Y",
+                true,
+            ),
+            (
+                r"app-dbus\x2d:1.2\x2dorg.x.Y.slice/dbus-:1.2-org.x.Y@0.service",
+                "org.x",
+                false,
+            ),
+            ("app-org.x.Term.slice/vte-spawn-1.scope", "org.x.Term", true),
+            ("app-org.x.Term.slice/vte-spawn-1.scope", "org.x", false),
             ("app-niri-kitty-485.scope", "kit", false),
             ("kitty-485.scope", "kitty", false),
             ("nerocore-run-org.x.Y-12-ab.scope", "org.x.Y", true),

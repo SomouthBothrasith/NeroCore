@@ -69,9 +69,7 @@ accept_limit_risk = true
         },
         pressure: assessment(secret),
         guard: [
-            format!(
-                "Your desktop does not start applications in their own systemd scopes: {secret}"
-            ),
+            format!("No open app runs in its own systemd scope, {secret}"),
             format!("The application {secret} is still running."),
             format!("Locking the freeze guard's code in memory failed ({secret})."),
         ],
@@ -168,7 +166,7 @@ fn the_report_says_what_a_developer_needs() {
         "Swap: unknown (not read yet) total",
         "4 since the computer started, 1 of them while monitoring",
         "Other tools that close apps: systemd-oomd, earlyoom",
-        "Freeze guard can work here: no, because the desktop does not start apps",
+        "Freeze guard can work here: no, because no open app runs in its own systemd scope",
         "Freeze guard waits, because the last app did not end",
         "Automatic recovery: off",
         "Rules: 1, protected apps: 2",
