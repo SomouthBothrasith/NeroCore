@@ -68,6 +68,10 @@ The lock at the top of every page says it in a few words, for example **Closes n
 
 Changes in Settings and Automation apply only after **Save changes**. Until then, a bar at the bottom of every page says that they are not saved, also while you look at other pages. If you close the window with unsaved changes, NeroCore asks first, also after `nerocore-gui --quit`. Every setting is saved by the daemon, which validates it and rejects edits based on outdated settings. Changes that make recovery more likely or more disruptive need confirmation. Rules, protection and automation switches apply immediately. Changes to measuring, warnings and history apply after monitoring restarts, for which these groups of Settings have a button.
 
+### Colours
+
+NeroCore has dark and light colours. Switch at the bottom left, or under **General** in Settings. The deep red marks what is selected, what has the keyboard and the main button. Danger is a brighter red, always with a sign and words, and only a real shortage fills a panel with it.
+
 ## Open an app with a limit
 
 **Open app with limit…**, at the top of every page, opens an installed app that may use only a part of the RAM. Choose the app and set the limit with a button such as **4 GiB** or with the slider, which shows how much RAM is available. If the app reaches the limit, Linux may close it and unsaved work may be lost. Some apps, such as Chrome and Flatpak apps, leave the limit when they start. NeroCore checks this and tells you. Linux only. See [the details](recovery.md#open-an-app-with-a-memory-limit).

@@ -52,34 +52,50 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// Dark: black surfaces with a cold sheen. Light: warm paper with dark ink.
+    /// Both have one deep red, for what is selected, what has the keyboard and
+    /// the main button. Measured figures are blue-green. Danger is another,
+    /// brighter red, always with a sign and words, and only a real shortage
+    /// fills a panel with it, so that a healthy screen is never like an alarm.
     pub fn new(light: bool) -> Self {
         let [bg, card, raised, border, edge, text, dim] = if light {
             [
-                0xf2f5fa, 0xffffff, 0xe6edfa, 0xd5dce8, 0x74777a, 0x182133, 0x536177,
+                0xe3dfd3, 0xf2efe6, 0xdcd7c9, 0xc6c0b0, 0x74777a, 0x171b20, 0x4b5358,
             ]
         } else {
             [
-                0x101114, 0x1b1e24, 0x252b37, 0x30343d, 0x6b7a84, 0xf1f3f5, 0xa5adba,
+                0x0b0f13, 0x131a20, 0x202b34, 0x2b3740, 0x6b7a84, 0xefe9dc, 0xa9b2b4,
             ]
         }
         .map(rgb);
         let [blue, green, yellow, red] = if light {
-            [0x315dc4, 0x08744c, 0x966000, 0xb92740]
+            [0x1b5e6d, 0x1f6347, 0x6f5200, 0x993b00]
         } else {
-            [0x86a7ff, 0x42d392, 0xf5bd4a, 0xff747e]
+            [0x86c5cf, 0x93d3b4, 0xe6c25c, 0xff9d7c]
         }
         .map(rgb);
-        let side = rgb(if light { 0xffffff } else { 0x15171b });
-        let [alarm, on_alarm] = [0xb92740, 0xffffff].map(rgb);
+        let [side, accent, on_accent, mark] = if light {
+            [0xd6d0c1, 0x9c2034, 0xfff4ea, 0x9c2034]
+        } else {
+            [0x07090c, 0x9c2034, 0xfff4ea, 0xd93a58]
+        }
+        .map(rgb);
+        let [alarm, on_alarm] = [0xc4281a, 0xfff4ea].map(rgb);
+        let levels = if light {
+            [0x037f9a, 0xb37f0a, 0x6a3000, 0xc43020, 0x5b2490]
+        } else {
+            [0x88c6cf, 0xefdb97, 0xeda33c, 0xf26030, 0xb878dc]
+        }
+        .map(rgb);
         let ram = if light {
             [
-                0x315dc4, 0x58290a, 0x4e186c, 0x913f82, 0x7b8798, 0x6cba96, 0xc9d1de, 0x21763c,
-                0xa09600,
+                0x1b5e6d, 0x6f4113, 0x3e2a59, 0x8e479f, 0x7e898e, 0x4f86ca, 0xd2cabc, 0x7ab49a,
+                0xb29a34,
             ]
         } else {
             [
-                0x86a7ff, 0x9d5c36, 0x8754ab, 0xb76c84, 0x99a2b0, 0x78d2e4, 0x4a5160, 0x89da9b,
-                0xe7bf4a,
+                0x86c5cf, 0xac7a44, 0x684c86, 0xb292dd, 0x8f949c, 0x4b7eb5, 0x334348, 0xefe8d3,
+                0xddb85d,
             ]
         }
         .map(rgb);
@@ -96,13 +112,13 @@ impl Palette {
             yellow,
             red,
             side,
-            accent: blue,
-            on_accent: card,
-            mark: blue,
-            chosen: blue.gamma_multiply(0.22),
+            accent,
+            on_accent,
+            mark,
+            chosen: raised,
             alarm,
             on_alarm,
-            levels: [green, yellow, yellow, red, red],
+            levels,
             ram,
         }
     }
@@ -147,18 +163,41 @@ impl Palette {
         };
         v.panel_fill = self.bg;
         v.window_fill = self.card;
+        v.window_stroke = Stroke::new(1_f32, self.border);
+        v.window_corner_radius = 10.into();
+        v.menu_corner_radius = ROUND.into();
         v.extreme_bg_color = self.bg;
-        v.faint_bg_color = self.raised;
-        v.widgets.inactive.bg_fill = self.raised;
-        v.widgets.inactive.weak_bg_fill = self.raised;
-        v.widgets.noninteractive.bg_stroke.color = self.border;
+        v.faint_bg_color = self.raised.gamma_multiply(0.5);
         v.override_text_color = Some(self.text);
-        v.selection.bg_fill = self.blue.gamma_multiply(0.23);
-        v.selection.stroke.color = self.mark;
+        v.selection.bg_fill = self.raised.lerp_to_gamma(self.text, 0.12);
+        v.selection.stroke = Stroke::new(1.5_f32, self.mark);
         v.hyperlink_color = self.blue;
+        v.weak_text_color = Some(self.dim);
+        v.disabled_alpha = 0.55;
+        let w = &mut v.widgets;
+        w.noninteractive.bg_stroke = Stroke::new(1_f32, self.border);
+        // Keyboard focus looks like "active".
+        let lift = |t: f32| self.raised.lerp_to_gamma(self.text, t);
+        for (state, fill, edge) in [
+            (&mut w.inactive, self.raised, Stroke::new(1_f32, self.edge)),
+            (&mut w.open, self.raised, Stroke::new(1_f32, self.edge)),
+            (&mut w.hovered, lift(0.1), Stroke::new(1_f32, self.text)),
+            (&mut w.active, lift(0.16), Stroke::new(2_f32, self.mark)),
+        ] {
+            state.bg_fill = fill;
+            state.weak_bg_fill = fill;
+            state.bg_stroke = edge;
+            state.fg_stroke = Stroke::new(1.5_f32, self.text);
+            state.corner_radius = ROUND.into();
+            state.expansion = 0.;
+        }
         ctx.set_visuals(v);
     }
 }
+
+#[cfg(test)]
+#[path = "colour_tests.rs"]
+mod colour_tests;
 
 /// Install the fonts. Doing it again empties the font atlas and the text
 /// layout cache, which the next frames refill with the glyphs they draw.

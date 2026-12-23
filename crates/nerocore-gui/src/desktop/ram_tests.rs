@@ -430,7 +430,7 @@ fn small_segments_stay_visible_and_the_bar_is_full() {
 
 /// Distance between two colours in OKLab, times 100, for full colour vision
 /// and with red or green blindness (Machado, Oliveira and Fernandes, 2009).
-fn distance(a: Color, b: Color) -> f32 {
+fn distances(a: Color, b: Color) -> [f32; 3] {
     const VISION: [[[f32; 3]; 3]; 3] = [
         [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
         [
@@ -465,13 +465,20 @@ fn distance(a: Color, b: Color) -> f32 {
             0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
         ]
     };
-    VISION
-        .iter()
-        .map(|v| {
-            let (a, b) = (lab(a, v), lab(b, v));
-            100. * (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()
-        })
-        .fold(f32::INFINITY, f32::min)
+    VISION.map(|v| {
+        let (a, b) = (lab(a, &v), lab(b, &v));
+        100. * (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()
+    })
+}
+
+/// The least of them.
+pub fn distance(a: Color, b: Color) -> f32 {
+    distances(a, b).into_iter().fold(f32::INFINITY, f32::min)
+}
+
+/// The first of them, for full colour vision.
+pub fn seen(a: Color, b: Color) -> f32 {
+    distances(a, b)[0]
 }
 
 #[test]

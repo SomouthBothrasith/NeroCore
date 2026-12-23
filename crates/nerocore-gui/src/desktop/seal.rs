@@ -113,8 +113,8 @@ pub fn raster(size: i32, shade: impl Fn((f32, f32)) -> Rgba) -> Vec<u8> {
 /// The application icon: the seal on a dark rounded tile, drawn with
 /// strokes heavy enough to survive 32 to 64 pixels.
 pub fn app_icon(size: i32) -> Vec<u8> {
-    let ink = hex(0xc4b5fd, 1.);
-    let lock = hex(0xf0abfc, 1.);
+    let ink = hex(0xd6d0c4, 1.);
+    let lock = hex(0xd93a58, 1.);
     let squares = [square(SQUARE, 0.), square(SQUARE, 1. / 8.)];
     let star = star(STAR_OUT, STAR_IN);
     // The tile spans 232 of the SVG's 256 units and the ring radius is 96.
@@ -127,9 +127,9 @@ pub fn app_icon(size: i32) -> Vec<u8> {
             return [0.; 4];
         }
         let t = (x + y + 2.) / 4.;
-        let mut px = lerp(hex(0x1b0f33, 1.), hex(0x07040f, 1.), t);
+        let mut px = lerp(hex(0x1c252c, 1.), hex(0x07090c, 1.), t);
         let d = x.hypot(y);
-        px = over(px, hex(0x7c3aed, 0.35 * (1. - d / 0.9).max(0.)));
+        px = over(px, hex(0x9c2034, 0.35 * (1. - d / 0.9).max(0.)));
         // Seal coordinates: outer ring radius 1.
         let p = (x / ring, y / ring);
         let r = d / ring;
@@ -141,7 +141,7 @@ pub fn app_icon(size: i32) -> Vec<u8> {
         // A ring of twenty dots stands in for the SVG's runes.
         let slot = ((p.0.atan2(-p.1) / TAU).rem_euclid(1.) * 20.).fract() - 0.5;
         if (slot * TAU / 20. * r).hypot(r - (RING + SQUARE) / 2.) < 0.045 {
-            px = over(px, hex(0xc4b5fd, 0.75));
+            px = over(px, hex(0xd6d0c4, 0.75));
         }
         if squares.iter().any(|s| outline_distance(p, s) < w / 2.) {
             px = over(px, ink);
@@ -152,14 +152,14 @@ pub fn app_icon(size: i32) -> Vec<u8> {
                 px = over(px, lock);
             }
         }
-        px = over(px, hex(0xe879f9, 0.7 * (1. - r / 0.5).max(0.).powi(2)));
+        px = over(px, hex(0xd93a58, 0.7 * (1. - r / 0.5).max(0.).powi(2)));
         if inside(p, &star) {
-            let core = lerp(hex(0xffffff, 1.), hex(0xf0abfc, 1.), r / (STAR_OUT * 0.6));
+            let core = lerp(hex(0xffffff, 1.), hex(0xf6b5b0, 1.), r / (STAR_OUT * 0.6));
             px = over(
                 px,
                 lerp(
                     core,
-                    hex(0xc026d3, 1.),
+                    hex(0xb3243a, 1.),
                     (r - STAR_OUT * 0.6) / (STAR_OUT * 0.4),
                 ),
             );
@@ -172,9 +172,9 @@ pub fn app_icon(size: i32) -> Vec<u8> {
 pub fn paint(painter: &eframe::egui::Painter, center: eframe::egui::Pos2, radius: f32, dark: bool) {
     use eframe::egui::{Color32, Shape, Stroke, pos2};
     let [ink, lock, core, heart] = if dark {
-        [0xc4b5fd, 0xf0abfc, 0xe879f9, 0xffffff]
+        [0xd6d0c4, 0xd93a58, 0xd93a58, 0xffffff]
     } else {
-        [0x7c3aed, 0xc026d3, 0xa21caf, 0xf5d0fe]
+        [0x2a3238, 0x9c2034, 0x9c2034, 0xf8ddd6]
     }
     .map(|n| Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8));
     let at = |(x, y): (f32, f32)| pos2(center.x + x * radius, center.y + y * radius);
