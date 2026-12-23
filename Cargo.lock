@@ -2061,6 +2061,7 @@ dependencies = [
 name = "nerocore-gui"
 version = "0.2.0"
 dependencies = [
+ "dbus",
  "directories",
  "eframe",
  "egui-phosphor",

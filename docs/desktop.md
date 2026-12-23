@@ -34,7 +34,7 @@ The dashboard has five pages: Dashboard, Processes, Automation, History and Sett
 
 ## Tray
 
-The tray runs as a separate lightweight process with no window or GPU context. It shows a pressure gauge, a RAM tooltip and a menu: open the dashboard, memory status, pause or resume automation, run the configured recovery, stop or start monitoring and quit the desktop. Resume, recovery and stop sit behind a confirmation submenu. Closing the dashboard window always ends its process and releases the renderer. With **Keep the tray running when this window closes** off, it also ends the tray. Monitoring continues in the daemon either way. The tray needs a StatusNotifierItem host, such as KDE Plasma, waybar or a GNOME AppIndicator extension. Without a host, the desktop still works without it.
+The tray runs as a separate lightweight process with no window or GPU context. It shows a pressure gauge, a RAM tooltip and a menu: open the dashboard, memory status, pause or resume automation, run the configured recovery, stop or start monitoring and quit the desktop. Resume, recovery and stop sit behind a confirmation submenu. Closing the dashboard window always ends its process and releases the renderer. With **Keep the tray running when this window closes** off, it also ends the tray. Monitoring continues in the daemon either way. The tray needs a StatusNotifierItem host, such as KDE Plasma, waybar or a GNOME AppIndicator extension. If the panel starts later than the tray, as often at login, or restarts, the icon appears as soon as the panel is ready. Without a host, the rest still works, and **Desktop agent** in Settings says "waiting for a panel that shows tray icons".
 
 ## Graphics drivers
 
