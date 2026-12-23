@@ -2,7 +2,7 @@
 
 ## Why is my RAM full?
 
-Often it is not. The first sentence on the Dashboard tells you whether your computer is fine.
+Often it is not. The large sentence on the Dashboard tells you whether your computer is fine.
 
 Linux uses free RAM to keep copies of files, because reading them from RAM is much faster than from the disk. This is the **file cache**. When an app needs the RAM, Linux gives it back at once.
 
@@ -14,7 +14,7 @@ Both are right. **Free** is RAM that nobody uses right now. **Available** is wha
 
 > Available = free RAM + file cache and other memory that Linux gives back at once
 
-For example, 1.8 GB free and 5.7 GB of cache make 7.5 GB available. **Where did my RAM go?** on the Dashboard shows this. The rows under **Available** add up to the memory that is available for your apps, which the Dashboard also names at the top. The rows under **In use** add up to the rest.
+For example, 1.8 GB free and 5.7 GB of cache make 7.5 GB available. **All parts** below **Where did my RAM go?** on the Dashboard shows this. The rows under **Available** add up to the memory that is available for your apps, which the Dashboard also names below the large sentence. The rows under **In use** add up to the rest.
 
 One row is called **Kept by Linux**. It is cache and free RAM that Linux needs for itself, so it counts as in use.
 
@@ -26,7 +26,7 @@ These things do help:
 
 - Close an app that you do not need. **Largest apps** shows the biggest ones. Click one to see it on the Processes page.
 - Give a big app or job a limit with **Open app with limit…** or `nerocore run --limit 8G -- COMMAND`.
-- Delete large files in `/tmp`. On many systems, this folder is in RAM. Select **Files in RAM and shared memory** on the Dashboard to see how much it uses.
+- Delete large files in `/tmp`. On many systems, this folder is in RAM. Select **All parts** and then **Files in RAM and shared memory** on the Dashboard to see how much it uses.
 
 ## Did NeroCore close my app?
 

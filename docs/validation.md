@@ -18,6 +18,8 @@ A process scan with the per-app totals took 18.9 ms of CPU for 440 processes and
 
 With the freeze guard armed in dry run, the daemon locked about 3.5 MiB. Ten release-mode trials took 1.1–1.4 ms from Critical pressure to a mock recovery dispatch.
 
+On 2026-12-23, the desktop app was measured before and after its new layout, for 120 seconds each and one after the other, with everything else the same. It needed 66.9 and 67.5 MiB of resident memory, of which 15.6 and 15.9 MiB were anonymous, and 0.18% and 0.23% of a core. Both drew one frame per second, which is when new figures arrive. The graphics driver took 41 MiB in both, more than in the table above.
+
 ### Incident records
 
 Release daemons ran side by side for 300 seconds on btrfs on 2026-12-22. In two of them, `/proc/meminfo` was replaced with a file that showed 293 MiB available, so they reported Critical pressure while nothing was short of memory.

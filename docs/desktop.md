@@ -34,23 +34,23 @@ Ctrl+1 to Ctrl+5 switch pages, F5 refreshes, Tab moves between controls, and Spa
 
 ### The answer on the Dashboard
 
-The first sentence says how your computer is. Beside it is a sign, and below it a bar with the share of the RAM in use. The words and the sign say everything that the colour says.
+The large sentence says how your computer is. The gauge above it shows how much of the RAM is in use. Both stay in sight while you scroll the rest. In a narrow window, they are above the rest instead of beside it.
 
-| Level of [pressure](pressure.md) | The sentence | Sign |
-| --- | --- | --- |
-| Normal | Your computer is fine. | A tick |
-| Elevated | Memory is busy, but there is still room. | An "i" |
-| High | Memory is running low. | A triangle |
-| Critical | Memory is almost full. | An octagon |
-| Emergency | There is almost no memory left. | A siren |
+| Level of [pressure](pressure.md) | The sentence | Sign | The gauge |
+| --- | --- | --- | --- |
+| Normal | Your computer is fine. | A tick | A thin, light ring |
+| Elevated | Memory is busy, but there is still room. | An "i" | A thin, yellow ring |
+| High | Memory is running low. | A triangle | A wider, amber ring |
+| Critical | Memory is almost full. | An octagon | The ring is in 24 parts and the star is filled |
+| Emergency | There is almost no memory left. | A siren | The ring is in 12 wide parts, and only the filled star is left inside |
 
-When monitoring does not run, it says that NeroCore is not watching, and never that everything is fine.
+The words, the sign and the shape of the gauge say everything that the colour says. The red of the seal and of buttons is only the colour of the app and does not mean danger. When monitoring does not run, the gauge is grey, and the sentence says that NeroCore is not watching.
 
-From High on, it also says what to do and names the largest app. **Show** opens that app on the Processes page. It closes nothing. Only at Critical and Emergency is the panel red.
+From High on, the page also says what to do and names the largest app. **Show** opens that app on the Processes page. It closes nothing.
 
 **Details** at the bottom of the page has every exact figure with a short explanation: pressure and its confidence, RAM, swap, growth, the forecasts, and the state of monitoring.
 
-**Where did my RAM go?** shows the groups of `nerocore memory` as a bar and a list. Click a group, or press Enter on it, for an explanation. Files in RAM also list their largest folders, whose paths can contain your user name. The figures are requested only while the Dashboard is open and the window is not minimized, at most every 5 seconds, or every 15 in low-resource mode. Linux only.
+**Where did my RAM go?** shows a bar with three parts: apps, what else is in use, and what is available. **All parts** opens the groups of `nerocore memory` as a list, and gives each its own colour in the bar. Click a group, or press Enter on it, for an explanation. Files in RAM also list their largest folders, whose paths can contain your user name. The figures are requested only while the Dashboard is open and the window is not minimized, at most every 5 seconds, or every 15 in low-resource mode. Linux only.
 
 ### Apps and processes
 
@@ -62,7 +62,7 @@ Actions are offered only for a single process, never for a whole app. To protect
 
 ### Can NeroCore close anything?
 
-The lock at the top of every page says it in a few words, for example **Closes no apps**. Click it for the Automation page, which lists what can be closed and when. **Pause automation** there stops all of it at once.
+The lock at the top of every page says it in a few words, for example **Closes no apps**. Click it for the Automation page. The answer there says what can be closed and when, and stays in sight beside the switches. **Pause automation** there stops all of it at once.
 
 ### Unsaved changes
 
@@ -70,7 +70,7 @@ Changes in Settings and Automation apply only after **Save changes**. Until then
 
 ### Colours
 
-NeroCore has dark and light colours. Switch at the bottom left, or under **General** in Settings. The deep red marks what is selected, what has the keyboard and the main button. Danger is a brighter red, always with a sign and words, and only a real shortage fills a panel with it.
+NeroCore has a dark look, black with crimson, and a light one, paper with ink and the same crimson. Switch at the bottom left, or under **General** in Settings. A crimson field is what is selected, a switch that is on, or the main button.
 
 ## Open an app with a limit
 

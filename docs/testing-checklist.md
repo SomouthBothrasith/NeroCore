@@ -23,7 +23,7 @@ Open **NeroCore** from your application menu.
 - The first time, you see **Welcome to NeroCore**.
 - Select **Start monitoring**. After a few seconds it says **Monitoring is running.**
 - Select **Start using NeroCore**. You see the Dashboard, and **Connected** at the bottom left.
-- Read the large sentence at the top, for example **Your computer is fine.** Is it true? Is it clear what you have to do?
+- Read the large sentence below the gauge, for example **Your computer is fine.** Is it true? Is it clear what you have to do?
 
 If you used NeroCore before, you may see the Dashboard at once. That is also OK.
 
@@ -31,9 +31,9 @@ If you used NeroCore before, you may see the Dashboard at once. That is also OK.
 
 Look at **Where did my RAM go?** on the Dashboard.
 
-- **Available** is about the same as the memory that the top of the page says is available.
-- **In use** and **Available** together are about as much RAM as your computer has.
-- Click a row. A short explanation opens. Is it easy to understand?
+- **Available** is about the same as the memory that is available below the large sentence.
+- **Apps**, **Other in use** and **Available** together are about as much RAM as your computer has.
+- Select **All parts** and click a row. A short explanation opens. Is it easy to understand?
 
 ## 4. Your apps
 
