@@ -935,7 +935,7 @@ fn the_guard_says_which_open_apps_it_reaches() {
     automation::set_reach(&ctx, Reach { apps });
     let text = painted(&frame(&ctx, &mut app, [1280., 4000.], vec![]));
     for want in [
-        "It could end 1 of your 2 open apps now",
+        "It could end 1 of your 2 running apps now",
         "Files. They were not started",
     ] {
         assert!(text.contains(want), "missing {want:?}");

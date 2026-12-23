@@ -101,7 +101,7 @@ pub fn reach_json(reach: Option<&Reach>) -> serde_json::Value {
     };
     let count = |how| reach.names(how).len();
     serde_json::json!({
-        "open_apps": reach.apps.len(),
+        "running_apps": reach.apps.len(),
         "can_end": count(How::CanEnd),
         "protected": count(How::Protected),
         "out_of_reach": count(How::OutOfReach),
@@ -733,7 +733,7 @@ mod tests {
         let mut out = Vec::new();
         super::guard(&Default::default(), Some(&reach), &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(text.contains("\n  It could end 1 of your 2 open apps now.\n"));
+        assert!(text.contains("\n  It could end 1 of your 2 running apps now.\n"));
         assert!(text.contains("\n  Out of its reach: Files."));
         // Programs get counts, because people paste this text.
         let json = super::reach_json(Some(&reach));

@@ -1,4 +1,4 @@
-//! How many of the open apps the freeze guard could end now, in words.
+//! How many of the running apps the freeze guard could end now, in words.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum How {
@@ -16,7 +16,8 @@ pub struct App {
     pub how: How,
 }
 
-/// The apps of the menu that run now, sorted by name.
+/// The apps of the menu that run now, sorted by name. Some run without a
+/// window, such as a calendar that waits for appointments.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reach {
     pub apps: Vec<App>,
@@ -35,17 +36,17 @@ impl Reach {
     pub fn lines(&self) -> Vec<String> {
         let (can, all) = (self.names(How::CanEnd).len(), self.apps.len());
         if all == 0 {
-            return vec!["No app from your menu is open that the guard could end.".into()];
+            return vec!["No app from your menu runs now that the guard could end.".into()];
         }
         let mut lines = vec![match can {
-            0 => format!("It could end none of your {all} open apps now."),
-            _ if can == all => format!("It could end each of your {all} open apps now."),
-            _ => format!("It could end {can} of your {all} open apps now."),
+            0 => format!("It could end none of your {all} running apps now."),
+            _ if can == all => format!("It could end each of your {all} running apps now."),
+            _ => format!("It could end {can} of your {all} running apps now."),
         }];
         if all == 1 {
             lines[0] = match can {
-                0 => "It could not end your open app now.".into(),
-                _ => "It could end your open app now.".into(),
+                0 => "It could not end the one app that runs now.".into(),
+                _ => "It could end the one app that runs now.".into(),
             };
         }
         let out = self.names(How::OutOfReach);
@@ -100,18 +101,18 @@ mod tests {
             ("Notes", Protected),
             ("Terminal", OutOfReach),
         ]);
-        assert!(text.starts_with("It could end 1 of your 4 open apps now. Out of its reach: "));
+        assert!(text.starts_with("It could end 1 of your 4 running apps now. Out of its reach: "));
         assert!(text.contains(": Files, Terminal. They were"));
         assert!(text.ends_with("Protected by your settings: Notes."));
-        assert!(lines(&[]).starts_with("No app from your menu is open"));
+        assert!(lines(&[]).starts_with("No app from your menu runs now"));
         let one = [("Files\u{1b}[2J", OutOfReach)];
-        assert!(lines(&one).starts_with("It could not end your open app now."));
+        assert!(lines(&one).starts_with("It could not end the one app that runs now."));
         assert!(!lines(&one).contains('\u{1b}'));
         let all = [("A", CanEnd), ("B", CanEnd)];
-        assert_eq!(lines(&all), "It could end each of your 2 open apps now.");
+        assert_eq!(lines(&all), "It could end each of your 2 running apps now.");
         let none: Vec<_> = (0..20).map(|_| ("X", OutOfReach)).collect();
         let text = lines(&none);
-        assert!(text.starts_with("It could end none of your 20 open apps now."));
+        assert!(text.starts_with("It could end none of your 20 running apps now."));
         assert!(text.contains("X and 12 more."));
     }
 }
