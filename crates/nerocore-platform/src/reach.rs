@@ -51,7 +51,7 @@ impl Reach {
         let out = self.names(How::OutOfReach);
         if !out.is_empty() {
             lines.push(format!(
-                "Out of its reach, with everything that runs in them: {}. Your desktop does not start them in a systemd scope of their own.",
+                "Out of its reach: {}. They were not started in a way that lets the guard tell them from parts of your desktop.",
                 list(&out)
             ));
         }
@@ -100,8 +100,8 @@ mod tests {
             ("Notes", Protected),
             ("Terminal", OutOfReach),
         ]);
-        assert!(text.starts_with("It could end 1 of your 4 open apps now. Out of its reach"));
-        assert!(text.contains("in them: Files, Terminal. Your desktop"));
+        assert!(text.starts_with("It could end 1 of your 4 open apps now. Out of its reach: "));
+        assert!(text.contains(": Files, Terminal. They were"));
         assert!(text.ends_with("Protected by your settings: Notes."));
         assert!(lines(&[]).starts_with("No app from your menu is open"));
         let one = [("Files\u{1b}[2J", OutOfReach)];

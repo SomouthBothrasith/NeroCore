@@ -734,7 +734,7 @@ mod tests {
         super::guard(&Default::default(), Some(&reach), &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("\n  It could end 1 of your 2 open apps now.\n"));
-        assert!(text.contains("\n  Out of its reach, with everything that runs in them: Files."));
+        assert!(text.contains("\n  Out of its reach: Files."));
         // Programs get counts, because people paste this text.
         let json = super::reach_json(Some(&reach));
         assert_eq!(json["out_of_reach"], 1);

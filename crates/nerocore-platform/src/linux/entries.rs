@@ -266,6 +266,12 @@ const SHARED: [&str; 18] = [
     "zsh",
 ];
 
+fn shared(program: &str) -> bool {
+    let name =
+        base(program).trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-'));
+    SHARED.contains(&name)
+}
+
 /// What a running copy of an app looks like.
 pub(super) struct Signs<'a> {
     program: Option<&'a str>,
@@ -276,15 +282,13 @@ pub(super) struct Signs<'a> {
 impl<'a> Signs<'a> {
     pub(super) fn new(app: &'a App, places: &Places) -> Self {
         let program = app.command.as_ref().ok().and_then(|c| program(c));
-        let program = program.filter(|p| {
-            let name =
-                base(p).trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-'));
-            !SHARED.contains(&name)
-        });
+        let program = program.filter(|p| !shared(p));
         Self {
+            // The command of every Snap app leads to the same program, `snap`.
             file: program
                 .and_then(|p| places.find(p))
-                .and_then(|p| fs::canonicalize(p).ok()),
+                .and_then(|p| fs::canonicalize(p).ok())
+                .filter(|p| !p.to_str().is_none_or(shared)),
             program,
             id: app.id.trim_end_matches(".desktop"),
         }
@@ -356,6 +360,17 @@ fn unit_is_for(path: &str, id: &str) -> bool {
     if let Some(rest) = unit.strip_prefix("nerocore-run-") {
         let name = super::open::scope_name(id);
         return name.is_some_and(|n| rest.strip_prefix(&n).is_some_and(|r| r.starts_with('-')));
+    }
+    // Snap: `snap.NAME.APP-RANDOM.scope` for `NAME_APP.desktop`.
+    if let Some(rest) = unit.strip_prefix("snap.") {
+        return id
+            .split_once('_')
+            .and_then(|(name, app)| {
+                rest.strip_prefix(name)?
+                    .strip_prefix('.')?
+                    .strip_prefix(app)
+            })
+            .is_some_and(|random| random.starts_with('-'));
     }
     let Some(rest) = unit.strip_prefix("app-") else {
         return false;
@@ -437,6 +452,34 @@ mod tests {
         t.write("home/org.nerocore.NeroCore.desktop", "Name=N\nExec=app");
         let expected = ["x-y-f.desktop F", "a.desktop New", "kde-e.desktop Own E"];
         assert_eq!(t.list(), (expected.map(String::from).to_vec(), 2));
+    }
+
+    /// Ubuntu always runs a helper of Snap, which made every Snap app look open.
+    #[test]
+    fn a_helper_of_snap_is_not_every_snap_app() {
+        let t = Test::new();
+        for name in ["snap", "own"] {
+            fs::write(t.path(&format!("bin/{name}")), "").unwrap();
+            let run = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(t.path(&format!("bin/{name}")), run).unwrap();
+        }
+        symlink(t.path("bin/snap"), t.path("bin/browser")).unwrap();
+        symlink(t.path("bin/own"), t.path("bin/link")).unwrap();
+        t.write("system/a.desktop", "Name=Browser\nExec=browser");
+        t.write("system/b.desktop", "Name=Link\nExec=link");
+        let apps = t.places.apps().apps;
+        let process = |name: &str| Process {
+            pid: 7,
+            exe: fs::canonicalize(t.path("bin"))
+                .unwrap()
+                .join(name)
+                .to_string_lossy()
+                .into_owned(),
+            unit: None,
+        };
+        let fits = |app: usize, name| Signs::new(&apps[app], &t.places).fit(&process(name));
+        assert!(!fits(0, "snap"));
+        assert!(fits(0, "browser") && fits(1, "own") && !fits(1, "snap"));
     }
 
     #[test]
@@ -593,6 +636,21 @@ mod tests {
             (
                 r"app-dbus\x2d:1.2\x2dorg.x.Y.slice/dbus-:1.2-org.x.Y@0.service",
                 "org.x",
+                false,
+            ),
+            (
+                "snap.chromium.chromium-4a7e4022-7a6f.scope",
+                "chromium_chromium",
+                true,
+            ),
+            (
+                "snap.chromium.daemon-4a7e4022-7a6f.scope",
+                "chromium_chromium",
+                false,
+            ),
+            (
+                "snap.chromium.chromium-4a7e4022-7a6f.scope",
+                "chrom_chromium",
                 false,
             ),
             ("app-org.x.Term.slice/vte-spawn-1.scope", "org.x.Term", true),

@@ -72,7 +72,7 @@ Everything else in NeroCore still works. You can also limit a single app or job,
 
 `nerocore guard show` and the Automation page count your open apps and name those that are out of its reach. This depends on how your desktop starts an app:
 
-- **GNOME** starts most apps from its menu in their own scope. It does not do this for apps such as Files, Text Editor and GNOME Terminal, with everything that runs in its tabs.
+- **GNOME** starts most apps from its menu in their own scope. It does not do this for apps such as Files and Text Editor. GNOME Terminal and everything that runs in its tabs are out of reach, too. In Ubuntu's own Terminal, only the window is, and the guard can end what runs in a tab.
 - **KDE Plasma** 6 starts apps from its menu as services, not as scopes. The guard cannot end them.
 - **Other desktops** need an app launcher that creates a scope for each app.
 
