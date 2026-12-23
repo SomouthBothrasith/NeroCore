@@ -586,3 +586,44 @@ fn a_name_that_the_kernel_cut_is_completed_from_the_scans() {
     let two: Large = &[("gnome-calculator", 900), ("gnome-calculator-search", 8)];
     assert_eq!(named(kernel, "gnome-calculato", two), "gnome-calculato");
 }
+
+#[test]
+fn a_warning_names_the_app_that_grew_first_and_at_most_three() {
+    let lines = |large, growing| match apps(0, large, growing) {
+        Line::Apps(f) => leading(&f),
+        _ => unreachable!(),
+    };
+    let large: Large = &[
+        ("firefox", 1500),
+        ("hog", 1300),
+        ("shell", 300),
+        ("editor", 200),
+    ];
+    assert_eq!(
+        lines(
+            large,
+            &[("hog", 1200, 20, true), ("firefox", 200, 60, false)]
+        ),
+        [
+            "hog: 1.3 GiB, grew by 1.2 GiB in 20 seconds",
+            "firefox: 1.5 GiB",
+            "shell: 300 MiB"
+        ]
+    );
+    // A little growth is normal, and says nothing about the shortage.
+    let calm = ["firefox: 1.5 GiB", "hog: 1.3 GiB", "shell: 300 MiB"];
+    assert_eq!(lines(large, &[("shell", 9, 60, false)]), calm);
+    assert_eq!(lines(large, &[]), calm);
+    // Mostly in swap, so it is not among the largest.
+    assert_eq!(
+        lines(&[("shell", 300)], &[("hog", 900, 0, false)]),
+        ["hog: grew by 900 MiB in 1 second", "shell: 300 MiB"]
+    );
+    let Line::Apps(mut f) = apps(0, large, &[]) else {
+        unreachable!()
+    };
+    f.largest[0].estimate = true;
+    assert_eq!(leading(&f)[0], "firefox: ~1.5 GiB");
+    f.partial = true;
+    assert!(leading(&f).is_empty());
+}

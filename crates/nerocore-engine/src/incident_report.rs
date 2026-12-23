@@ -1040,6 +1040,45 @@ pub fn about(bytes: u64, estimate: bool) -> String {
     format!("{}{}", if estimate { "~" } else { "" }, size(bytes))
 }
 
+/// Growth in five minutes that is worth a mention in a warning.
+const MUCH: u64 = 128 * MIB;
+
+/// At most three apps for a warning, one for each line: the one that grew the
+/// most, if it grew much, and then the largest. Empty if some may be missing,
+/// because the one that matters could be among them.
+pub fn leading(scan: &crate::incidents::Figures) -> Vec<String> {
+    if scan.error.is_some() || scan.partial {
+        return Vec::new();
+    }
+    let grown = scan
+        .growing
+        .iter()
+        .find(|g| g.name.is_some())
+        .filter(|g| g.grown_bytes >= MUCH);
+    let mut lines = Vec::new();
+    if let Some(g) = grown {
+        let mut same = scan.largest.iter().filter(|a| a.name == g.name);
+        // Two apps with one name cannot be told apart here.
+        let now = match (same.next(), same.next()) {
+            (Some(a), None) => format!("{}, ", about(a.app_bytes, a.estimate)),
+            _ => String::new(),
+        };
+        lines.push(format!(
+            "{}: {now}grew by {} in {}",
+            app(&g.name),
+            about(g.grown_bytes, g.estimate),
+            duration(g.seconds.max(1))
+        ));
+    }
+    let others = scan
+        .largest
+        .iter()
+        .filter(|a| a.name.is_some() && grown.is_none_or(|g| g.name != a.name));
+    lines.extend(others.map(|a| format!("{}: {}", app(&a.name), about(a.app_bytes, a.estimate))));
+    lines.truncate(3);
+    lines
+}
+
 pub fn duration(seconds: u64) -> String {
     let count = |n: u64, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
     let minutes = (seconds + 30) / 60;
