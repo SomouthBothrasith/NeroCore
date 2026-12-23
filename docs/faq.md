@@ -70,9 +70,9 @@ Everything else in NeroCore still works. You can also limit a single app or job,
 
 ## Which of my apps can the freeze guard end?
 
-`nerocore guard show` and the Automation page count your open apps and name those that are out of its reach. This depends on how your desktop starts an app:
+`nerocore guard show` and the Automation page count the apps from your menu that run now, and name those that are out of its reach. Some, such as Calendar, can run without a window. This depends on how your desktop starts an app:
 
-- **GNOME** starts most apps from its menu in their own scope. It does not do this for apps such as Files and Text Editor. GNOME Terminal and everything that runs in its tabs are out of reach, too. In Ubuntu's own Terminal, only the window is, and the guard can end what runs in a tab.
+- **GNOME** starts most apps from its menu in their own scope. It does not do this for Files, and on Ubuntu not for Text Editor. GNOME Terminal and everything that runs in its tabs are out of reach, too. In Ubuntu's own Terminal, only the window is, and the guard can end what runs in a tab.
 - **KDE Plasma** 6 starts each app from its menu as a service with a random name, which the guard recognizes. It does not reach Konsole, with everything that runs in its tabs, or apps that start by themselves at login.
 - **Other desktops** need an app launcher that creates a scope for each app.
 
