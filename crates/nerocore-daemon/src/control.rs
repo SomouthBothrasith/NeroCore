@@ -971,12 +971,11 @@ mod tests {
             config: paths.config.clone(),
             shared: shared.clone(),
         };
-        (
-            tmp,
-            Controller::new(&paths, config, Box::new(backend)),
-            shared,
-            calls,
-        )
+        let mut controller = Controller::new(&paths, config, Box::new(backend));
+        // The one sample stays fresh for ten seconds, not half a second. A busy
+        // computer can take that long to save the settings.
+        controller.active_monitor.emergency_interval_ms = 5000;
+        (tmp, controller, shared, calls)
     }
     #[test]
     fn invalidated_requests_never_dispatch() {

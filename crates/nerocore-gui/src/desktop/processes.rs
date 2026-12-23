@@ -1399,7 +1399,7 @@ pub(super) mod tests {
     };
     use std::time::Duration;
 
-    fn path(exe: &str) -> PathBuf {
+    pub fn path(exe: &str) -> PathBuf {
         if cfg!(windows) {
             format!("C:{exe}").into()
         } else {

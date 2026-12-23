@@ -1018,11 +1018,14 @@ fn a_low_sample_wakes_the_guard_without_any_client() {
     // No GUI, no notification service and no request: only the sampler.
     let shared = Shared::default();
     let mock = shortage(GIB, Answer::Closes(Duration::ZERO), GIB);
-    let worker = spawn_with(shared.clone(), GuardNotices::default(), mock.clone()).unwrap();
     let (term, _) = Guard::default().thresholds(TOTAL);
+    // Before the thread starts. It would otherwise find no plan and sleep.
     *shared.guard_plan.lock().unwrap() = Some(plan());
     shared.guard_trigger.store(term, Ordering::Release);
-    while shared.guard_thread.get().is_none() {
+    let worker = spawn_with(shared.clone(), GuardNotices::default(), mock.clone()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while shared.guard.lock().unwrap().locked_bytes.is_none() {
+        assert!(Instant::now() < deadline, "the guard was not armed");
         std::thread::sleep(Duration::from_millis(1));
     }
     // Let the first evaluation finish above the threshold, then publish a low sample.
