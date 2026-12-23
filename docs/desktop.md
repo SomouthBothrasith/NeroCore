@@ -54,7 +54,7 @@ From High on, the page also says what to do and names the largest app. **Show** 
 
 ### Apps and processes
 
-**Group by application** on the Processes page and **Largest apps** on the Dashboard use the totals of `nerocore apps`. App memory counts shared memory once and leaves out file cache, which the details of an app show separately. A `~` marks an estimate, where the memory of all processes is added up. An app is named after its largest program, so the name can change. Its systemd unit is in the details.
+**Group by application** on the Processes page and **Largest apps** on the Dashboard use the totals of `nerocore apps`. App memory counts shared memory once and leaves out file cache, which the details of an app show separately. A `~` marks an estimate, where the memory of all processes is added up. An app is named after its largest program, so the name can change. Its systemd unit is in the details. Programs of the system and of other users are listed too, under their names.
 
 The list shows memory, share of RAM and CPU. **All columns** adds PID, swap, growth, budget and protection as far as there is room. All of them are also in the details of a process.
 

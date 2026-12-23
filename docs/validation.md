@@ -94,9 +94,21 @@ These runs used full desktops in KVM guests with 4 CPUs and 4 GB of RAM on 2026-
 | Fedora 45, KDE Plasma | A protected program in the same service as the target | The target was killed, the protected program kept running |
 | Fedora 45, KDE Plasma | One process that ignores the close request | The guard's kill came too late. The kernel ended the process, after all programs had stood still for 7 seconds |
 | Fedora 45, KDE Plasma | Guard off, systemd-oomd on | The kernel ended the process |
-| Fedora 45, KDE Plasma | The memory was taken by a system process, which the guard may not end | The guard ended three other applications, which did not help, and stopped at its limit of three actions |
+| Fedora 45, KDE Plasma | The memory was taken by a system process, which the guard may not end | The guard ended three other applications, which did not help, and stopped at its limit of three actions. This is fixed, see below |
 
 Apart from the last case, the desktop, the other applications and the daemon survived each run in which the guard acted. In one run after the guard had used up its three actions, the kernel ended the KDE desktop shell, which then started again.
+
+### Memory taken by a program out of reach
+
+A program of the system user took all memory above 100 MiB, also whatever became free. A small test program, Firefox, Dolphin and Kate were open. Same guests, 2026-12-23, systemd-oomd off on Fedora and on on Ubuntu.
+
+| Desktop | Build | Runs | Ended by the guard |
+| --- | --- | ---: | --- |
+| Fedora 45, KDE Plasma | Before the change | 1 | Three applications within 4 seconds |
+| Fedora 45, KDE Plasma | After it | 2 | One application each |
+| Ubuntu 26.04, GNOME, without Dolphin and Kate | After it | 1 | One process. Every application stayed open |
+
+In the runs after the change, `nerocore guard show` said that the program took most of the freed memory and that NeroCore may not end it. The guard then ended nothing more, although memory stayed short for another 20 to 60 seconds. An ordinary application that filled the memory was still ended, and the others stayed open.
 
 ### The freeze guard with slow swap
 

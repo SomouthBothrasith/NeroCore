@@ -977,6 +977,17 @@ fn dry_run_preview_shows_the_daemon_decision() {
     }
 }
 
+#[test]
+fn a_new_window_leaves_room_for_the_panels() {
+    let fit = |w: f32, h: f32| fitting(WINDOW.into(), Vec2::new(w, h));
+    // The start buttons of the welcome screen were under the panel of KDE.
+    assert_eq!(fit(1280., 800.), Some(Vec2::new(1120., 650.)));
+    assert_eq!(fit(1366., 768.), Some(Vec2::new(1120., 618.)));
+    assert_eq!(fit(960., 540.), Some(Vec2::new(960., 480.)));
+    assert_eq!(fit(1920., 1080.), None);
+    assert_eq!(fit(0., 0.), None);
+}
+
 /// On GNOME and KDE the guard reaches only some of the open apps.
 #[cfg(target_os = "linux")]
 #[test]

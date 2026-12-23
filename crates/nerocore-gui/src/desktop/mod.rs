@@ -389,8 +389,8 @@ fn open_dashboard(paths: &Paths, minimized: bool, page: Option<usize>) -> ExitCo
             .with_title("NeroCore")
             .with_app_id("org.nerocore.NeroCore")
             .with_icon(Arc::new(window_icon()))
-            .with_inner_size([1120., 764.])
-            .with_min_inner_size([640., 480.]),
+            .with_inner_size(WINDOW)
+            .with_min_inner_size(SMALLEST),
         ..Default::default()
     };
     let runtime = paths.runtime.clone();
@@ -409,6 +409,7 @@ fn open_dashboard(paths: &Paths, minimized: bool, page: Option<usize>) -> ExitCo
             app.page = page.unwrap_or_default();
             app.commands = Some(commands);
             app.minimize_once = minimized;
+            app.fit_once = true;
             app.welcome = welcome;
             Ok(Box::new(app))
         }),
@@ -466,13 +467,20 @@ enum Outdated {
     /// Monitoring does not run. The daemon with this PID was asked to stop and
     /// can answer a little longer.
     Running(Option<u32>),
+    /// It was only good news, with nothing to read again.
+    After(Instant),
 }
+
+/// How long good news stays.
+const NEWS: Duration = Duration::from_secs(6);
 
 struct App {
     client: Client,
     runtime: PathBuf,
     commands: Option<Receiver<String>>,
     minimize_once: bool,
+    /// The new window was not yet compared with the screen.
+    fit_once: bool,
     page: usize,
     p: Palette,
     light: bool,
@@ -510,6 +518,22 @@ struct App {
     welcome: Option<welcome::View>,
     release: memory::Release,
 }
+/// The size of a new window without its title bar, and the smallest one.
+const WINDOW: [f32; 2] = [1120., 764.];
+const SMALLEST: [f32; 2] = [640., 480.];
+/// Room for the title bar and the panels of the desktop. A window cannot ask
+/// how large they are. On KDE Plasma they need 76 points, and the window keeps
+/// its middle when it gets smaller, so only half of the difference counts.
+const AROUND: f32 = 150.;
+
+/// A smaller size for a window that would reach under a panel.
+fn fitting(window: Vec2, screen: Vec2) -> Option<Vec2> {
+    let room = Vec2::new(screen.x, screen.y - AROUND).max(SMALLEST.into());
+    let size = window.min(room);
+    // A screen without a size says nothing.
+    (screen.min_elem() > 1. && size != window).then_some(size)
+}
+
 impl App {
     fn new(client: Client, c: Config, runtime: PathBuf) -> Self {
         let light = c.ui.theme == Theme::Light;
@@ -518,6 +542,7 @@ impl App {
             runtime,
             commands: None,
             minimize_once: false,
+            fit_once: false,
             page: 0,
             p: Palette::new(light),
             light,
@@ -564,6 +589,11 @@ impl App {
         self.banner = text.into();
         self.failed = failed;
         self.outdated = None;
+    }
+    /// Good news that goes away by itself.
+    fn news(&mut self, text: &str) {
+        self.notify(text, false);
+        self.outdated = Some(Outdated::After(Instant::now() + NEWS));
     }
     /// Start or restart monitoring. The banner goes away by itself when the
     /// daemon answers, and an error replaces it.
@@ -691,6 +721,7 @@ impl App {
                 }
                 if let Some(outdated) = self.outdated
                     && outdated != Outdated::Running(Some(s.pid))
+                    && !matches!(outdated, Outdated::After(_))
                 {
                     self.outdated = None;
                     self.banner.clear();
@@ -754,14 +785,10 @@ impl App {
                     self.draft_base = self.saved.fingerprint();
                     self.budget = None;
                     self.light = self.saved.ui.theme == Theme::Light;
-                    let note = settings::apply_desktop(&old, &self.saved, &self.runtime);
-                    self.notify(
-                        match note {
-                            Some(n) => format!("Saved. {n}"),
-                            None => "Saved".into(),
-                        },
-                        false,
-                    );
+                    match settings::apply_desktop(&old, &self.saved, &self.runtime) {
+                        Some(n) => self.notify(format!("Saved. {n}"), false),
+                        None => self.news("Saved"),
+                    }
                 }
                 Ok(Response::Rules { policy, automation }) => {
                     let mut c = self.saved.clone();
@@ -770,7 +797,7 @@ impl App {
                     let edited = self.draft != self.saved;
                     self.adopt(c);
                     if !edited {
-                        self.notify("Saved", false);
+                        self.news("Saved");
                     }
                 }
                 Ok(Response::Decisions(d)) => {
@@ -833,6 +860,17 @@ impl App {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
                 }
+            }
+        }
+        // The screen is known only once the window is on it.
+        if self.fit_once
+            && let Some(screen) = ctx.input(|i| i.viewport().monitor_size)
+        {
+            self.fit_once = false;
+            let view = ctx.input(|i| i.viewport().clone());
+            let placed = view.maximized == Some(true) || view.fullscreen == Some(true);
+            if let Some(size) = fitting(ctx.content_rect().size(), screen).filter(|_| !placed) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
             }
         }
         if std::mem::take(&mut self.minimize_once) {
@@ -932,6 +970,8 @@ impl App {
             if matches!(self.page, 1 | 3) || compact && self.page > 0 {
                 ui.label(Text::new(NAV[self.page].1).size(look::DISPLAY));
             }
+            // Two buttons and the longest sign need this much with their words.
+            let compact = compact || ui.available_width() < 430.;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .button(Text::new(icon::ARROW_CLOCKWISE).size(look::TITLE))
@@ -1090,6 +1130,15 @@ impl App {
             look::notice(ui, p.red, icon::WARNING, |ui| {
                 ui.label("Invalid configuration. Daemon is using safe defaults.");
             });
+        }
+        if let Some(Outdated::After(end)) = self.outdated {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.banner.clear();
+                self.outdated = None;
+            } else {
+                ui.ctx().request_repaint_after(left);
+            }
         }
         if !self.banner.is_empty() {
             let (color, sign) = if self.failed {

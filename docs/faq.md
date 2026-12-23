@@ -80,7 +80,7 @@ Everything else in NeroCore still works. You can also limit a single app or job,
 - **KDE Plasma** 6 starts each app from its menu as a service with a random name, which the guard recognizes. It does not reach Konsole, with everything that runs in its tabs, or apps that start by themselves at login.
 - **Other desktops** need an app launcher that creates a scope for each app.
 
-If one of the other apps fills the memory, the guard can end the largest app that it reaches, although that app is not the cause, or do nothing.
+If one of the other apps fills the memory, the guard can end the largest app that it reaches, although that app is not the cause. If the other program then takes the freed memory, the guard stops and tells you its name, so that you do not lose one app after another.
 
 ## Why do some apps have a `~`?
 

@@ -95,10 +95,18 @@ The guard runs in its own thread in the daemon. It checks memory every second, a
 
 If memory is still low after that, the next step depends on whether the action helped. It helped if the application ended and usable memory rose by at least 64 MiB, measured from just before the signal to the end of step 5. Linux keeps recently freed memory on per-CPU lists for some seconds and does not count it as available. The guard includes these lists here, and before it ends anything else in the same shortage. They never delay its first action.
 
-- **It helped.** The guard stays ready. Its next check can end another application, after the same steps and checks.
+- **It helped.** The guard stays ready. Its next check can end another application, after the same steps and checks and one more look (see below).
 - **It did not help.** The guard ends nothing more until memory recovers. Memory held by temporary files in RAM (tmpfs) or shared memory is not freed by ending a process.
 
 The guard sees only the net change. If other applications take the memory as fast as it is freed, the guard counts that as no help and stops, although the action did free memory. This avoids ending one application after another without a visible gain, but it can leave a fast shortage to the kernel's OOM killer. Memory freed by something else at the same time can also make an action look helpful.
+
+Before every further action, the guard looks whether a program that it may not end takes the memory: one of the system or another user, a protected one, or an app out of its reach. Right after each signal it notes how much memory every program has, in RAM and swap. When memory is low again, it compares. If one program out of reach, with all processes of the same name and user together, grew by at least 64 MiB and by at least half of what was given back, ending more applications would only feed it. The guard then ends nothing more until memory recovers, and names that program in one notification and in `nerocore guard show`.
+
+- Growth decides, not size. A virtual machine or database that is large but does not grow changes nothing, and neither does one that grows less than your applications do.
+- "Given back" is the larger of two figures: the most by which available memory rose, and the growth of all programs together.
+- The first action of a shortage is never held back or delayed. The first look follows its signal.
+- The guard remembers this when memory recovers for a moment. It forgets it after 60 seconds without a shortage, or after a pause.
+- If the figures of some processes could not be read after the signal, the guard goes on as if nothing had grown. Shared memory counts once per program, and mapped files do not count.
 
 In every case the guard acts at most `max_actions` times per `window_seconds`. `nerocore guard show`, `doctor` and the dashboard show why it is holding back.
 

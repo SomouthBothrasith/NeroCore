@@ -19,7 +19,8 @@ use std::{
 };
 
 pub use crate::control::{
-    Backend, GuardAncestor, GuardCandidate, GuardMemory, GuardSupport, GuardSystem, Inspection,
+    Backend, GuardAncestor, GuardCandidate, GuardMemory, GuardSupport, GuardSystem, GuardUsage,
+    Inspection,
 };
 pub struct Linux {
     pub runtime: PathBuf,
@@ -402,6 +403,9 @@ pub struct Guard {
     buffer: String,
     status: String,
     zones: String,
+    /// A status file as it is. Names of other programs can be cut inside a
+    /// character.
+    raw: Vec<u8>,
     /// Directory entries of `/proc`, read without allocating.
     entries: Vec<u8>,
     /// A path relative to `/proc`.
@@ -419,6 +423,7 @@ impl Default for Guard {
             buffer: String::with_capacity(16 << 10),
             status: String::with_capacity(4 << 10),
             zones: String::with_capacity(64 << 10),
+            raw: Vec::with_capacity(4 << 10),
             entries: Vec::with_capacity(32 << 10),
             path: String::with_capacity(64),
             scope_parent: scope_parent(),
@@ -510,6 +515,26 @@ fn read_proc(
         rustix::fs::Mode::empty(),
     )
     .is_ok_and(|fd| fs::File::from(fd).read_to_string(buffer).is_ok())
+}
+
+/// `None` for a kernel thread or a process that has ended.
+fn usage_in(pid: u32, status: &str) -> Option<GuardUsage> {
+    let kib = |key| super::kib(status, key).ok();
+    let mut name = [0; 16];
+    for (to, from) in name.iter_mut().zip(line(status, "Name:")?.bytes()) {
+        *to = from;
+    }
+    Some(GuardUsage {
+        pid,
+        uid: line(status, "Uid:")?
+            .split_ascii_whitespace()
+            .next()?
+            .parse()
+            .ok()?,
+        name,
+        private_bytes: kib("RssAnon:")?.saturating_add(kib("VmSwap:")?),
+        shared_bytes: kib("RssShmem:")?,
+    })
 }
 
 /// Address ranges the guard runs from: every mapping of this program, and
@@ -658,6 +683,46 @@ impl GuardSystem for Guard {
         }
         Ok(())
     }
+    fn usage(&mut self, out: &mut Vec<GuardUsage>, until: Duration) -> bool {
+        use rustix::{
+            fs::{Mode, OFlags, RawDir},
+            io::Errno,
+        };
+        out.clear();
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC;
+        let folder = flags | OFlags::DIRECTORY;
+        let Ok(proc) = rustix::fs::open("/proc", folder, Mode::empty()) else {
+            return false;
+        };
+        let Self {
+            raw, entries, path, ..
+        } = self;
+        let mut complete = true;
+        let mut dir = RawDir::new(&proc, entries.spare_capacity_mut());
+        while let Some(entry) = dir.next() {
+            let Ok(entry) = entry else { return false };
+            let name = entry.file_name().to_str();
+            let Some(pid) = name.ok().and_then(|n| n.parse::<u32>().ok()) else {
+                continue;
+            };
+            if out.len() >= MAX_CANDIDATES || super::now() >= until {
+                return false;
+            }
+            path.clear();
+            let _ = std::fmt::Write::write_fmt(path, format_args!("{pid}/status"));
+            raw.clear();
+            match rustix::fs::openat(&proc, path.as_str(), flags, Mode::empty()) {
+                Ok(fd) => match fs::File::from(fd).read_to_end(raw) {
+                    Ok(_) => out.extend(usage_in(pid, &String::from_utf8_lossy(raw))),
+                    // It ended between the listing and the reading.
+                    Err(e) => complete &= Errno::from_io_error(&e) == Some(Errno::SRCH),
+                },
+                Err(Errno::NOENT | Errno::SRCH) => (),
+                Err(_) => complete = false,
+            }
+        }
+        complete
+    }
     fn ancestor(&mut self, pid: u32) -> Result<Option<GuardAncestor>, String> {
         if pid <= 1 {
             return Ok(None);
@@ -699,6 +764,7 @@ impl GuardSystem for Guard {
         ranges.push((top - STACK_LOCK, STACK_LOCK));
         ranges.push(pages(self.buffer.as_ptr() as usize, self.buffer.capacity()));
         ranges.push(pages(self.status.as_ptr() as usize, self.status.capacity()));
+        ranges.push(pages(self.raw.as_ptr() as usize, self.raw.capacity()));
         ranges.push(pages(self.zones.as_ptr() as usize, self.zones.capacity()));
         ranges.push(pages(
             self.entries.as_ptr() as usize,
@@ -1282,6 +1348,39 @@ time.sleep(120)
         );
         // Nothing per process outside application scopes, a few per scoped one.
         assert!(used <= 8 + 8 * scoped, "{used} allocations");
+    }
+
+    #[test]
+    fn the_memory_of_every_process_is_read_without_allocating_for_each() {
+        let status = "Name:\tmy app\nUid:\t0\t0\t0\t0\nRssAnon:\t 100 kB\n\
+            RssFile:\t 5000 kB\nRssShmem:\t 7 kB\nVmSwap:\t 20 kB\n";
+        let usage = usage_in(9, status).unwrap();
+        assert_eq!((usage.pid, usage.uid), (9, 0));
+        assert_eq!(&usage.name[..7], b"my app\0");
+        // Mapped files come and go with the memory. Swapped memory does not.
+        assert_eq!(usage.private_bytes, 120 << 10);
+        assert_eq!(usage.shared_bytes, 7 << 10);
+        assert_eq!(usage_in(2, "Name:\tkthreadd\nUid:\t0\t0\t0\t0\n"), None);
+
+        let mut guard = Guard::default();
+        let mut rows = Vec::with_capacity(MAX_CANDIDATES);
+        let soon = super::super::now() + Duration::from_secs(30);
+        let start = std::time::Instant::now();
+        let before = heap::count();
+        guard.usage(&mut rows, soon);
+        let used = heap::count() - before;
+        eprintln!(
+            "{} processes in {:?}, {used} allocations",
+            rows.len(),
+            start.elapsed()
+        );
+        // Only a name that is cut inside a character needs a copy.
+        assert!(used <= 8, "{used} allocations");
+        let own = rows.iter().find(|r| r.pid == std::process::id()).unwrap();
+        assert!(own.private_bytes > 0);
+        // Out of time: whatever is missing is unknown.
+        assert!(!guard.usage(&mut rows, Duration::ZERO));
+        assert!(rows.is_empty());
     }
 
     #[test]

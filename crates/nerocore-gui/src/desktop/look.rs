@@ -278,7 +278,13 @@ pub fn field<'a>(p: Palette, text: &'a mut String, hint: &str) -> egui::TextEdit
 /// can be done about it.
 pub fn notice(ui: &mut Ui, color: Color, sign: &str, body: impl FnOnce(&mut Ui)) {
     ui.horizontal_top(|ui| {
-        ui.label(Text::new(sign).size(HEAD).color(color));
+        // In the middle of the first line, which is as high as a button.
+        let line = 3. + ui.spacing().interact_size.y;
+        ui.allocate_ui_with_layout(
+            Vec2::new(HEAD, line + 3.),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| ui.label(Text::new(sign).size(HEAD).color(color)),
+        );
         ui.vertical(|ui| {
             ui.add_space(3.);
             ui.horizontal_wrapped(body);

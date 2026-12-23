@@ -177,6 +177,84 @@ fn a_level_is_told_by_words_and_by_the_shape_of_the_gauge() {
     }
 }
 
+/// On KDE Plasma it said "close an app that you do not need. The largest is
+/// plasmashell", which is the desktop itself.
+#[test]
+fn a_shortage_never_suggests_to_close_the_desktop() {
+    use nerocore_engine::apps::App as Program;
+    let program = |name: &str, unit: Option<&str>, mib: u64| Program {
+        name: Metric::Value(name.into()),
+        unit: unit.map(Into::into),
+        app_bytes: Metric::Value(mib << 20),
+        estimate: unit.is_none(),
+        ..Default::default()
+    };
+    let largest_of = |apps: Vec<Program>, readable: bool| {
+        let (mut app, tx, _jobs) = harness();
+        let ctx = egui::Context::default();
+        style(&ctx);
+        loaded(&tx, 5);
+        frame(&ctx, &mut app, [1120., 764.], vec![]);
+        let scan = app.scan.as_mut().unwrap();
+        scan.apps.apps = apps;
+        scan.rows.truncate(1);
+        scan.rows[0].data.app = Metric::Value(0);
+        scan.rows[0].data.executable = match readable {
+            true => Metric::Value("/bin/program".into()),
+            false => Metric::Missing(nerocore_engine::metrics::Unavailable::PermissionDenied),
+        };
+        app.largest().map(|(_, a)| val(a.name.clone()).unwrap())
+    };
+    let largest = |apps| largest_of(apps, true);
+    let shell = program("plasmashell", None, 900);
+    let editor = program("kate", Some("app-org.kde.kate@1.service"), 500);
+    assert_eq!(
+        largest(vec![shell.clone(), editor]).as_deref(),
+        Some("kate")
+    );
+    // Of 16 GiB, this one holds almost nothing, and nobody closes NeroCore.
+    let small = program("kcalc", Some("app-org.kde.kcalc@1.service"), 60);
+    let own = program("nerocore-gui", Some("app-n@1.service"), 700);
+    assert_eq!(largest(vec![shell.clone(), small, own]), None);
+    // Without units, for example on macOS, there is nothing better to go by.
+    assert_eq!(largest(vec![shell]).as_deref(), Some("plasmashell"));
+    // But a program of the system is still nothing to close.
+    let system = program("WindowServer", None, 900);
+    assert_eq!(largest_of(vec![system], false), None);
+}
+
+/// At this width a panel leaves the list of processes little room.
+#[test]
+fn the_title_does_not_run_into_the_buttons() {
+    let (mut app, tx, _jobs) = harness();
+    let ctx = egui::Context::default();
+    style(&ctx);
+    loaded(&tx, 5);
+    app.page = 1;
+    for (width, words) in [(960., false), (1300., true)] {
+        frame(&ctx, &mut app, [width, 610.], vec![]);
+        let text = painted(&frame(&ctx, &mut app, [width, 610.], vec![]));
+        assert_eq!(text.contains("Closes no apps"), words, "{width}");
+    }
+}
+
+#[test]
+fn good_news_goes_away_by_itself() {
+    let (mut app, _tx, _jobs) = harness();
+    let ctx = egui::Context::default();
+    style(&ctx);
+    app.news("Saved");
+    let size = [1120., 764.];
+    assert!(painted(&frame(&ctx, &mut app, size, vec![])).contains("Saved"));
+    app.outdated = Some(Outdated::After(Instant::now()));
+    frame(&ctx, &mut app, size, vec![]);
+    assert!(app.banner.is_empty());
+    // An error stays until it is read.
+    app.news("Saved");
+    app.notify("It did not work", true);
+    assert!(app.outdated.is_none());
+}
+
 #[test]
 fn the_way_from_a_shortage_to_the_largest_app_is_one_click_that_closes_nothing() {
     let size = [1120., 764.];

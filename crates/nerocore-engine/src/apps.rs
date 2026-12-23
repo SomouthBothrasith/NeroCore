@@ -18,7 +18,7 @@ pub struct App {
     /// after the launcher, and a terminal's unit can hold many programs.
     pub name: Metric<String>,
     /// The systemd scope or service, unique for the user and as systemd writes
-    /// it. `None` for processes grouped by program path.
+    /// it. `None` for processes grouped by program path or name.
     pub unit: Option<String>,
     /// Processes in the scan, not in the unit: a truncated scan has fewer.
     pub processes: u32,
@@ -76,26 +76,45 @@ fn program(row: &ProcessMetrics) -> Option<&Path> {
     }
 }
 
+/// What holds processes outside every unit together.
+#[derive(PartialEq, Eq, Hash)]
+enum Together<'a> {
+    Path(&'a Path),
+    Name(&'a str),
+}
+
 impl AppList {
     /// Complete the units found by the scanner with what the processes show.
-    /// Processes outside every unit are grouped by program path. Those in a
-    /// unit that was not listed stay without an application.
+    /// Processes outside every unit are grouped by program path. Only root can
+    /// read the path of another user's program, so these are grouped by name:
+    /// one of them can be what fills the memory. Processes in a unit that was
+    /// not listed stay without an application.
     pub fn finish(&mut self, rows: &mut [ProcessSnapshot]) {
-        let mut programs: HashMap<&Path, u32> = HashMap::new();
+        let mut programs: HashMap<Together, u32> = HashMap::new();
         for row in rows.iter_mut() {
             let ProcessMetrics {
-                app, executable, ..
+                app,
+                executable,
+                name,
+                resident_bytes,
+                ..
             } = &mut row.data;
             let outside =
                 self.unavailable.is_some() || *app == Metric::Missing(Unavailable::Unsupported);
-            let Metric::Value(path) = &*executable else {
-                continue;
-            };
             if !outside || matches!(app, Metric::Value(_)) {
                 continue;
             }
-            let path = installed_path(path);
-            let index = match programs.get(path) {
+            let program = match (&*executable, &*name) {
+                (Metric::Value(path), _) => Together::Path(installed_path(path)),
+                // Kernel threads have no memory of their own.
+                (_, Metric::Value(name))
+                    if !name.is_empty() && matches!(resident_bytes, Metric::Value(1..)) =>
+                {
+                    Together::Name(name)
+                }
+                _ => continue,
+            };
+            let index = match programs.get(&program) {
                 Some(index) => *index,
                 None if self.apps.len() >= MAX_APPS => {
                     self.truncated = true;
@@ -110,7 +129,7 @@ impl AppList {
                         total_bytes: Metric::Missing(Unavailable::Unsupported),
                         ..Default::default()
                     });
-                    programs.insert(path, index);
+                    programs.insert(program, index);
                     index
                 }
             };
@@ -292,6 +311,35 @@ mod tests {
         assert_eq!(shell.cache_bytes, Metric::Missing(Unavailable::Unsupported));
         assert!(shell.estimate && shell.unit.is_none());
         assert!(!list.apps[0].estimate);
+    }
+
+    /// A root program held 2 GiB in a test and was missing from the list.
+    #[test]
+    fn programs_of_other_users_are_grouped_by_name() {
+        let mut list = AppList {
+            apps: vec![unit("a.scope", Metric::Value(5))],
+            ..Default::default()
+        };
+        let mut rows = [
+            row(1, "a", "/bin/a", 9, Metric::Value(0)),
+            row(2, "feeder", "", 100, OUTSIDE),
+            row(3, "feeder", "", 50, OUTSIDE),
+            row(4, "mysqld", "", 30, OUTSIDE),
+            // The user's own program with that name is another one.
+            row(5, "feeder", "/home/me/feeder", 1, OUTSIDE),
+            row(6, "kworker/0:1", "", 0, OUTSIDE),
+            row(7, "", "", 8, OUTSIDE),
+        ];
+        list.finish(&mut rows);
+        let links = rows.each_ref().map(|r| position(&r.data));
+        assert_eq!(
+            links,
+            [Some(0), Some(1), Some(1), Some(2), Some(3), None, None]
+        );
+        let feeder = &list.apps[1];
+        assert_eq!((name(feeder), feeder.processes), ("feeder", 2));
+        assert_eq!(feeder.app_bytes, Metric::Value(150));
+        assert!(feeder.estimate && feeder.unit.is_none());
     }
 
     #[test]

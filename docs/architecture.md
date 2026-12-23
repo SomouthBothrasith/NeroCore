@@ -148,7 +148,7 @@ Adding up the resident memory of an app's processes counts the memory they share
 
 **Names.** Units are often named after the launcher. An app opened from fuzzel runs in `app-niri-fuzzel-PID.scope`. NeroCore therefore finds the largest process in the unit and uses the name of the process that first ran the same program. The unit is shown as a detail, written as systemd writes it, with `\x2d` for a hyphen. Linux keeps only the first 15 bytes of a process name. If these are the start of the program's file name, the scan uses the whole file name, never the folder. Names that a program chose itself stay as they are. The name can change between scans when another program becomes the largest. The unit does not change while the app runs.
 
-**Estimates.** Programs outside `app.slice`, such as the compositor, are grouped by installed program path, if the path is readable. That excludes most system services. Their app memory is the added resident memory and is marked with `estimate`. It counts shared memory more than once and includes mapped program files, so it is not comparable with a measured app. A unit without figures, for example without the memory controller, is estimated in the same way. Without cgroup v2, and on Windows and macOS, every app is an estimate and `unavailable` has the reason.
+**Estimates.** Programs outside `app.slice`, such as the compositor, are grouped by installed program path. The path of a program that runs as root or another user is not readable, so these programs, such as system services, are grouped by name. Their app memory is the added resident memory and is marked with `estimate`. It counts shared memory more than once and includes mapped program files, so it is not comparable with a measured app. A unit without figures, for example without the memory controller, is estimated in the same way. Without cgroup v2, and on Windows and macOS, every app is an estimate and `unavailable` has the reason.
 
 Limits of the measured figures:
 
@@ -193,9 +193,9 @@ With `[incidents] enabled = true`, the daemon writes down what happens during a 
 
 `message` lines describe kills that `kernel_kills` may have counted already, so the two must not be added.
 
-**Growth.** An app is recognized between scans by its systemd unit, or by its program path if it has none. These keys stay in memory. Growth is app memory plus swap now, minus the lowest value of the last 5 minutes, and `seconds` is the time since then. An app that was not in the previous complete scan counts from zero and is marked `new`. Growth below 1 MiB is left out. Growth shows a likely cause, not proof.
+**Growth.** An app is recognized between scans by its systemd unit, or by its program path or name if it has none. These keys stay in memory. Growth is app memory plus swap now, minus the lowest value of the last 5 minutes, and `seconds` is the time since then. An app that was not in the previous complete scan counts from zero and is marked `new`. Growth below 1 MiB is left out. Growth shows a likely cause, not proof.
 
-**Names.** Only display names are stored, never units, paths, command lines or process IDs. Names are untrusted text. Control and text direction characters are removed, a name that looks like a path is cut to its last part, and names have at most 40 characters. A name can still say something private, for example if a program is named after a project.
+**Names.** The lists can include programs of the system and of other users. Only display names are stored, never units, paths, command lines or process IDs. Names are untrusted text. Control and text direction characters are removed, a name that looks like a path is cut to its last part, and names have at most 40 characters. A name can still say something private, for example if a program is named after a project.
 
 **How it ended.** A normal end is written at once. If the daemon finds a record without an end when it starts, it decides once and adds the line:
 
