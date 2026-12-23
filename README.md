@@ -56,9 +56,9 @@ NeroCore itself needs little. Measured with 1.0.0 on one laptop with Arch Linux:
 | --- | ---: | ---: |
 | Monitoring, always on | 7 MB | 0.4% |
 | Tray icon | 6 MB | 0.5% |
-| Window, only while it is open | 67 MB | 0.3% |
+| Desktop app, only while it is open | 67 MB | 0.3% |
 
-Without the window, that is about 13 MB of RAM and less than 1% of one core. More than half of the window's RAM is the graphics driver. The programs take 29 MB on disk. Your numbers will differ. [How this was measured](docs/validation.md#resource-use)
+While the desktop app is closed, that is about 13 MB of RAM and less than 1% of one core. More than half of the desktop app's RAM is the graphics driver. The programs take 29 MB on disk. Your numbers will differ. [How this was measured](docs/validation.md#resource-use)
 
 ## Build from source
 

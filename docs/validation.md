@@ -20,7 +20,7 @@ With the freeze guard armed in dry run, the daemon locked about 3.5 MiB. Ten rel
 
 On 2026-12-23, the desktop app was measured before and after its new layout, for 120 seconds each and one after the other, with everything else the same. It needed 66.9 and 67.5 MiB of resident memory, of which 15.6 and 15.9 MiB were anonymous, and 0.18% and 0.23% of a core. Both drew one frame per second, which is when new figures arrive. The graphics driver took 41 MiB in both, more than in the table above.
 
-The figures in the README are from 1.0.0 on 2026-12-23, on the same laptop. The first two rows are from the installed programs over 60 seconds in a normal session, with the window closed. The others are from the measurement driver, with all three runs at the same time.
+The figures in the README are from 1.0.0 on 2026-12-23, on the same laptop. The first two rows are from the installed programs over 60 seconds in a normal session, with the desktop app closed. The others are from the measurement driver, with all three runs at the same time.
 
 | 1.0.0 | Seconds | RSS (MiB) | CPU |
 | --- | ---: | ---: | ---: |
