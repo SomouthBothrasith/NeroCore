@@ -288,6 +288,8 @@ pub fn oomd_message(text: &str) -> Option<&str> {
 enum Key {
     Unit(String),
     Program(PathBuf),
+    /// A program of another user, whose path cannot be read.
+    Name(String),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -386,7 +388,10 @@ impl Tracker {
             let key = match (&app.unit, path) {
                 (Some(unit), _) => Key::Unit(unit.clone()),
                 (None, Some(path)) => Key::Program(path.to_owned()),
-                (None, None) => continue,
+                (None, None) => match &app.name {
+                    Metric::Value(name) => Key::Name(name.clone()),
+                    Metric::Missing(_) => continue,
+                },
             };
             let swap = known(app.swap_bytes);
             let bytes = app_bytes.saturating_add(swap.unwrap_or(0));

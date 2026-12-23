@@ -491,7 +491,8 @@ impl App {
     /// The largest app of the last scan that a person could close, and its
     /// position in it. Where the desktop starts each app in a unit of its own,
     /// what has none is mostly a part of the desktop, such as its panel. An app
-    /// that holds next to nothing would not help.
+    /// that holds next to nothing would not help. A program whose path cannot be
+    /// read runs as another user, such as a system service.
     pub(super) fn largest(&self) -> Option<(usize, &nerocore_engine::apps::App)> {
         let scan = self.scan.as_ref().filter(|s| s.age.is_some())?;
         let apps = &scan.apps.apps;
@@ -499,12 +500,22 @@ impl App {
         let latest = self.status.as_ref().and_then(|s| s.latest);
         let total = latest.and_then(|s| val(s.data.physical_total_bytes));
         let least = total.unwrap_or_default() / 50;
+        let mut readable = vec![false; apps.len()];
+        for row in scan.rows.iter().map(|r| &r.data) {
+            if let (Metric::Value(app), Metric::Value(_)) = (row.app, &row.executable)
+                && let Some(known) = readable.get_mut(app as usize)
+            {
+                *known = true;
+            }
+        }
         let own = |a: &nerocore_engine::apps::App| matches!(&a.name, Metric::Value(n) if n.starts_with("nerocore"));
         apps.iter()
             .enumerate()
-            .filter(|(_, a)| {
-                val(a.app_bytes)
-                    .is_some_and(|n| !units || a.unit.is_some() && !own(a) && n >= least)
+            .filter(|(i, a)| {
+                val(a.app_bytes).is_some_and(|n| match units {
+                    true => a.unit.is_some() && !own(a) && n >= least,
+                    false => readable[*i],
+                })
             })
             .max_by_key(|(_, a)| val(a.app_bytes))
     }

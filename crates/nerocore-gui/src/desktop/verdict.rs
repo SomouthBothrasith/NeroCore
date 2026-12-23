@@ -73,6 +73,20 @@ pub fn verdict(f: Facts) -> Verdict {
             todo: "Wait a moment. If this stays, look at the details below.".into(),
         };
     }
+    // A shortage can end faster than its level, and a program can wait for
+    // memory while there is plenty. "Almost full" would be wrong for both.
+    let room = matches!((f.available, f.total), (Some(a), Some(t)) if t > 0 && a >= t / 3);
+    if room && level >= Level::High {
+        return Verdict {
+            answer: "There is room, but memory is still busy.",
+            because: format!(
+                "{} of {} memory is available for your apps.",
+                size(f.available),
+                size(f.total)
+            ),
+            todo: "Wait a moment. If this stays, close an app that you do not need.".into(),
+        };
+    }
     let answer = match level {
         Level::Normal => "Your computer is fine.",
         // Also reached with plenty of memory left, so it must not say "low".
@@ -177,6 +191,28 @@ mod tests {
             let asks = todo.contains("Save your work");
             assert_eq!(asks, level >= Level::High, "{todo}");
             assert_eq!(todo.contains("Web Browser with ~5.00 GiB"), asks);
+        }
+    }
+
+    #[test]
+    fn a_shortage_that_is_over_is_not_called_almost_full() {
+        for level in [Level::High, Level::Critical, Level::Emergency] {
+            let v = verdict(Facts {
+                available: Some(2160 << 20),
+                total: Some(3400 << 20),
+                ..facts(level)
+            });
+            assert_eq!(v.answer, "There is room, but memory is still busy.");
+            assert!(!v.because.contains("Only") && v.todo.contains("Wait"));
+            // Unknown figures and a real shortage keep their warning.
+            for available in [None, Some(500 << 20)] {
+                let v = verdict(Facts {
+                    available,
+                    total: Some(3400 << 20),
+                    ..facts(level)
+                });
+                assert!(v.todo.contains("Save your work"), "{v:?}");
+            }
         }
     }
 

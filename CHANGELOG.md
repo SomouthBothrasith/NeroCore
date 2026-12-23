@@ -67,6 +67,7 @@ Stop the running daemon before updating. Settings and history are kept.
 - Added **Where did my RAM go?** to the Dashboard. A bar and a list show the same groups as `nerocore memory`. Select a group for a plain explanation, and for files in RAM also the largest folders.
 - **Group by application** on the Processes page is now on by default and groups by the same apps as `nerocore apps`, with their real memory, swap, CPU use and number of processes. Programs that Linux does not measure as an app are still grouped by path and marked with `~` as estimates. Groups can be selected and opened with the arrow keys.
 - Added a Swap column to the Processes page.
+- **Largest apps**, `nerocore apps` and the incident records now include programs of the system and of other users. Before, a system service that filled the memory was missing.
 - **Largest apps** replaces **Top memory consumers** on the Dashboard. It shows whole apps instead of single processes. **Where did my RAM go?** is now higher up on the page.
 - Fixed names in that Dashboard card being centred, sorting by name starting with Z, and a `?` in the explanation of a pressure change. The explanation now says "Normal to Elevated" in the app and in `nerocore pressure`.
 

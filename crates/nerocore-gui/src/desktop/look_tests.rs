@@ -189,15 +189,23 @@ fn a_shortage_never_suggests_to_close_the_desktop() {
         estimate: unit.is_none(),
         ..Default::default()
     };
-    let largest = |apps: Vec<Program>| {
+    let largest_of = |apps: Vec<Program>, readable: bool| {
         let (mut app, tx, _jobs) = harness();
         let ctx = egui::Context::default();
         style(&ctx);
         loaded(&tx, 5);
         frame(&ctx, &mut app, [1120., 764.], vec![]);
-        app.scan.as_mut().unwrap().apps.apps = apps;
+        let scan = app.scan.as_mut().unwrap();
+        scan.apps.apps = apps;
+        scan.rows.truncate(1);
+        scan.rows[0].data.app = Metric::Value(0);
+        scan.rows[0].data.executable = match readable {
+            true => Metric::Value("/bin/program".into()),
+            false => Metric::Missing(nerocore_engine::metrics::Unavailable::PermissionDenied),
+        };
         app.largest().map(|(_, a)| val(a.name.clone()).unwrap())
     };
+    let largest = |apps| largest_of(apps, true);
     let shell = program("plasmashell", None, 900);
     let editor = program("kate", Some("app-org.kde.kate@1.service"), 500);
     assert_eq!(
@@ -210,6 +218,9 @@ fn a_shortage_never_suggests_to_close_the_desktop() {
     assert_eq!(largest(vec![shell.clone(), small, own]), None);
     // Without units, for example on macOS, there is nothing better to go by.
     assert_eq!(largest(vec![shell]).as_deref(), Some("plasmashell"));
+    // But a program of the system is still nothing to close.
+    let system = program("WindowServer", None, 900);
+    assert_eq!(largest_of(vec![system], false), None);
 }
 
 /// At this width a panel leaves the list of processes little room.
