@@ -517,8 +517,9 @@ struct App {
 const WINDOW: [f32; 2] = [1120., 764.];
 const SMALLEST: [f32; 2] = [640., 480.];
 /// Room for the title bar and the panels of the desktop. A window cannot ask
-/// how large they are. On KDE Plasma they need 88 points.
-const AROUND: f32 = 110.;
+/// how large they are. On KDE Plasma they need 76 points, and the window keeps
+/// its middle when it gets smaller, so only half of the difference counts.
+const AROUND: f32 = 150.;
 
 /// A smaller size for a window that would reach under a panel.
 fn fitting(window: Vec2, screen: Vec2) -> Option<Vec2> {
