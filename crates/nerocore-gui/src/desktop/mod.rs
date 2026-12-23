@@ -963,6 +963,8 @@ impl App {
             if matches!(self.page, 1 | 3) || compact && self.page > 0 {
                 ui.label(Text::new(NAV[self.page].1).size(look::DISPLAY));
             }
+            // Two buttons and the longest sign need this much with their words.
+            let compact = compact || ui.available_width() < 430.;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .button(Text::new(icon::ARROW_CLOCKWISE).size(look::TITLE))
@@ -970,8 +972,6 @@ impl App {
                     .clicked()
                 {
                     self.refresh();
-            // Two buttons and the longest sign need this much with their words.
-            let compact = compact || ui.available_width() < 430.;
                 }
                 #[cfg(target_os = "linux")]
                 self.open_button(ui, compact);

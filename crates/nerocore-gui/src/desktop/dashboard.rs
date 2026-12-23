@@ -488,12 +488,24 @@ impl App {
         }
     }
 
-    /// The largest app of the last scan and its position in it.
+    /// The largest app of the last scan that a person could close, and its
+    /// position in it. Where the desktop starts each app in a unit of its own,
+    /// what has none is mostly a part of the desktop, such as its panel. An app
+    /// that holds next to nothing would not help.
     pub(super) fn largest(&self) -> Option<(usize, &nerocore_engine::apps::App)> {
         let scan = self.scan.as_ref().filter(|s| s.age.is_some())?;
-        let sized = scan.apps.apps.iter().enumerate();
-        sized
-            .filter(|(_, a)| val(a.app_bytes).is_some())
+        let apps = &scan.apps.apps;
+        let units = apps.iter().any(|a| a.unit.is_some());
+        let latest = self.status.as_ref().and_then(|s| s.latest);
+        let total = latest.and_then(|s| val(s.data.physical_total_bytes));
+        let least = total.unwrap_or_default() / 50;
+        let own = |a: &nerocore_engine::apps::App| matches!(&a.name, Metric::Value(n) if n.starts_with("nerocore"));
+        apps.iter()
+            .enumerate()
+            .filter(|(_, a)| {
+                val(a.app_bytes)
+                    .is_some_and(|n| !units || a.unit.is_some() && !own(a) && n >= least)
+            })
             .max_by_key(|(_, a)| val(a.app_bytes))
     }
 
