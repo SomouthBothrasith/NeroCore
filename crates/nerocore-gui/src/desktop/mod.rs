@@ -970,6 +970,8 @@ impl App {
                     .clicked()
                 {
                     self.refresh();
+            // Two buttons and the longest sign need this much with their words.
+            let compact = compact || ui.available_width() < 430.;
                 }
                 #[cfg(target_os = "linux")]
                 self.open_button(ui, compact);
