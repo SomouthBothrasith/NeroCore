@@ -254,6 +254,7 @@ fn diagnostics_are_shown_before_they_are_copied() {
     let mut w = Window::new();
     w.app.welcome = None;
     w.app.page = 4;
+    w.app.prefs.tab = 5;
     // The real one asks the daemon of the user who runs this test.
     w.app.prefs.collect = |_| REPORT.into();
     let size = [1120., 4000.];

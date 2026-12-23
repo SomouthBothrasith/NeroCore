@@ -449,7 +449,7 @@ impl App {
     /// The button in the title row of every page.
     pub(super) fn open_button(&mut self, ui: &mut Ui, compact: bool) {
         let label = if compact {
-            Text::new(icon::APP_WINDOW).size(17.)
+            Text::new(icon::APP_WINDOW).size(look::TITLE)
         } else {
             Text::new(format!("{}  {TITLE}…", icon::APP_WINDOW))
         };
@@ -474,10 +474,11 @@ impl App {
         let Some(mut dialog) = self.open.dialog.take() else {
             return;
         };
-        let modal = egui::Modal::new(egui::Id::new("open-with-limit")).show(ctx, |ui| {
+        let window = egui::Modal::new(egui::Id::new("open-with-limit")).frame(self.p.dialog());
+        let modal = window.show(ctx, |ui| {
             let screen = ui.ctx().content_rect().size();
-            ui.set_width(540f32.min(screen.x - 60.));
-            ui.label(Text::new(TITLE).size(19.).strong());
+            ui.set_width(540f32.min(screen.x - 80.));
+            ui.label(dialogs::title(TITLE));
             match dialog.result {
                 Some(id) => self.open_result(ui, &mut dialog, id),
                 None => self.open_choice(ui, &mut dialog, screen.y),
@@ -540,8 +541,8 @@ impl App {
                 // The risk and the buttons stay visible in a small window.
                 egui::ScrollArea::vertical()
                     .id_salt("open-body")
-                    .max_height(height - 130.)
-                    .min_scrolled_height(height - 130.)
+                    .max_height(height - 150.)
+                    .min_scrolled_height(height - 150.)
                     .show(ui, |ui| {
                         list(ui, p, dialog, (height - 480.).clamp(82., 230.));
                         limit(ui, p, dialog);
@@ -631,10 +632,10 @@ fn list(ui: &mut Ui, p: Palette, dialog: &mut Dialog, height: f32) {
     let typing = ui.memory(|m| m.has_focus(id));
     let pressed = |key| typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
     let (up, down) = (pressed(egui::Key::ArrowUp), pressed(egui::Key::ArrowDown));
+    let hint = format!("{}  Search apps", icon::MAGNIFYING_GLASS);
     let search = ui.add(
-        egui::TextEdit::singleline(&mut dialog.search)
+        look::field(p, &mut dialog.search, &hint)
             .id(id)
-            .hint_text(format!("{}  Search apps", icon::MAGNIFYING_GLASS))
             .desired_width(f32::INFINITY),
     );
     if std::mem::take(&mut dialog.focus) {
@@ -648,7 +649,7 @@ fn list(ui: &mut Ui, p: Palette, dialog: &mut Dialog, height: f32) {
     if up || down {
         dialog.step(down);
     }
-    let row = ui.spacing().interact_size.y.max(26.);
+    let row = look::TARGET;
     let mut area = egui::ScrollArea::vertical()
         .id_salt("open-apps")
         .max_height(height)
@@ -699,15 +700,24 @@ fn list(ui: &mut Ui, p: Palette, dialog: &mut Dialog, height: f32) {
 /// The slider, above a bar that shows how much of the RAM is available.
 fn limit(ui: &mut Ui, p: Palette, dialog: &mut Dialog) {
     ui.separator();
-    ui.horizontal(|ui| {
+    let max = dialog.max_steps();
+    ui.horizontal_wrapped(|ui| {
         ui.label("Memory limit");
         ui.label(
             Text::new(size(Some(dialog.steps * STEP)))
-                .size(17.)
+                .size(look::TITLE)
                 .strong(),
         );
+        ui.add_space(8.);
+        ui.spacing_mut().item_spacing.x = 5.;
+        ui.spacing_mut().button_padding.x = 9.;
+        for gib in [1u64, 2, 4, 8, 16, 32] {
+            let steps = (gib << 30) / STEP;
+            if steps < max && ui.button(format!("{gib} GiB")).clicked() {
+                dialog.steps = steps;
+            }
+        }
     });
-    let max = dialog.max_steps();
     let width = ui.available_width();
     ui.spacing_mut().slider_width = width;
     let slider = egui::Slider::new(&mut dialog.steps, 1..=max).show_value(false);

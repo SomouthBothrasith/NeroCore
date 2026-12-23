@@ -1,10 +1,12 @@
 //! Preferences live in the daemon's configuration so every client agrees.
 //! Desktop side effects (login entry, agent) follow a successful save.
 use super::*;
-use automation::{explained, number, section};
 use dialogs::Dialog;
+use look::{explained, number, section};
 
 pub struct View {
+    /// Which of [`TABS`] is open.
+    pub tab: usize,
     pub protect: String,
     pub import: String,
     pub export: String,
@@ -20,6 +22,7 @@ impl View {
             .map(|d| d.home_dir().to_owned())
             .unwrap_or_default();
         Self {
+            tab: 0,
             protect: String::new(),
             import: String::new(),
             export: home.join("nerocore-config.toml").display().to_string(),
@@ -47,6 +50,16 @@ fn diagnostics(runtime: &Path) -> String {
         &nerocore_ipc::diagnostics(&answer),
     )
 }
+
+/// The settings by what people look for.
+pub const TABS: [&str; 6] = [
+    "General",
+    "Warnings",
+    "History and records",
+    "Performance",
+    "Backup and reset",
+    "Help and about",
+];
 
 const ISSUES: &str = "github.com/SomouthBothrasith/NeroCore/issues";
 
@@ -173,11 +186,18 @@ pub fn apply_desktop(old: &Config, new: &Config, runtime: &Path) -> Option<Strin
         || old.growth != new.growth
     {
         notes.push(
-            "Monitoring, pressure, warning and history changes apply after the daemon restarts."
+            "Changes to measuring, warnings and history apply after monitoring restarts. The button is in Settings."
                 .into(),
         );
     }
     (!notes.is_empty()).then(|| notes.join(" "))
+}
+
+fn grid(ui: &mut Ui, id: &str, rows: impl FnOnce(&mut Ui)) {
+    egui::Grid::new(id)
+        .num_columns(2)
+        .spacing([24., 4.])
+        .show(ui, rows);
 }
 
 impl App {
@@ -200,57 +220,77 @@ impl App {
     }
 
     pub(super) fn settings(&mut self, ui: &mut Ui) {
+        if let Some(tab) = look::tabs(ui, self.p, &TABS, self.prefs.tab) {
+            self.prefs.tab = tab;
+        }
+        ui.add_space(2.);
+        match self.prefs.tab {
+            0 => self.general(ui),
+            1 => self.warnings(ui),
+            2 => self.storage(ui),
+            3 => self.performance(ui),
+            4 => self.transfer(ui),
+            _ => {
+                self.help(ui);
+                self.about(ui);
+            }
+        }
+    }
+
+    fn general(&mut self, ui: &mut Ui) {
         let p = self.p;
         let agent = self.agent_status();
         let u = &mut self.draft.ui;
-        section(ui, p, "Desktop", "", |ui| {
+        section(ui, p, "Look", "", |ui| {
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut u.theme, Theme::Dark, "Dark");
+                ui.radio_value(&mut u.theme, Theme::Light, "Light");
+            });
+        });
+        section(ui, p, "Start and tray", "", |ui| {
             explained(
                 ui,
                 p,
                 &mut u.launch_at_login,
                 "Launch at login",
-                "Starts monitoring and the configured tray and hotkey when you log in.",
+                "Monitoring, the tray icon and the hotkey start by themselves when you log in.",
             );
             explained(
                 ui,
                 p,
                 &mut u.start_minimized,
                 "Start minimized",
-                "At login, only the tray starts. Without a tray, the window opens minimized.",
+                "At login, only the tray icon appears. Without a tray icon, the window opens minimized.",
             );
             explained(
                 ui,
                 p,
                 &mut u.tray,
                 "System tray icon",
-                "A small separate process shows pressure and quick controls without keeping this window or its GPU context alive.",
+                "A small icon in your panel shows how full the memory is and has a menu. It needs far less memory than this window.",
             );
             explained(
                 ui,
                 p,
                 &mut u.close_to_tray,
                 "Keep the tray running when this window closes",
-                "Closing the window always releases its renderer. Monitoring continues in the daemon either way.",
+                "Closing the window always frees its memory. Monitoring goes on either way.",
             );
-            ui.colored_label(p.dim, format!("Desktop agent: {agent}"));
-        });
-        section(ui, p, "Appearance", "", |ui| {
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut u.theme, Theme::Dark, "Dark");
-                ui.radio_value(&mut u.theme, Theme::Light, "Light");
-            });
+            ui.label(
+                Text::new(format!("Desktop agent: {agent}"))
+                    .small()
+                    .color(p.dim),
+            );
         });
         section(
             ui,
             p,
             "Emergency hotkey",
-            "Runs the configured recovery policy through the daemon with every automatic check. It never bypasses dry run, pause, protection or pressure requirements.",
+            "Off while the field is empty. These keys run your automatic recovery once, right now, with every automatic check. They never go around dry run, pause, protection or the pressure that a step needs.",
             |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut u.hotkey)
-                            .hint_text("Ctrl+Alt+M (empty to disable)")
-                            .desired_width(220.),
+                        look::field(p, &mut u.hotkey, "for example Ctrl+Alt+M").desired_width(230.),
                     );
                     if !u.hotkey.is_empty()
                         && let Err(e) = nerocore_engine::config::hotkey(&u.hotkey)
@@ -264,13 +304,179 @@ impl App {
                 }
             },
         );
-        section(ui, p, "Resource usage", "", |ui| {
+    }
+
+    /// When NeroCore warns, and what it calls a shortage.
+    fn warnings(&mut self, ui: &mut Ui) {
+        let p = self.p;
+        self.restart_hint(ui, "warnings and levels");
+        let (n, g) = (&mut self.draft.notifications, &mut self.draft.growth);
+        section(ui, p, "Desktop warnings", "", |ui| {
+            explained(
+                ui,
+                p,
+                &mut n.enabled,
+                "Show desktop warnings",
+                "A message on your desktop when memory runs low or an app reaches its budget, also while this window is closed.",
+            );
+            grid(ui, "warn", |ui| {
+                number(
+                    ui,
+                    "Time between two warnings",
+                    &mut n.cooldown_seconds,
+                    10..=86400,
+                    " s",
+                    "The least time before the next warning",
+                );
+                number(
+                    ui,
+                    "Smallest suspicious growth",
+                    &mut g.minimum_growth_mib,
+                    1..=1048576,
+                    " MiB",
+                    "An app that grows steadily by less than this is not reported",
+                );
+            });
+            ui.label("Look for growing apps over the last");
+            ui.horizontal_wrapped(|ui| {
+                for m in [1u64, 5, 15, 30, 60] {
+                    let mut on = g.windows_minutes.contains(&m);
+                    if ui.checkbox(&mut on, format!("{m} min")).changed() {
+                        if on {
+                            g.windows_minutes.push(m);
+                            g.windows_minutes.sort_unstable();
+                        } else {
+                            g.windows_minutes.retain(|x| *x != m);
+                        }
+                    }
+                }
+            });
+        });
+        let pr = &mut self.draft.pressure;
+        section(
+            ui,
+            p,
+            "When is memory short?",
+            "How much of the RAM is in use before NeroCore looks closer. This alone never triggers recovery: the daemon also needs a confident shortage below the critical reserve. The normal values suit most computers.",
+            |ui| {
+                grid(ui, "pressure", |ui| {
+                    number(
+                        ui,
+                        "Elevated",
+                        &mut pr.elevated_percent,
+                        1..=100,
+                        " %",
+                        "Busy, but there is still room",
+                    );
+                    number(
+                        ui,
+                        "High",
+                        &mut pr.high_percent,
+                        1..=100,
+                        " %",
+                        "Warnings begin. Recovery can begin at High only for approved cooperative steps",
+                    );
+                    number(
+                        ui,
+                        "Critical",
+                        &mut pr.critical_percent,
+                        1..=100,
+                        " %",
+                        "Almost full. Graceful close requires Critical pressure",
+                    );
+                    number(
+                        ui,
+                        "Emergency",
+                        &mut pr.emergency_percent,
+                        1..=100,
+                        " %",
+                        "Nearly nothing left. Termination requires Emergency pressure",
+                    );
+                });
+                look::tuning(ui, p, "tuning", "How fast a level changes", |ui| {
+                    number(
+                        ui,
+                        "Hysteresis",
+                        &mut pr.hysteresis_percent,
+                        1..=99,
+                        " %",
+                        "How far utilization must fall before the level drops",
+                    );
+                    number(
+                        ui,
+                        "Sustain",
+                        &mut pr.sustain_ms,
+                        100..=60000,
+                        " ms",
+                        "How long a level must persist before it is reported",
+                    );
+                    number(
+                        ui,
+                        "Recovery confirmation",
+                        &mut pr.recovery_seconds,
+                        1..=300,
+                        " s",
+                        "How long memory must be better before the level drops",
+                    );
+                });
+            },
+        );
+    }
+
+    /// What is kept on this computer.
+    fn storage(&mut self, ui: &mut Ui) {
+        let p = self.p;
+        section(ui, p, "Incident records", "", |ui| {
+            explained(
+                ui,
+                p,
+                &mut self.draft.incidents.enabled,
+                "Record what happens during memory shortages",
+                "Stores the names of your largest and fastest growing apps on this computer, so that a freeze can be explained after a restart. Nothing is sent anywhere. NeroCore keeps at most 20 records for 30 days. Turning this off stops recording at once and keeps existing records until they expire. To delete them, run: nerocore incidents delete",
+            );
+        });
+        let h = &mut self.draft.history;
+        section(ui, p, "History", "", |ui| {
+            explained(
+                ui,
+                p,
+                &mut h.enabled,
+                "Keep persistent history",
+                "The charts then go back further than the start of monitoring. Stored on this computer with times, levels and process IDs only, never with names.",
+            );
+            grid(ui, "history", |ui| {
+                number(
+                    ui,
+                    "Keep for",
+                    &mut h.retention_days,
+                    1..=3650,
+                    " days",
+                    "Older entries are deleted",
+                );
+                number(
+                    ui,
+                    "Storage limit",
+                    &mut h.max_storage_mb,
+                    1..=10240,
+                    " MB",
+                    "The most space on the disk",
+                );
+            });
+        });
+        self.restart_hint(ui, "the history");
+    }
+
+    /// How much NeroCore itself needs.
+    fn performance(&mut self, ui: &mut Ui) {
+        let p = self.p;
+        let u = &mut self.draft.ui;
+        section(ui, p, "This window and the tray", "", |ui| {
             explained(
                 ui,
                 p,
                 &mut u.low_resource,
                 "Low-resource mode",
-                "Polls the daemon every 5 seconds instead of 2 while the window or tray is open.",
+                "Looks for new figures every 5 seconds instead of 2 while the window or tray is open.",
             );
             #[cfg(target_os = "linux")]
             {
@@ -289,127 +495,51 @@ impl App {
                 };
             }
         });
-        let n = &mut self.draft.notifications;
-        section(
-            ui,
-            p,
-            "Notifications",
-            "Delivered by the daemon. Applies after the daemon restarts.",
-            |ui| {
-                ui.checkbox(&mut n.enabled, "Desktop warnings");
-                egui::Grid::new("notify")
-                    .num_columns(2)
-                    .spacing([16., 6.])
-                    .show(ui, |ui| {
-                        number(
-                            ui,
-                            "Minimum time between warnings",
-                            &mut n.cooldown_seconds,
-                            10..=86400,
-                            " s",
-                            "",
-                        );
-                    });
-            },
-        );
+        self.restart_hint(ui, "these times");
         let m = &mut self.draft.monitor;
         section(
             ui,
             p,
-            "Monitoring intervals",
-            "Faster sampling at higher pressure. Intervals must not increase with pressure. Applies after the daemon restarts.",
+            "How often to measure",
+            "More often when memory gets short. A higher level must not measure less often than a lower one.",
             |ui| {
-                egui::Grid::new("intervals")
-                    .num_columns(2)
-                    .spacing([16., 6.])
-                    .show(ui, |ui| {
-                        number(
-                            ui,
-                            "Normal",
-                            &mut m.normal_interval_ms,
-                            100..=60000,
-                            " ms",
-                            "",
-                        );
-                        number(
-                            ui,
-                            "Elevated",
-                            &mut m.elevated_interval_ms,
-                            100..=60000,
-                            " ms",
-                            "",
-                        );
-                        number(ui, "High", &mut m.high_interval_ms, 100..=60000, " ms", "");
-                        number(
-                            ui,
-                            "Critical",
-                            &mut m.critical_interval_ms,
-                            100..=60000,
-                            " ms",
-                            "",
-                        );
-                        number(
-                            ui,
-                            "Emergency",
-                            &mut m.emergency_interval_ms,
-                            100..=60000,
-                            " ms",
-                            "",
-                        );
-                        number(
-                            ui,
-                            "Process scan",
-                            &mut m.process_interval_ms,
-                            1000..=300000,
-                            " ms",
-                            "Full process scans cost more than system samples",
-                        );
-                    });
+                grid(ui, "intervals", |ui| {
+                    let every = |ui: &mut Ui, name: &str, value: &mut u64| {
+                        number(ui, name, value, 100..=60000, " ms", "");
+                    };
+                    every(ui, "Normal", &mut m.normal_interval_ms);
+                    every(ui, "Elevated", &mut m.elevated_interval_ms);
+                    every(ui, "High", &mut m.high_interval_ms);
+                    every(ui, "Critical", &mut m.critical_interval_ms);
+                    every(ui, "Emergency", &mut m.emergency_interval_ms);
+                    number(
+                        ui,
+                        "Process scan",
+                        &mut m.process_interval_ms,
+                        1000..=300000,
+                        " ms",
+                        "Full process scans cost more than system samples",
+                    );
+                });
             },
         );
-        let h = &mut self.draft.history;
-        section(
-            ui,
-            p,
-            "History",
-            "Stored locally with timestamps, levels and process IDs only. Applies after the daemon restarts.",
-            |ui| {
-                ui.checkbox(&mut h.enabled, "Keep persistent history");
-                egui::Grid::new("history")
-                    .num_columns(2)
-                    .spacing([16., 6.])
-                    .show(ui, |ui| {
-                        number(
-                            ui,
-                            "Retention",
-                            &mut h.retention_days,
-                            1..=3650,
-                            " days",
-                            "",
-                        );
-                        number(
-                            ui,
-                            "Storage limit",
-                            &mut h.max_storage_mb,
-                            1..=10240,
-                            " MB",
-                            "",
-                        );
-                    });
-            },
-        );
-        section(ui, p, "Incident records", "", |ui| {
-            explained(
-                ui,
-                p,
-                &mut self.draft.incidents.enabled,
-                "Record what happens during memory shortages",
-                "Stores the names of your largest and fastest growing apps on this computer, so that a freeze can be explained after a restart. Nothing is sent anywhere. NeroCore keeps at most 20 records for 30 days. Turning this off stops recording at once and keeps existing records until they expire. To delete them, run: nerocore incidents delete",
-            );
+    }
+
+    /// Settings that the daemon reads only when it starts.
+    fn restart_hint(&mut self, ui: &mut Ui, what: &str) {
+        let online = self.online();
+        ui.horizontal_wrapped(|ui| {
+            let text = format!("Changes to {what} apply after monitoring restarts.");
+            ui.colored_label(self.p.dim, text);
+            let button = egui::Button::new("Restart monitoring…");
+            if ui
+                .add_enabled(online && self.draft == self.saved, button)
+                .on_disabled_hover_text("Save your changes first. Requires a connected daemon")
+                .clicked()
+            {
+                self.dialog = Some(Dialog::Restart);
+            }
         });
-        self.transfer(ui);
-        self.help(ui);
-        self.about(ui);
     }
 
     fn help(&mut self, ui: &mut Ui) {
@@ -477,14 +607,18 @@ impl App {
         section(
             ui,
             p,
-            "Configuration",
-            "Imports load into the editor for review. Nothing changes until you save, and safety-loosening imports ask for confirmation.",
+            "Copy or reset your settings",
+            "An imported file is only loaded for review. Nothing changes until you save, and changes that make recovery more likely ask for confirmation.",
             |ui| {
+                ui.label("Load settings from a file");
                 ui.horizontal_wrapped(|ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut self.prefs.import)
-                            .hint_text("/path/to/config.toml")
-                            .desired_width(320.),
+                        look::field(
+                            p,
+                            &mut self.prefs.import,
+                            "for example /path/to/config.toml",
+                        )
+                        .desired_width(320.),
                     );
                     if ui.button("Import").clicked() {
                         let path = PathBuf::from(self.prefs.import.trim());
@@ -500,8 +634,10 @@ impl App {
                         }
                     }
                 });
+                ui.add_space(6.);
+                ui.label("Write your saved settings to a new file");
                 ui.horizontal_wrapped(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.prefs.export).desired_width(320.));
+                    ui.add(look::field(p, &mut self.prefs.export, "").desired_width(320.));
                     if ui.button("Export saved settings").clicked() {
                         let path = PathBuf::from(self.prefs.export.trim());
                         let result = self
@@ -520,6 +656,8 @@ impl App {
                         }
                     }
                 });
+                ui.add_space(6.);
+                ui.label("Start again with safe settings");
                 if ui.button("Reset to defaults…").clicked() {
                     self.dialog = Some(Dialog::Reset);
                 }
@@ -537,7 +675,8 @@ impl App {
         section(ui, p, "About", "", |ui| {
             egui::Grid::new("about")
                 .num_columns(2)
-                .spacing([16., 5.])
+                .spacing([16., 2.])
+                .min_row_height(22.)
                 .show(ui, |ui| {
                     let mut kv = |k: &str, v: String| {
                         ui.colored_label(p.dim, k);
@@ -558,8 +697,8 @@ impl App {
                     kv("Runtime directory", self.runtime.display().to_string());
                     kv("Session", session.clone());
                 });
-            ui.add_space(4.);
-            ui.label(Text::new("Capabilities and limitations").strong());
+            ui.add_space(6.);
+            ui.label(Text::new("What works on this computer").size(look::TITLE));
             let mut lim = Vec::new();
             if let Some(s) = s {
                 lim.push(if s.native_pressure_events {
@@ -594,12 +733,16 @@ impl App {
                 ui.colored_label(p.dim, format!("•  {l}"));
             }
             ui.add_space(4.);
-            if ui
-                .add_enabled(online, egui::Button::new("Stop monitoring…"))
-                .clicked()
-            {
-                self.dialog = Some(Dialog::Stop);
-            }
+            ui.horizontal(|ui| {
+                let restart = egui::Button::new("Restart monitoring…");
+                if ui.add_enabled(online, restart).clicked() {
+                    self.dialog = Some(Dialog::Restart);
+                }
+                let stop = egui::Button::new("Stop monitoring…");
+                if ui.add_enabled(online, stop).clicked() {
+                    self.dialog = Some(Dialog::Stop);
+                }
+            });
         });
     }
 }

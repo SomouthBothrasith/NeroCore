@@ -33,15 +33,12 @@ impl App {
         let panel = egui::TopBottomPanel::bottom("unsaved").show_separator_line(false);
         let shown = panel.frame(frame).show(ctx, |ui| {
             // The height of a button, so that the text is level with them.
-            ui.spacing_mut().interact_size.y = 28.;
+            ui.spacing_mut().interact_size.y = look::TARGET;
             ui.horizontal_wrapped(|ui| {
                 let text = format!("{}  Your changes are not saved yet.", icon::WARNING);
-                ui.label(Text::new(text).size(15.).strong().color(p.yellow));
-                let save = egui::Button::new(Text::new("Save changes").strong().color(p.on_accent));
-                if ui
-                    .add_enabled(problem.is_none(), save.fill(p.accent))
-                    .clicked()
-                {
+                ui.label(Text::new(text).strong().color(p.yellow));
+                let save = look::primary(p, "Save changes");
+                if ui.add_enabled(problem.is_none(), save).clicked() {
                     self.submit(self.draft.clone());
                 }
                 if ui.button("Discard").clicked() {

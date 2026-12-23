@@ -2,10 +2,11 @@
 
 NeroCore shows what uses the RAM of your Linux computer and warns you when memory runs low. It closes nothing by itself: features that can close apps are off until you turn them on.
 
-![The dashboard with the memory pressure, a chart, "Where did my RAM go?" and the largest apps](docs/dashboard.png)
+![The dashboard with the answer "Your computer is fine.", the largest apps, a chart and "Where did my RAM go?"](docs/dashboard.png)
 
 *The apps and numbers in this picture are made up.*
 
+- **Is my computer fine?** One plain sentence says it, and what to do when memory runs low.
 - **Where did my RAM go?** Apps, files, Linux itself and what is still available, in one list that adds up.
 - **Real sizes per app.** Memory that the processes of an app share counts once.
 - **Memory limits.** Run a big job or open an app so that it can use only a part of the RAM.

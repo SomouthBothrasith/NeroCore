@@ -21,7 +21,7 @@ const PERIOD: Duration = Duration::from_secs(15);
 /// Records shown before "Show older".
 const FIRST: usize = 5;
 const CHART: f32 = 120.;
-const ROW: f32 = 28.;
+const ROW: f32 = look::TARGET;
 const BAR: f32 = 6.;
 
 /// One record with its text. The text is made once, not in every frame.
@@ -234,7 +234,7 @@ fn chart(ui: &mut Ui, p: Palette, r: &IncidentReport) {
         return;
     }
     let painter = ui.painter_at(rect);
-    let font = FontId::proportional(12.);
+    let font = FontId::proportional(look::SMALL);
     let max = axis(points);
     for i in 0..=2 {
         let y = area.bottom() - area.height() * i as f32 / 2.;
@@ -334,18 +334,9 @@ fn row(ui: &mut Ui, p: Palette, entry: &Entry, open: bool) -> egui::Response {
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, &label)
     });
-    if response.gained_focus() {
-        response.scroll_to_me(None);
-    }
+    look::row_back(ui, p, rect, &response, open);
     let painter = ui.painter_at(rect);
-    if response.hovered() || open {
-        painter.rect_filled(rect, 4., p.raised.gamma_multiply(0.6));
-    }
-    if response.has_focus() {
-        let stroke = egui::Stroke::new(1.5_f32, p.mark);
-        painter.rect_stroke(rect, 4., stroke, egui::StrokeKind::Inside);
-    }
-    let font = egui::FontId::proportional(14.);
+    let font = egui::FontId::proportional(look::BODY);
     let caret = if open {
         icon::CARET_DOWN
     } else {
@@ -373,7 +364,7 @@ fn row(ui: &mut Ui, p: Palette, entry: &Entry, open: bool) -> egui::Response {
 /// Everything about one record, below its row.
 fn details(ui: &mut Ui, p: Palette, entry: &Entry) {
     let r = &entry.report;
-    ui.label(Text::new(&entry.summary).size(16.));
+    ui.label(Text::new(&entry.summary).size(look::BODY));
     if r.chart.len() > 1 {
         ui.add_space(4.);
         ui.colored_label(p.dim, "Available RAM");
@@ -443,7 +434,8 @@ fn details(ui: &mut Ui, p: Palette, entry: &Entry) {
     ui.add_space(4.);
     egui::Grid::new(("facts", r.id))
         .num_columns(2)
-        .spacing([16., 5.])
+        .spacing([16., 2.])
+        .min_row_height(22.)
         .show(ui, |ui| {
             for (what, value) in &entry.facts {
                 ui.colored_label(p.dim, *what);
@@ -463,7 +455,7 @@ impl App {
         let online = self.online();
         let (mut turn_on, mut copied) = (false, false);
         let view = &mut self.records;
-        automation::section(ui, p, "What happened?", "", |ui| {
+        look::section(ui, p, "What happened?", "", |ui| {
             let mut offer = |ui: &mut Ui| {
                 let button = egui::Button::new("Turn on recording…");
                 turn_on = ui
@@ -486,6 +478,7 @@ impl App {
                 if recording {
                     ui.label("Recording is on. No memory shortage has been recorded yet.");
                 } else {
+                    ui.label("If your computer freezes, NeroCore can explain it afterwards: when it happened and which app grew.");
                     ui.label(format!("Recording is off. {ABOUT}"));
                     offer(ui);
                 }
@@ -576,7 +569,7 @@ impl App {
             return;
         };
         let (mut see, mut dismiss) = (false, false);
-        p.card().stroke((1., p.yellow)).show(ui, |ui| {
+        p.card().stroke((1.5, p.yellow)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let what = match entry.report.ended {
                 Some(How::Restarted) => "The PC restarted during a memory shortage",
@@ -584,11 +577,11 @@ impl App {
                 _ => "The record of a memory shortage stops early",
             };
             let title = Text::new(format!("{}  {what}", icon::WARNING));
-            ui.label(title.size(16.).strong());
+            ui.label(title.size(look::TITLE));
             ui.colored_label(p.dim, &entry.when);
             ui.label(&entry.summary);
             ui.horizontal(|ui| {
-                see = ui.button("See what happened").clicked();
+                see = ui.add(look::primary(p, "See what happened")).clicked();
                 dismiss = ui.button("Dismiss").clicked();
             });
         });

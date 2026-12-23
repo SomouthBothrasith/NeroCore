@@ -16,7 +16,7 @@ const BAR: f32 = 24.;
 const GAP: f32 = 2.;
 /// A group with any memory stays visible, however small its share.
 const MIN_SEGMENT: f32 = 3.;
-const ROW: f32 = 28.;
+const ROW: f32 = look::TARGET;
 
 /// Why the newest answer has no figures.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -188,7 +188,7 @@ impl App {
         }
         p.card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(Text::new("Where did my RAM go?").size(16.).strong());
+            ui.label(look::title("Where did my RAM go?"));
             let View {
                 report,
                 problem,
@@ -228,6 +228,7 @@ impl App {
                 report,
             };
             card.bar(ui, open);
+            ui.spacing_mut().item_spacing.y = 2.;
             let b = &report.memory;
             let split = b.groups.partition_point(|g| !g.kind.available());
             let (used, available) = b.groups.split_at(split);
@@ -313,8 +314,8 @@ impl Card<'_> {
         }
     }
 
-    /// A title with the total of the groups below it. The same figures as the
-    /// cards "RAM in use" and "Available RAM".
+    /// A title with the total of the groups below it. The same figures as
+    /// "RAM in use" and "Available RAM" in the details.
     fn side(
         &self,
         ui: &mut Ui,
@@ -325,7 +326,7 @@ impl Card<'_> {
         let ink = if self.current { p.text } else { p.dim };
         let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), ROW));
         let put = |x: f32, align: egui::Align2, text: String, color: Color| {
-            let font = egui::FontId::proportional(15.);
+            let font = egui::FontId::proportional(look::BODY);
             ui.painter()
                 .text(egui::pos2(x, rect.center().y), align, text, font, color);
         };
@@ -377,17 +378,8 @@ impl Card<'_> {
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, label)
         });
-        if response.gained_focus() {
-            response.scroll_to_me(None);
-        }
+        look::row_back(ui, p, rect, &response, open);
         let painter = ui.painter();
-        if response.hovered() || open {
-            painter.rect_filled(rect, 4., p.raised.gamma_multiply(0.6));
-        }
-        if response.has_focus() {
-            let stroke = egui::Stroke::new(1.5_f32, p.mark);
-            painter.rect_stroke(rect, 4., stroke, egui::StrokeKind::Inside);
-        }
         let y = rect.center().y;
         let swatch =
             egui::Rect::from_center_size(egui::pos2(rect.left() + 12., y), Vec2::splat(12.));
@@ -398,7 +390,7 @@ impl Card<'_> {
         }
         let ink = if self.current { p.text } else { p.dim };
         let text = |text: String, color, width| {
-            egui::WidgetText::from(Text::new(text).size(14.).color(color)).into_galley(
+            egui::WidgetText::from(Text::new(text).size(look::BODY).color(color)).into_galley(
                 ui,
                 Some(egui::TextWrapMode::Truncate),
                 width,

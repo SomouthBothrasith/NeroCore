@@ -5,10 +5,10 @@
 //! setting needs the daemon, which often does not run yet, and 0.2.0 would
 //! refuse a settings file with one that it does not know.
 use super::*;
-use automation::explained;
+use look::explained;
 
 const SEEN: &str = "welcome-seen";
-const WIDTH: f32 = 620.;
+const WIDTH: f32 = 680.;
 
 /// The file that says that the screen was seen.
 pub fn seen_file(paths: &Paths) -> PathBuf {
@@ -60,7 +60,7 @@ fn choices(ui: &mut Ui, p: Palette, online: bool, login: &mut bool, record: &mut
     } else {
         "Both are optional. Start monitoring first, or turn them on later in Settings."
     };
-    automation::section(ui, p, "Two things you can turn on", note, |ui| {
+    look::section(ui, p, "Two things you can turn on", note, |ui| {
         ui.add_enabled_ui(online, |ui| {
             explained(
                 ui,
@@ -107,11 +107,12 @@ impl App {
         let side = |ui: &Ui| ((ui.available_width() - WIDTH) / 2.).max(0.);
         // Always in sight, also in a small window.
         let frame = egui::Frame::new().fill(p.bg).inner_margin(24);
+        let bottom = frame.inner_margin(egui::Margin::symmetric(24, 14));
         let buttons = egui::TopBottomPanel::bottom("welcome").show_separator_line(false);
-        buttons.frame(frame).show(ctx, |ui| {
+        buttons.frame(bottom).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(side(ui));
-                done = ui.button("Start using NeroCore").clicked();
+                done = ui.add(look::primary(p, "Start using NeroCore")).clicked();
                 skip = ui.button("Skip").clicked();
             });
         });
@@ -158,13 +159,19 @@ impl App {
     }
 
     fn introduction(&self, ui: &mut Ui) {
-        let p = self.p;
         ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.), egui::Sense::hover());
-            seal::paint(ui.painter(), rect.center(), 20., ui.visuals().dark_mode);
-            ui.label(Text::new("Welcome to NeroCore").size(25.).strong());
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(56.), egui::Sense::hover());
+            seal::paint(ui.painter(), rect.center(), 28., ui.visuals().dark_mode);
+            ui.add_space(6.);
+            ui.label(Text::new("Welcome to NeroCore").size(look::DISPLAY));
         });
         ui.add_space(8.);
+        self.promises(ui);
+        ui.add_space(8.);
+    }
+
+    fn promises(&self, ui: &mut Ui) {
+        let p = self.p;
         let (a, g) = (&self.saved.automation, &self.saved.guard);
         let closes = !a.paused && (a.enabled && !a.dry_run || g.enabled && !g.dry_run);
         let closing = if closes {
@@ -184,12 +191,12 @@ impl App {
                 "Your data stays on this computer. Nothing is sent anywhere.",
             ),
         ] {
-            ui.horizontal(|ui| {
-                ui.label(Text::new(sign).size(18.).color(p.blue));
-                ui.add(egui::Label::new(Text::new(text).size(15.)).wrap());
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().interact_size.y = 20.;
+                ui.label(Text::new(sign).size(look::TITLE).color(p.blue));
+                ui.add(egui::Label::new(Text::new(text)).wrap());
             });
         }
-        ui.add_space(6.);
     }
 
     /// The daemon usually does not run yet when somebody opens the app first.

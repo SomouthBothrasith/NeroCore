@@ -1,5 +1,6 @@
 mod automation;
 mod client;
+mod closing;
 mod dashboard;
 mod dialogs;
 #[cfg(target_os = "linux")]
@@ -26,6 +27,7 @@ mod settings;
 mod tray;
 mod unsaved;
 mod update;
+mod verdict;
 mod welcome;
 use client::{Client, Job, Message};
 use eframe::egui::{self, Color32 as Color, RichText as Text, Ui, Vec2};
@@ -79,6 +81,8 @@ fn growth(v: Option<i64>) -> String {
 fn rgb(n: u32) -> Color {
     Color::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)
 }
+/// The room for the scroll bar at the right edge of a page.
+const BAR: f32 = 12.;
 const NAV: [(&str, &str); 5] = [
     (icon::SQUARES_FOUR, "Dashboard"),
     (icon::STACK, "Processes"),
@@ -865,167 +869,44 @@ impl App {
             self.welcome_screen(ctx);
             return self.dialogs(ctx);
         }
-        egui::SidePanel::left("nav")
-            .exact_width(if compact { 67. } else { 194. })
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(p.side)
-                    .inner_margin(10)
-                    .stroke((1., p.border)),
-            )
-            .show(ctx, |ui| {
-                ui.add_space(10.);
-                ui.horizontal(|ui| {
-                    ui.add_space(4.);
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(30.), egui::Sense::hover());
-                    seal::paint(ui.painter(), rect.center(), 15., ui.visuals().dark_mode);
-                    if !compact {
-                        ui.label(Text::new("NeroCore").strong().size(20.));
-                    }
-                });
-                ui.add_space(25.);
-                for (i, (ic, name)) in NAV.iter().enumerate() {
-                    let selected = self.page == i;
-                    let text = if compact {
-                        ic.to_string()
-                    } else {
-                        format!("{ic}   {name}")
-                    };
-                    let btn = egui::Button::new(
-                        Text::new(text)
-                            .size(if compact { 21. } else { 16. })
-                            .color(if selected { p.mark } else { p.dim }),
-                    )
-                    .fill(if selected {
-                        p.raised
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .corner_radius(7.);
-                    if ui
-                        .add_sized([ui.available_width(), 41.], btn)
-                        .on_hover_text(format!("{name}   Ctrl+{}", i + 1))
-                        .clicked()
-                    {
-                        self.page = i;
-                    }
-                }
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                    ui.add_space(8.);
-                    let label = if online { "Connected" } else { "Offline" };
-                    ui.colored_label(
-                        if online { p.green } else { p.yellow },
-                        if compact {
-                            icon::CIRCLE.into()
-                        } else {
-                            format!("{}  {label}", icon::CIRCLE)
-                        },
-                    );
-                    if !compact {
-                        ui.colored_label(p.dim, "Monitoring daemon");
-                    }
-                    ui.separator();
-                    if ui
-                        .button(if self.light { icon::MOON } else { icon::SUN })
-                        .on_hover_text("Switch theme")
-                        .clicked()
-                    {
-                        let mut c = self.saved.clone();
-                        c.ui.theme = if self.light {
-                            Theme::Dark
-                        } else {
-                            Theme::Light
-                        };
-                        self.light = !self.light;
-                        if self.draft != self.saved {
-                            self.draft.ui.theme = c.ui.theme;
-                            self.notify("Save your changes to keep the new theme.", false);
-                        } else if online {
-                            self.save(c, self.saved.fingerprint(), false);
-                        }
-                    }
-                });
-            });
+        self.side_bar(ctx, compact, online);
         self.unsaved_bar(ctx);
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(p.bg)
-                    .inner_margin(if compact { 14 } else { 24 }),
-            )
+            .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin {
+                left: if compact { 14 } else { 24 },
+                right: if compact { 4 } else { 12 },
+                top: if compact { 10 } else { 16 },
+                bottom: 0,
+            }))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(Text::new(NAV[self.page].1).size(25.).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .button(Text::new(icon::ARROW_CLOCKWISE).size(17.))
-                            .on_hover_text("Refresh   F5")
-                            .clicked()
-                        {
-                            self.refresh();
-                        }
-                        #[cfg(target_os = "linux")]
-                        self.open_button(ui, compact);
-                        ui.colored_label(
-                            p.dim,
-                            format!("{}  {}", icon::SHIELD, self.protection(online)),
-                        );
-                    });
+                // The scroll bar is beside the cards, not on them.
+                let width = ui.available_width() - BAR;
+                ui.scope(|ui| {
+                    ui.set_max_width(width);
+                    self.title_row(ui, compact);
+                    ui.add_space(4.);
+                    self.messages(ui, online);
                 });
-                ui.add_space(7.);
-                if !online {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(
-                            p.yellow,
-                            if self.offline.is_empty() {
-                                "Samples stale or unavailable. Showing last observations."
-                            } else {
-                                &self.offline
-                            },
-                        );
-                        if let Some(step) = self.update {
-                            self.offer_restart(ui, step);
-                        } else if !self.offline.is_empty()
-                            && ui
-                                .add_enabled(
-                                    !self.starting(),
-                                    egui::Button::new("Start monitoring"),
-                                )
-                                .clicked()
-                        {
-                            self.begin(Job::Start);
-                        }
-                    });
-                }
-                if self.status.as_ref().is_some_and(|s| s.config_fallback) {
-                    ui.colored_label(
-                        p.red,
-                        "Invalid configuration. Daemon is using safe defaults.",
-                    );
-                }
-                if !self.banner.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Dismiss").clicked() {
-                            self.banner.clear();
-                            self.outdated = None;
-                        }
-                        ui.colored_label(if self.failed { p.red } else { p.green }, &self.banner);
-                    });
-                }
                 if self.page == 1 {
-                    self.processes(ui, typing);
+                    ui.scope(|ui| {
+                        ui.set_max_width(width);
+                        self.processes(ui, typing);
+                    });
                 } else {
                     // The scan owns the data. Only keep its sorted index while visible.
                     self.procs.forget();
                     egui::ScrollArea::vertical()
                         .id_salt(self.page)
                         .auto_shrink([false, false])
-                        .show(ui, |ui| match self.page {
-                            0 => self.dashboard(ui),
-                            2 => self.automation(ui),
-                            3 => self.history_page(ui),
-                            _ => self.settings(ui),
+                        .show(ui, |ui| {
+                            ui.set_max_width(width);
+                            match self.page {
+                                0 => self.dashboard(ui),
+                                2 => self.automation(ui),
+                                3 => self.history_page(ui),
+                                _ => self.settings(ui),
+                            }
+                            ui.add_space(8.);
                         });
                 }
             });
@@ -1033,20 +914,243 @@ impl App {
         #[cfg(target_os = "linux")]
         self.open_with_limit(ctx);
     }
-    fn protection(&self, online: bool) -> &'static str {
-        let (a, g) = (&self.saved.automation, &self.saved.guard);
-        if !online {
-            "Status unknown"
-        } else if a.paused {
-            "Automation paused"
-        } else if a.enabled && !a.dry_run {
-            "Automation active"
-        } else if g.enabled && !g.dry_run {
-            "Freeze guard active"
-        } else if a.enabled || g.enabled {
-            "Dry run"
+    fn title_row(&mut self, ui: &mut Ui, compact: bool) {
+        ui.horizontal(|ui| {
+            ui.label(Text::new(NAV[self.page].1).size(look::DISPLAY));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button(Text::new(icon::ARROW_CLOCKWISE).size(look::TITLE))
+                    .on_hover_text("Refresh   F5")
+                    .clicked()
+                {
+                    self.refresh();
+                }
+                #[cfg(target_os = "linux")]
+                self.open_button(ui, compact);
+                self.closing_sign(ui, compact);
+            });
+        });
+    }
+
+    /// The pages and the state of monitoring.
+    fn side_bar(&mut self, ctx: &egui::Context, compact: bool, online: bool) {
+        let p = self.p;
+        let frame = egui::Frame::new()
+            .fill(p.side)
+            .inner_margin(if compact { 6 } else { 12 });
+        egui::SidePanel::left("nav")
+            .exact_width(if compact { 86. } else { 196. })
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.add_space(8.);
+                let size = Vec2::new(ui.available_width(), 40.);
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let mark = if compact {
+                    rect.center()
+                } else {
+                    rect.left_center() + Vec2::new(24., 0.)
+                };
+                seal::paint(ui.painter(), mark, 16., ui.visuals().dark_mode);
+                if !compact {
+                    ui.painter().text(
+                        mark + Vec2::new(30., 0.),
+                        egui::Align2::LEFT_CENTER,
+                        "NeroCore",
+                        egui::FontId::proportional(look::HEAD),
+                        p.text,
+                    );
+                }
+                ui.add_space(if compact { 6. } else { 16. });
+                ui.spacing_mut().item_spacing.y = 4.;
+                for i in 0..NAV.len() {
+                    if self.nav_item(ui, i, compact).clicked() {
+                        self.page = i;
+                    }
+                }
+                let align = if compact {
+                    egui::Align::Center
+                } else {
+                    egui::Align::Min
+                };
+                ui.with_layout(egui::Layout::bottom_up(align), |ui| {
+                    self.connection(ui, compact, online);
+                    ui.add_space(4.);
+                    self.theme_button(ui, compact, online);
+                });
+            });
+    }
+
+    fn nav_item(&self, ui: &mut Ui, i: usize, compact: bool) -> egui::Response {
+        use egui::{Align2, FontId, Stroke};
+        let p = self.p;
+        let (sign, name) = NAV[i];
+        let selected = self.page == i;
+        let size = Vec2::new(ui.available_width(), if compact { 52. } else { 42. });
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, name)
+        });
+        let painter = ui.painter();
+        if selected || response.hovered() {
+            let fade = if selected { 1. } else { 0.5 };
+            painter.rect_filled(rect, 6., p.raised.gamma_multiply(fade));
+        }
+        if response.has_focus() {
+            let stroke = Stroke::new(2_f32, p.mark);
+            painter.rect_stroke(rect, 6., stroke, egui::StrokeKind::Inside);
+        }
+        if selected {
+            let bar = egui::Rect::from_center_size(
+                rect.left_center() + Vec2::new(2., 0.),
+                Vec2::new(4., rect.height() * 0.5),
+            );
+            painter.rect_filled(bar, 2., p.mark);
+        }
+        let ink = if selected { p.text } else { p.dim };
+        let (at, size, align) = if compact {
+            let top = rect.center_top();
+            painter.text(
+                top + Vec2::new(0., 38.),
+                Align2::CENTER_CENTER,
+                name,
+                FontId::proportional(look::SMALL),
+                ink,
+            );
+            (top + Vec2::new(0., 17.), look::TITLE, Align2::CENTER_CENTER)
         } else {
-            "Monitor only"
+            let left = rect.left_center();
+            painter.text(
+                left + Vec2::new(46., 0.),
+                Align2::LEFT_CENTER,
+                name,
+                FontId::proportional(look::BODY),
+                ink,
+            );
+            (
+                left + Vec2::new(26., 0.),
+                look::TITLE,
+                Align2::CENTER_CENTER,
+            )
+        };
+        painter.text(at, align, sign, FontId::proportional(size), ink);
+        response.on_hover_text(format!("{name}   Ctrl+{}", i + 1))
+    }
+
+    fn connection(&self, ui: &mut Ui, compact: bool, online: bool) {
+        let p = self.p;
+        let label = if online { "Connected" } else { "Offline" };
+        let (color, sign) = if online {
+            (p.green, icon::CHECK_CIRCLE)
+        } else {
+            (p.yellow, icon::WARNING_CIRCLE)
+        };
+        let (tip, small) = ("Whether monitoring runs and answers", look::SMALL);
+        if compact {
+            ui.label(Text::new(label).size(small).color(color))
+                .on_hover_text(tip);
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.add_space(8.);
+            ui.spacing_mut().item_spacing.x = 8.;
+            ui.label(Text::new(sign).size(look::TITLE).color(color));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.;
+                ui.label(Text::new("Monitoring").size(small).color(p.dim));
+                ui.label(Text::new(label).color(color)).on_hover_text(tip);
+            });
+        });
+    }
+
+    fn theme_button(&mut self, ui: &mut Ui, compact: bool, online: bool) {
+        let p = self.p;
+        let sign = if self.light { icon::MOON } else { icon::SUN };
+        let name = if self.light { "Dark" } else { "Light" };
+        let text = if compact {
+            Text::new(sign).size(look::TITLE)
+        } else {
+            Text::new(format!("{sign}   {name}"))
+        };
+        let button = egui::Button::new(text.color(p.dim))
+            .fill(Color::TRANSPARENT)
+            .stroke((1., Color::TRANSPARENT))
+            .min_size(Vec2::new(
+                if compact { ui.available_width() } else { 0. },
+                look::TARGET,
+            ));
+        if !ui
+            .add(button)
+            .on_hover_text(format!("Switch theme to {}", name.to_lowercase()))
+            .clicked()
+        {
+            return;
+        }
+        let mut c = self.saved.clone();
+        c.ui.theme = if self.light {
+            Theme::Dark
+        } else {
+            Theme::Light
+        };
+        self.light = !self.light;
+        if self.draft != self.saved {
+            self.draft.ui.theme = c.ui.theme;
+            self.notify("Save your changes to keep the new theme.", false);
+        } else if online {
+            self.save(c, self.saved.fingerprint(), false);
+        }
+    }
+
+    /// What needs an answer or was just done, above every page.
+    fn messages(&mut self, ui: &mut Ui, online: bool) {
+        let p = self.p;
+        if !online {
+            p.notice(p.yellow).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    let text = if self.offline.is_empty() {
+                        "Samples stale or unavailable. Showing last observations."
+                    } else {
+                        &self.offline
+                    };
+                    ui.colored_label(p.yellow, icon::WARNING);
+                    ui.label(text);
+                    if let Some(step) = self.update {
+                        self.offer_restart(ui, step);
+                    } else if !self.offline.is_empty() {
+                        let start = look::primary(p, "Start monitoring");
+                        if ui.add_enabled(!self.starting(), start).clicked() {
+                            self.begin(Job::Start);
+                        }
+                    }
+                });
+            });
+        }
+        if self.status.as_ref().is_some_and(|s| s.config_fallback) {
+            p.notice(p.red).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let text = "Invalid configuration. Daemon is using safe defaults.";
+                ui.colored_label(p.red, format!("{}  {text}", icon::WARNING));
+            });
+        }
+        if !self.banner.is_empty() {
+            let (color, sign) = if self.failed {
+                (p.red, icon::WARNING)
+            } else {
+                (p.green, icon::CHECK_CIRCLE)
+            };
+            p.notice(color).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(color, sign);
+                    ui.label(&self.banner);
+                    if ui.button("Dismiss").clicked() {
+                        self.banner.clear();
+                        self.outdated = None;
+                    }
+                });
+            });
         }
     }
 }

@@ -25,7 +25,7 @@ The daemon writes local event batches under the per-user state directory. The op
 
 ## Incident records
 
-NeroCore can write down what happens during a memory shortage, so that it can be explained later, even after a freeze and a hard reset. This is off by default, because the records contain **the names of your largest and fastest growing apps**. Turn it on in the desktop app, under **Settings** or with **Turn on recording** on the History page, which asks for confirmation, or with `enabled = true` under `[incidents]` in the configuration file.
+NeroCore can write down what happens during a memory shortage, so that it can be explained later, even after a freeze and a hard reset. This is off by default, because the records contain **the names of your largest and fastest growing apps**. Turn it on in the desktop app, under **Settings**, **History and records**, or with **Turn on recording** on the History page, which asks for confirmation, or with `enabled = true` under `[incidents]` in the configuration file.
 
 ```sh
 nerocore incidents            # every recorded shortage in a few sentences

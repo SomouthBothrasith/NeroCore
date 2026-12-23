@@ -18,19 +18,59 @@ A new user sees a short welcome screen once. It says what NeroCore does and that
 - **Start NeroCore when I log in**, the same as **Launch at login** in Settings.
 - **Record what happens when memory runs out**, the same as [incident records](history.md#incident-records). You are asked to confirm it, because the records contain app names.
 
-It never turns on automatic recovery or the freeze guard. **Skip** or Esc changes nothing. The screen is not shown to people who already have a settings file, for example from an older version. **Show the welcome screen** in Settings opens it again. That it was seen is an empty file, `~/.local/state/nerocore/welcome-seen`.
+It never turns on automatic recovery or the freeze guard. **Skip** or Esc changes nothing. The screen is not shown to people who already have a settings file, for example from an older version. **Show the welcome screen** in Settings, under **Help and about**, opens it again. That it was seen is an empty file, `~/.local/state/nerocore/welcome-seen`.
 
 ## Pages and keys
 
-The dashboard has five pages: Dashboard, Processes, Automation, History and Settings. Ctrl+1 to Ctrl+5 switch pages, F5 refreshes, Tab moves between controls and the arrow keys move the process selection. With **Group by application**, the Right key opens the selected app and the Left key closes it. Changes in Settings and Automation apply only after **Save changes**. Until then, a bar at the bottom of every page says that they are not saved, also while you look at other pages. If you close the window with unsaved changes, NeroCore asks first, also after `nerocore-gui --quit`. Every setting is saved by the daemon, which validates it and rejects edits based on outdated settings. Changes that make recovery more likely or more disruptive need confirmation. Monitoring, pressure, warning and history settings apply after a daemon restart. Rules, protection and automation switches apply immediately.
+| Page | What it answers |
+| --- | --- |
+| Dashboard | Is my computer fine? What uses my memory? Do I have to do something? |
+| Processes | Which app uses the most, and what can I do about one process? |
+| Automation | Can NeroCore close anything right now, and what? Which apps are protected? |
+| History | What happened, and when was memory low? |
+| Settings | Six groups: General, Warnings, History and records, Performance, Backup and reset, Help and about |
 
-**Where did my RAM go?** on the Dashboard shows the groups of `nerocore memory` as a bar and a list. Click a group, or press Enter on it, for an explanation. Files in RAM also list their largest folders, whose paths can contain your user name. The figures are requested only while the Dashboard is open and the window is not minimized, at most every 5 seconds, or every 15 in low-resource mode. Linux only.
+Ctrl+1 to Ctrl+5 switch pages, F5 refreshes, Tab moves between controls, and Space or Enter uses one. The arrow keys move the selection on the Processes page. With **Group by application**, the Right key opens the selected app and the Left key closes it in the list.
 
-**Group by application** on the Processes page and **Largest apps** on the Dashboard use the totals of `nerocore apps`. App memory counts shared memory once and leaves out file cache, which the details of an app show separately. A `~` marks an estimate, where the memory of all processes is added up. An app is named after its largest program, so the name can change. Its systemd unit is in the details. Actions are offered only for a single process, never for a whole app.
+### The answer on the Dashboard
+
+The first sentence says how your computer is. Beside it is a sign, and below it a bar with the share of the RAM in use. The words and the sign say everything that the colour says.
+
+| Level of [pressure](pressure.md) | The sentence | Sign |
+| --- | --- | --- |
+| Normal | Your computer is fine. | A tick |
+| Elevated | Memory is busy, but there is still room. | An "i" |
+| High | Memory is running low. | A triangle |
+| Critical | Memory is almost full. | An octagon |
+| Emergency | There is almost no memory left. | A siren |
+
+When monitoring does not run, it says that NeroCore is not watching, and never that everything is fine.
+
+From High on, it also says what to do and names the largest app. **Show** opens that app on the Processes page. It closes nothing. Only at Critical and Emergency is the panel red.
+
+**Details** at the bottom of the page has every exact figure with a short explanation: pressure and its confidence, RAM, swap, growth, the forecasts, and the state of monitoring.
+
+**Where did my RAM go?** shows the groups of `nerocore memory` as a bar and a list. Click a group, or press Enter on it, for an explanation. Files in RAM also list their largest folders, whose paths can contain your user name. The figures are requested only while the Dashboard is open and the window is not minimized, at most every 5 seconds, or every 15 in low-resource mode. Linux only.
+
+### Apps and processes
+
+**Group by application** on the Processes page and **Largest apps** on the Dashboard use the totals of `nerocore apps`. App memory counts shared memory once and leaves out file cache, which the details of an app show separately. A `~` marks an estimate, where the memory of all processes is added up. An app is named after its largest program, so the name can change. Its systemd unit is in the details.
+
+The list shows memory, share of RAM and CPU. **All columns** adds PID, swap, growth, budget and protection as far as there is room. All of them are also in the details of a process.
+
+Actions are offered only for a single process, never for a whole app. To protect an app, select it, select one of its processes and then **Protect application**. Or choose it under **Protected applications** on the Automation page and save. Protection is for the program, so it covers all of its processes.
+
+### Can NeroCore close anything?
+
+The lock at the top of every page says it in a few words, for example **Closes no apps**. Click it for the Automation page, which lists what can be closed and when. **Pause automation** there stops all of it at once.
+
+### Unsaved changes
+
+Changes in Settings and Automation apply only after **Save changes**. Until then, a bar at the bottom of every page says that they are not saved, also while you look at other pages. If you close the window with unsaved changes, NeroCore asks first, also after `nerocore-gui --quit`. Every setting is saved by the daemon, which validates it and rejects edits based on outdated settings. Changes that make recovery more likely or more disruptive need confirmation. Rules, protection and automation switches apply immediately. Changes to measuring, warnings and history apply after monitoring restarts, for which these groups of Settings have a button.
 
 ## Open an app with a limit
 
-**Open app with limit…**, at the top of every page, opens an installed app that may use only a part of the RAM. Choose the app and set the limit with the slider, which shows how much RAM is available. If the app reaches the limit, Linux may close it and unsaved work may be lost. Some apps, such as Chrome and Flatpak apps, leave the limit when they start. NeroCore checks this and tells you. Linux only. See [the details](recovery.md#open-an-app-with-a-memory-limit).
+**Open app with limit…**, at the top of every page, opens an installed app that may use only a part of the RAM. Choose the app and set the limit with a button such as **4 GiB** or with the slider, which shows how much RAM is available. If the app reaches the limit, Linux may close it and unsaved work may be lost. Some apps, such as Chrome and Flatpak apps, leave the limit when they start. NeroCore checks this and tells you. Linux only. See [the details](recovery.md#open-an-app-with-a-memory-limit).
 
 ## Tray
 
@@ -38,7 +78,7 @@ The tray runs as a separate lightweight process with no window or GPU context. I
 
 ## Graphics drivers
 
-On Linux computers with an Intel or AMD GPU and an NVIDIA GPU, the dashboard loads only Mesa's graphics driver when Mesa drives every display, which saves about 40 MiB. It restarts itself once at launch to do this. NVIDIA still loads when it drives a display, when you request it with `DRI_PRIME`, `__NV_PRIME_RENDER_OFFLOAD`, `__GLX_VENDOR_LIBRARY_NAME` or the `__EGL_VENDOR_LIBRARY_*` variables, or when **Load only the display GPU's driver** is off (`gpu_drivers = "all"`). If the window cannot start this way, the dashboard retries with every driver.
+On Linux computers with an Intel or AMD GPU and an NVIDIA GPU, the dashboard loads only Mesa's graphics driver when Mesa drives every display, which saves about 40 MiB. It restarts itself once at launch to do this. NVIDIA still loads when it drives a display, when you request it with `DRI_PRIME`, `__NV_PRIME_RENDER_OFFLOAD`, `__GLX_VENDOR_LIBRARY_NAME` or the `__EGL_VENDOR_LIBRARY_*` variables, or when **Load only the display GPU's driver** in Settings, under **Performance**, is off (`gpu_drivers = "all"`). If the window cannot start this way, the dashboard retries with every driver.
 
 ## Hotkey and export
 
@@ -46,7 +86,7 @@ The emergency hotkey and the tray's **Run configured recovery** send one request
 
 ## Diagnostics for a bug report
 
-**Copy diagnostics…** in Settings shows a text about NeroCore and this computer. You can read all of it before you copy it, and nothing is sent anywhere. `nerocore doctor --report` prints the same text.
+**Copy diagnostics…** in Settings, under **Help and about**, shows a text about NeroCore and this computer. You can read all of it before you copy it, and nothing is sent anywhere. `nerocore doctor --report` prints the same text.
 
 | In the text | Not in the text |
 | --- | --- |
