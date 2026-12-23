@@ -60,9 +60,11 @@ fn anchors(text: &str) -> Vec<String> {
 }
 
 fn links(text: &str) -> Vec<String> {
-    let parts = text.split("](").skip(1);
-    parts
-        .filter_map(|p| Some(p.split_once(')')?.0.to_owned()))
+    // Also `<img src="…">`, which can have a size.
+    [("](", ')'), ("src=\"", '"')]
+        .iter()
+        .flat_map(|(start, end)| text.split(start).skip(1).map(|p| p.split_once(*end)))
+        .filter_map(|p| Some(p?.0.to_owned()))
         .collect()
 }
 
@@ -138,12 +140,21 @@ fn every_link_in_the_documentation_leads_somewhere() {
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     assert!(count > 100, "only {count} links were found");
-    // Every document can be found from the first page.
-    let readme = read("README.md");
-    for doc in docs {
-        assert!(readme.contains(&format!("]({doc})")), "{doc}");
+    // Every document can be found from the first page or the list behind it.
+    let (readme, list) = (read("README.md"), read("docs/README.md"));
+    for doc in &docs {
+        let name = doc.strip_prefix("docs/").unwrap();
+        let found = links(&readme).contains(doc) || links(&list).iter().any(|l| l == name);
+        assert!(found, "{doc}");
     }
-    // It is part of every package.
-    let picture = fs::metadata(root().join("docs/dashboard.png")).unwrap();
-    assert!(picture.len() < 100_000);
+    // The pictures are part of every package.
+    for picture in docs.iter().filter(|d| d.ends_with(".png")) {
+        let size = fs::metadata(root().join(picture)).unwrap().len();
+        assert!(size < 100_000, "{picture} has {size} bytes");
+    }
+    let icon = read("packaging/linux/org.nerocore.NeroCore.svg");
+    assert!(
+        read("docs/logo.svg") == icon,
+        "docs/logo.svg is an old icon"
+    );
 }

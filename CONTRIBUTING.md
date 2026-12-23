@@ -16,7 +16,7 @@ Update Cargo.lock intentionally when dependencies change. Describe the test envi
 
 `cargo test -p nerocore-platform --test replay` runs synthetic traces only. `cargo test -p nerocore-cli --test docs` checks the links in the documentation. Links to files that are not installed with it must be full GitHub addresses.
 
-The picture in the README may show only made-up apps and numbers, never those of a real computer.
+The pictures in the README may show only made-up apps and numbers, never those of a real computer.
 
 ## Releases
 
