@@ -34,7 +34,7 @@ On Ubuntu 22.04 the dashboard was also opened once in Weston, a Wayland composit
 
 ### Tested desktops
 
-These tests followed the [testing checklist](testing-checklist.md) with development builds of the packages after 0.2.0. Every one of them ran in a virtual machine (KVM) with 4 CPUs, 4 GB of RAM, a screen of 1280 × 800 and software rendering. **No row is a real computer.** Reports from real computers are welcome.
+These tests followed the [testing checklist](testing-checklist.md) with development builds of the packages after 0.2.0. Every one of them ran in a virtual machine (KVM) with 4 CPUs, 4 GB of RAM, a screen of 1280 × 800 and software rendering. **No row is a real computer.** Step 9, a few normal days, does not apply to them, and the explanations in step 3 were opened on Fedora only. Reports from real computers are welcome.
 
 | System | Desktop | Session | systemd | Where, when | Result |
 | --- | --- | --- | --- | --- | --- |
@@ -52,7 +52,7 @@ What differs between the desktops:
 | --- | --- | --- | --- |
 | Tray icon | Yes, with the extension that Ubuntu includes | Yes | No. It needs the extension `gnome-shell-extension-appindicator`, which was not tested |
 | Tray icon after login | Yes | Yes | No, as above |
-| Desktop messages | Yes | Yes | Yes |
+| Desktop messages | Yes | Yes, but Plasma does not keep them in its list after they disappear | Yes |
 | Apps from the menu run in | Scopes. Files, Text Editor and the window of Terminal (Ptyxis) in `dbus.service` | Services, `app-ID@RANDOM.service`. Konsole in a scope with groups inside | Scopes. Files in `dbus.service`, GNOME Terminal in a slice of its own |
 | [Freeze guard](faq.md#which-of-my-apps-can-the-freeze-guard-end) under real memory pressure | Closed the program that filled the memory | The same, also with several processes, and without ending a protected program in the same service | Closed the program that filled the memory, on Wayland and X11 |
 | systemd-oomd | On by default | On by default | Not installed |

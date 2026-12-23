@@ -56,7 +56,7 @@ nerocore run --limit 64M -- sh -c 'head -c 200M /dev/zero | tail -c 200M >/dev/n
 - The terminal says that the job reached its limit, or most likely did.
 - Within a few seconds, a desktop message from **NeroCore** appears: **Linux ended a program**.
 
-Your desktop can show a message of its own first, such as **Application Stopped** on GNOME or **Memory Shortage Avoided** on KDE Plasma. This is normal, and your computer is not short of memory. NeroCore's message can also be gone after five seconds. You find it again in the list of messages: click the clock on GNOME, or the bell next to the clock on KDE Plasma.
+Your desktop can show a message of its own first, such as **Application Stopped** on GNOME or **Memory Shortage Avoided** on KDE Plasma. This is normal, and your computer is not short of memory. Look closely, because NeroCore's message can be gone after five seconds. On GNOME you find it again in the list that opens when you click the clock. KDE Plasma does not keep it.
 
 If there is none from NeroCore, check that "Do not disturb" is off, and wait two minutes before you try again.
 
