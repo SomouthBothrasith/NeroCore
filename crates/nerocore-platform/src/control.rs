@@ -49,6 +49,29 @@ pub struct GuardCandidate {
     pub scope: Option<String>,
 }
 
+/// The memory of one process, whoever runs it. Without allocations, because
+/// it is read during a shortage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuardUsage {
+    pub pid: u32,
+    pub uid: u32,
+    /// The kernel's short name, filled up with zeros. Untrusted, never stored.
+    pub name: [u8; 16],
+    /// Memory of its own in RAM and swap. Mapped files do not count, because
+    /// programs read them back whenever memory returns.
+    pub private_bytes: u64,
+    /// Shared memory it uses. Several processes can report the same memory.
+    pub shared_bytes: u64,
+}
+
+/// A process between a candidate and the program that started everything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuardAncestor {
+    pub executable: PathBuf,
+    pub parent_pid: u32,
+    pub start_ticks: u64,
+}
+
 /// What the freeze guard needs from the system. Tests replace the clock.
 pub trait GuardSystem: Send {
     fn now(&self) -> Duration;
@@ -62,6 +85,14 @@ pub trait GuardSystem: Send {
     /// application scopes. NeroCore, session services and system processes
     /// are never listed.
     fn candidates(&mut self, out: &mut Vec<GuardCandidate>) -> Result<(), String>;
+    /// Replace `out` with the memory of every process, until the time `until`
+    /// on the clock of [`GuardSystem::now`]. `false` if some are missing.
+    /// Processes that ended meanwhile and kernel threads do not count.
+    fn usage(&mut self, out: &mut Vec<GuardUsage>, until: Duration) -> bool;
+    /// One of the user's processes, whether or not it is a candidate. `None`
+    /// where the user's own programs end: at another user's process, the
+    /// systemd user manager or the first process. An error means unknown.
+    fn ancestor(&mut self, pid: u32) -> Result<Option<GuardAncestor>, String>;
     /// Keep the guard's code, the calling thread's working stack and the
     /// guard's buffers in RAM, within the user's lock limit. Returns the
     /// bytes locked, or why nothing was.
@@ -86,15 +117,36 @@ pub trait GuardSystem: Send {
     fn running(&mut self, id: ProcessIdentity) -> bool;
 }
 
+/// Whether the freeze guard could act now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GuardSupport {
+    /// At least one app runs that it could end.
+    Ready,
+    /// The system has what it needs, but no app runs that it could end.
+    Idle(String),
+    /// The system lacks something that it needs.
+    Missing(String),
+}
+
+impl GuardSupport {
+    /// Why it cannot act now.
+    pub fn problem(&self) -> Option<&str> {
+        match self {
+            Self::Ready => None,
+            Self::Idle(why) | Self::Missing(why) => Some(why),
+        }
+    }
+}
+
 pub trait Backend: Send {
     fn owner(&self) -> String;
     fn budget(&self, _: ProcessIdentity, _: Option<&Rule>) -> nerocore_engine::budget::Report {
         Default::default()
     }
     fn inspect(&mut self, id: ProcessIdentity) -> Result<Inspection, String>;
-    /// Why the freeze guard cannot act on this system, or `Ok` when it can.
-    fn guard_support(&self) -> Result<(), String> {
-        Err("The freeze guard is available on Linux only.".into())
+    /// Whether an app runs that the guard could end under `policy`.
+    fn guard_support(&self, _policy: &Policy) -> GuardSupport {
+        GuardSupport::Missing("The freeze guard is available on Linux only.".into())
     }
     fn execute(
         &mut self,

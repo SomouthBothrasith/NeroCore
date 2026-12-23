@@ -1,17 +1,23 @@
 mod control;
+mod incidents;
 mod lifecycle;
 mod output;
+mod run;
 
 use clap::{Parser, Subcommand};
-use nerocore_engine::metrics::{Metric, Unavailable};
+use nerocore_engine::{
+    diagnostics::report,
+    metrics::{Metric, Unavailable},
+};
 use nerocore_ipc::{
     Request, Response, Status,
     local::{connect, query},
-    read_response,
+    other_version, read_response,
 };
 use nerocore_platform::storage::{Paths, load};
 use serde_json::json;
 use std::{
+    ffi::OsString,
     io::{self, Write},
     path::Path,
     process::ExitCode,
@@ -63,8 +69,26 @@ enum Command {
     /// Inspect the local configuration file.
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Explain recorded memory shortages, also after a freeze and a restart.
+    /// Works without a running daemon. The records contain app names.
+    Incidents {
+        #[command(subcommand)]
+        command: Option<incidents::Command>,
+    },
     /// Diagnose configuration, IPC and collection health.
-    Doctor,
+    Doctor {
+        /// Print a text for a public bug report instead. It leaves out names
+        /// of people, computers, apps, files and folders.
+        #[arg(long)]
+        report: bool,
+    },
+    /// Run a command with a memory limit, so that a big job cannot use all of
+    /// the RAM. Linux only.
+    ///
+    /// Returns the command's exit code, or 128 plus the signal that ended it.
+    /// 125 means that NeroCore could not start it with the limit, 126 that
+    /// the command cannot be run and 127 that it was not found.
+    Run(run::Run),
 }
 
 #[derive(Subcommand)]
@@ -96,17 +120,24 @@ fn status(dir: &Path) -> io::Result<Box<Status>> {
 }
 
 fn live_error(e: io::Error) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::NotConnected,
-        format!("daemon unavailable ({e}). Check 'nerocore doctor' or run 'nerocore daemon start'"),
-    )
+    let text = if other_version(&e).is_some() {
+        outdated(&e)
+    } else {
+        format!("daemon unavailable ({e}). Check 'nerocore doctor' or run 'nerocore daemon start'")
+    };
+    io::Error::new(io::ErrorKind::NotConnected, text)
 }
 
-fn run(args: Args) -> io::Result<()> {
+/// What to do about a daemon of another version. The command asks first.
+fn outdated(e: &io::Error) -> String {
+    format!("{e} Run 'nerocore daemon restart'.")
+}
+
+fn run(command: Command, json: bool) -> io::Result<()> {
     let paths = Paths::discover()?;
     let dir = &paths.runtime;
-    let json = args.json;
-    match args.command {
+    match command {
+        Command::Run(_) => unreachable!("handled in main"),
         Command::Control(cmd) => control::run(dir, cmd, json),
         Command::History => {
             let Response::History(page) = query(dir, Request::History).map_err(live_error)? else {
@@ -136,6 +167,9 @@ fn run(args: Args) -> io::Result<()> {
             let mut stream = connect(dir, Request::Subscribe).map_err(live_error)?;
             loop {
                 let response = read_response(&mut stream).map_err(|e| {
+                    if other_version(&e).is_some() {
+                        return e;
+                    }
                     let message = format!("monitor disconnected ({e}). Run 'nerocore monitor' again after restarting the daemon.");
                     io::Error::new(io::ErrorKind::NotConnected, message)
                 })?;
@@ -151,7 +185,7 @@ fn run(args: Args) -> io::Result<()> {
             else {
                 return Err(io::Error::other("invalid scan response"));
             };
-            let limit = match args.command {
+            let limit = match command {
                 Command::Top { limit } => Some(limit as usize),
                 _ => None,
             };
@@ -201,17 +235,36 @@ fn run(args: Args) -> io::Result<()> {
                 }
             }
         }
+        Command::Incidents { command } => incidents::run(&paths, command, json),
         Command::Daemon(action) => lifecycle::manage(dir, action, json),
-        Command::Doctor => {
+        Command::Doctor { report: true } => {
+            let answer = status(dir);
+            let pid = answer.as_ref().ok().map(|s| s.pid);
+            let text = report(
+                &nerocore_platform::diagnostics::local(&paths, pid),
+                &nerocore_ipc::diagnostics(&answer),
+            );
+            if json {
+                output::json(&json!({ "report": text }))
+            } else {
+                write!(io::stdout(), "{text}")
+            }
+        }
+        Command::Doctor { report: false } => {
             let settings = load(&paths.config);
             let daemon = status(dir);
+            let reach = output::reach(settings.as_ref().ok());
+            // With no app open there is nothing to end, which is no fault.
+            let closed = reach.as_ref().is_some_and(|r| r.apps.is_empty());
             let healthy = settings.is_ok()
                 && daemon.as_ref().is_ok_and(|s| {
                     !s.config_fallback
                         && s.collection_error.is_none()
                         && s.scan_error.is_none()
                         && !output::stale(s)
-                        && !(s.guard.enabled && s.guard.unavailable.is_some())
+                        && !(s.guard.enabled
+                            && s.guard.unavailable.is_some()
+                            && !(s.guard.idle && closed))
                 });
             // Not part of the health check: a direct start is a normal setup.
             let service = daemon
@@ -221,12 +274,14 @@ fn run(args: Args) -> io::Result<()> {
             let direct_reason = (service == Some(false))
                 .then(nerocore_platform::daemon::direct_reason)
                 .flatten();
+            let copies = nerocore_platform::daemon::other_copies();
             if json {
                 output::json(&json!({
                     "healthy":healthy,"config":paths.config,"logs":paths.logs,"history":paths.history,
                     "socket":nerocore_ipc::local::path(dir),"config_error":settings.err().map(|e|e.to_string()),
                     "daemon":daemon.as_ref().ok(),"daemon_error":daemon.as_ref().err().map(|e|e.to_string()),
-                    "service":service,"direct_start_reason":direct_reason,
+                    "service":service,"direct_start_reason":direct_reason,"other_copies":copies,
+                    "guard_reach":output::reach_json(reach.as_ref()),
                 }))?;
             } else {
                 let mut out = io::stdout();
@@ -236,6 +291,13 @@ fn run(args: Args) -> io::Result<()> {
                     paths.config.display(),
                     nerocore_ipc::local::path(dir).display()
                 )?;
+                for copy in copies {
+                    writeln!(
+                        out,
+                        "Another copy of NeroCore is installed: {}. Remove one of them, because the wrong version can start.",
+                        copy.display()
+                    )?;
+                }
                 if let Err(e) = settings {
                     writeln!(out, "Invalid configuration: {e}")?;
                 }
@@ -250,9 +312,10 @@ fn run(args: Args) -> io::Result<()> {
                             "Native pressure events  {} · Process scan  {:?} · Error  {:?}",
                             s.native_pressure_events, s.process_age, s.scan_error
                         )?;
-                        output::guard(&s.guard, &mut out)?;
+                        output::guard(&s.guard, reach.as_ref(), &mut out)?;
                         output::killers(s, &mut out)?;
                     }
+                    Err(e) if other_version(e).is_some() => writeln!(out, "{}", outdated(e))?,
                     Err(e) => writeln!(
                         out,
                         "Daemon unavailable ({e}). Try 'nerocore daemon start'."
@@ -268,25 +331,57 @@ fn run(args: Args) -> io::Result<()> {
     }
 }
 
+fn report_error(message: &str, json: bool) {
+    if json {
+        eprintln!("{}", json!({"error":message}));
+    } else {
+        eprintln!("nerocore: {message}");
+    }
+}
+
+/// Exit code for wrong arguments. `run` keeps 2 for its command.
+fn usage_code(mut own: impl Iterator<Item = OsString>) -> u8 {
+    // The options before a subcommand take no values.
+    match own.find(|a| !a.as_encoded_bytes().starts_with(b"-")) {
+        Some(command) if command == "run" => run::FAILED,
+        _ => 2,
+    }
+}
+
 pub fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    if let Some(code) = nerocore_platform::linux::limit::gate() {
+        return code;
+    }
     let args = match Args::try_parse() {
         Ok(args) => args,
-        Err(e) if e.use_stderr() && std::env::args_os().any(|a| a == "--json") => {
-            eprintln!("{}", json!({"error":e.to_string()}));
-            return ExitCode::from(2);
+        Err(e) if e.use_stderr() => {
+            // Arguments after `--` belong to the command of `run`.
+            let own = || std::env::args_os().skip(1).take_while(|a| a != "--");
+            if own().any(|a| a == "--json") {
+                report_error(&e.to_string(), true);
+            } else {
+                let _ = e.print();
+            }
+            return ExitCode::from(usage_code(own()));
         }
         Err(e) => e.exit(),
     };
     let json = args.json;
-    match run(args) {
+    if let Command::Run(args) = args.command {
+        return run::run(args, json);
+    }
+    match run(args.command, json) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => {
-            if json {
-                eprintln!("{}", json!({"error":e.to_string()}));
+            // Any command can be the first one after an update.
+            let e = if other_version(&e).is_some() {
+                live_error(e)
             } else {
-                eprintln!("nerocore: {e}");
-            }
+                e
+            };
+            report_error(&e.to_string(), json);
             ExitCode::from(match e.kind() {
                 io::ErrorKind::NotConnected => 3,
                 io::ErrorKind::Interrupted => 4,

@@ -1,0 +1,46 @@
+name: Something does not work
+description: Report a problem with NeroCore
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping. Simple words are fine, and you do not need perfect English.
+
+        **This page is public.** Do not write your name, passwords or other private things here. Look at screenshots before you add them, because they can show the names of your apps.
+
+        The [questions and answers](https://github.com/SomouthBothrasith/NeroCore/blob/main/docs/faq.md) may already help you.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: What did you do, and what did you see? What did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it too?
+      description: Write the steps, if you know them.
+      placeholder: |
+        1. Open the Processes page
+        2. Select an app
+        3. ...
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: |
+        In the desktop app, open Settings and select "Copy diagnostics…". Or run `nerocore doctor --report` in a terminal. Paste the text here.
+        It should have no names of people, computers, apps, files or folders. **Read it before you send it**, and remove everything that you do not want to share.
+        If NeroCore does not start, write the version and your Linux system instead.
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Private data
+      options:
+        - label: I read my text and the diagnostics. There is no private data in them.
+          required: true

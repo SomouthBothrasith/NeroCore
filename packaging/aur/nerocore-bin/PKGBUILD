@@ -1,0 +1,41 @@
+# Maintainer: NeroCore contributors <SomouthBothrasith@users.noreply.github.com>
+# Upstream keeps this file in packaging/aur. update.sh sets the version and checksums.
+
+pkgname=nerocore-bin
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Memory pressure monitor with a desktop dashboard (release build)'
+arch=('x86_64')
+url='https://github.com/SomouthBothrasith/NeroCore'
+license=('MIT')
+# The programs link the first three. The dashboard opens the libraries on the
+# next two lines while it starts, so tools such as namcap do not see them.
+depends=('dbus' 'glibc>=2.35' 'libgcc'
+         'libglvnd' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'libxkbcommon'
+         'libxkbcommon-x11' 'libxrender' 'wayland'
+         'hicolor-icon-theme')
+optdepends=('notification-daemon: show warnings, if your desktop has no notifications of its own')
+provides=("nerocore=$pkgver")
+conflicts=('nerocore')
+# The programs stay exactly those of the release. BUILDINFO has their checksums.
+options=('!strip' '!debug')
+install=$pkgname.install
+source=("$url/releases/download/v$pkgver/nerocore-$pkgver-x86_64-unknown-linux-gnu.tar.gz")
+sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
+
+package() {
+    cd "nerocore-$pkgver-x86_64-unknown-linux-gnu"
+    install -Dm755 -t "$pkgdir/usr/bin" bin/nerocore{,-agent,-daemon,-gui}
+    install -Dm644 -t "$pkgdir/usr/share/man/man1" share/man/man1/*.1
+    install -d "$pkgdir/usr/share/doc" "$pkgdir/usr/share/licenses/$pkgname"
+    cp -r --no-preserve=mode share/doc/nerocore "$pkgdir/usr/share/doc/nerocore"
+    mv "$pkgdir/usr/share/doc/nerocore/THIRD-PARTY-LICENSES.txt" "$pkgdir/usr/share/licenses/$pkgname/"
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" share/doc/nerocore/LICENSE
+
+    install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" share/icons/hicolor/scalable/apps/*.svg
+    install -Dm644 -t "$pkgdir/usr/share/applications" share/applications/org.nerocore.NeroCore.desktop
+    install -Dm644 -t "$pkgdir/usr/lib/systemd/user" share/systemd/user/nerocore.service
+    sed -i -e 's|@BINDIR@|/usr/bin|g' -e 's|@ICON@|org.nerocore.NeroCore|g' \
+        "$pkgdir/usr/share/applications/org.nerocore.NeroCore.desktop" \
+        "$pkgdir/usr/lib/systemd/user/nerocore.service"
+}

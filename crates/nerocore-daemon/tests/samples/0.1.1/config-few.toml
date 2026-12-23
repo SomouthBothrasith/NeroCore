@@ -1,0 +1,71 @@
+version = 1
+
+[monitor]
+normal_interval_ms = 2000
+elevated_interval_ms = 1000
+high_interval_ms = 500
+critical_interval_ms = 250
+emergency_interval_ms = 250
+process_interval_ms = 15000
+
+[pressure]
+elevated_percent = 75
+high_percent = 85
+critical_percent = 92
+emergency_percent = 97
+hysteresis_percent = 5
+sustain_ms = 2000
+recovery_seconds = 5
+
+[growth]
+windows_minutes = [
+    1,
+    5,
+    15,
+    30,
+    60,
+]
+minimum_growth_mib = 32
+
+[automation]
+paused = false
+enabled = false
+dry_run = true
+allow_termination = false
+cooldown_seconds = 60
+grace_seconds = 15
+max_actions = 3
+window_seconds = 300
+
+[guard]
+enabled = false
+dry_run = false
+term_percent = 4
+kill_percent = 2
+swap_percent = 10
+term_wait_seconds = 5
+max_actions = 3
+window_seconds = 600
+
+[policy]
+rules = []
+protected = ["/opt/sample/editor"]
+
+[history]
+enabled = true
+retention_days = 7
+max_storage_mb = 50
+
+[notifications]
+enabled = false
+cooldown_seconds = 120
+
+[ui]
+low_resource = false
+theme = "dark"
+start_minimized = false
+close_to_tray = true
+tray = true
+launch_at_login = false
+hotkey = ""
+gpu_drivers = "display"

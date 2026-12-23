@@ -1,0 +1,6 @@
+{"unix_seconds":1760000101,"event":"WarningQueued","level":"High","before_bytes":null,"available_bytes":2147483648,"utilization_bps":8750}
+{"unix_seconds":1760000102,"event":"WarningDelivered","level":"High","before_bytes":null,"available_bytes":2147483648,"utilization_bps":8750}
+{"unix_seconds":1760000110,"event":{"BudgetWarning":{"target":{"pid":4242,"start_ticks":1000}}},"level":"High","before_bytes":5368709120,"available_bytes":2147483648,"utilization_bps":8750}
+{"unix_seconds":1760000120,"event":"WarningFailed","level":"Critical","before_bytes":null,"available_bytes":1073741824,"utilization_bps":9375}
+{"unix_seconds":1760000131,"event":{"KernelKills":{"count":3}},"level":"Emergency","before_bytes":null,"available_bytes":268435456,"utilization_bps":9843}
+{"unix_seconds":1760000140,"event":"FollowUp","level":"Normal","before_bytes":268435456,"available_bytes":8589934592,"utilization_bps":5000}

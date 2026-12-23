@@ -1,5 +1,5 @@
 use super::{Lifecycle, live_error, output, status};
-use nerocore_ipc::{Request, Response, local::query};
+use nerocore_ipc::other_version;
 use std::{
     io::{self, IsTerminal, Write},
     path::Path,
@@ -33,19 +33,18 @@ fn stop(dir: &Path, yes: bool) -> io::Result<()> {
             ));
         }
     }
-    if query(dir, Request::Stop).map_err(live_error)? != Response::Stopping {
-        return Err(io::Error::other("stop was not acknowledged"));
-    }
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while nerocore_ipc::local::running(dir)? {
-        wait(deadline)?;
-    }
-    Ok(())
+    nerocore_ipc::stop(dir, Duration::from_secs(10)).map_err(|e| match e.kind() {
+        io::ErrorKind::TimedOut => e,
+        _ => live_error(e),
+    })
 }
 
 fn start(dir: &Path) -> io::Result<u32> {
-    if let Ok(s) = status(dir) {
-        return Ok(s.pid);
+    match status(dir) {
+        Ok(s) => return Ok(s.pid),
+        // A second daemon could not start beside it.
+        Err(e) if other_version(&e).is_some() => return Err(e),
+        Err(_) => {}
     }
     let mut daemon = nerocore_platform::daemon::start(|_| {})?;
     let deadline = Instant::now() + Duration::from_secs(10);

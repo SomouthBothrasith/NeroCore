@@ -26,6 +26,8 @@ ksni = { version = "0.3", features = ["blocking"] }
 x11rb = "0.13"
 # glibc's allocator controls, which rustix does not wrap.
 libc = "0.2"
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+dbus = "0.9"
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 

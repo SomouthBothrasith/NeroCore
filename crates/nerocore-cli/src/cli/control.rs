@@ -6,7 +6,7 @@ use nerocore_engine::{
 };
 use nerocore_ipc::{Operation, Request, Response, Target, local::query};
 use std::{
-    io::{self, IsTerminal, Write},
+    io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -158,7 +158,7 @@ fn action(s: &str) -> Result<Action, String> {
         _ => Err("expected release, pause, close, terminate or enforce".into()),
     }
 }
-fn confirm(risk: &str, yes: bool) -> io::Result<()> {
+pub(super) fn confirm(risk: &str, yes: bool) -> io::Result<()> {
     if yes {
         return Ok(());
     }
@@ -205,11 +205,32 @@ fn call(dir: &Path, op: Operation) -> io::Result<Response> {
     query(dir, Request::Control(Box::new(op)))
 }
 
+/// Why protecting `path` may not protect what the user means. Protection goes
+/// by the program that runs, and many commands are scripts that start another.
+fn protection_note(path: &Path) -> Option<String> {
+    let mut start = [0; 2];
+    let what = match std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut start)) {
+        Ok(()) if &start == b"#!" => "is a script. The program that it starts is not protected",
+        Err(e) if e.kind() == io::ErrorKind::NotFound => "does not exist",
+        _ => return None,
+    };
+    Some(format!(
+        "{} {what}. Use the path of the running program from 'nerocore processes --json'.",
+        path.display()
+    ))
+}
+
+/// The settings the daemon holds.
+fn settings(dir: &Path) -> io::Result<Box<nerocore_engine::config::Config>> {
+    match call(dir, Operation::Settings)? {
+        Response::Settings(current) => Ok(current),
+        _ => Err(io::Error::other("invalid settings response")),
+    }
+}
+
 /// Edit the guard settings the daemon holds, confirming any loosening.
 fn guard(dir: &Path, command: Guard) -> io::Result<Operation> {
-    let Response::Settings(current) = call(dir, Operation::Settings)? else {
-        return Err(io::Error::other("invalid settings response"));
-    };
+    let current = settings(dir)?;
     let mut next = current.clone();
     let g = &mut next.guard;
     let yes = match command {
@@ -260,10 +281,13 @@ pub fn run(dir: &Path, command: Command, json: bool) -> io::Result<()> {
         Command::Audit => Operation::Audit,
         Command::Guard(Guard::Show) => {
             let status = super::status(dir)?;
+            let reach = output::reach(Some(&*settings(dir)?));
             if json {
-                return output::json(&status.guard);
+                let mut shown = serde_json::to_value(&status.guard)?;
+                shown["reach"] = output::reach_json(reach.as_ref());
+                return output::json(&shown);
             }
-            return output::guard(&status.guard, &mut io::stdout().lock());
+            return output::guard(&status.guard, reach.as_ref(), &mut io::stdout().lock());
         }
         Command::Guard(g) => guard(dir, g)?,
         Command::Budget { pid } => Operation::Budget {
@@ -387,7 +411,27 @@ pub fn run(dir: &Path, command: Command, json: bool) -> io::Result<()> {
         }
         Command::Recover { .. } => return Err(io::Error::other("specify --pid or use --dry-run")),
     };
+    let protected = match &op {
+        Operation::Protect {
+            path,
+            protected: true,
+            ..
+        } => std::slice::from_ref(path),
+        Operation::Add { rule, .. } if rule.protected => &rule.executables,
+        _ => &[],
+    };
+    let notes: Vec<_> = protected
+        .iter()
+        .filter_map(|p| protection_note(p))
+        .collect();
     let response = call(dir, op)?;
+    for note in notes {
+        if json {
+            eprintln!("{}", serde_json::json!({"warning": note}));
+        } else {
+            eprintln!("nerocore: {note}");
+        }
+    }
     let mut out = io::stdout();
     match response {
         Response::History(page) => output::history(page, json),
@@ -457,7 +501,8 @@ pub fn run(dir: &Path, command: Command, json: bool) -> io::Result<()> {
                     &serde_json::json!({"guard":config.guard,"status":status.guard}),
                 );
             }
-            output::guard(&status.guard, &mut out)
+            let reach = output::reach(Some(&config));
+            output::guard(&status.guard, reach.as_ref(), &mut out)
         }
         Response::Budget(report) => {
             if json {
@@ -481,5 +526,21 @@ pub fn run(dir: &Path, command: Command, json: bool) -> io::Result<()> {
             )
         }
         _ => Err(io::Error::other("invalid policy response")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protecting_a_script_or_a_missing_file_is_not_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app");
+        assert!(protection_note(&path).unwrap().contains("does not exist"));
+        std::fs::write(&path, "#!/bin/sh\nexec /opt/app/app\n").unwrap();
+        assert!(protection_note(&path).unwrap().contains("is a script"));
+        std::fs::write(&path, "\x7fELF").unwrap();
+        assert_eq!(protection_note(&path), None);
     }
 }

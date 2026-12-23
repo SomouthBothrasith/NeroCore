@@ -1,5 +1,6 @@
 mod automation;
 mod client;
+mod closing;
 mod dashboard;
 mod dialogs;
 #[cfg(target_os = "linux")]
@@ -12,15 +13,26 @@ mod instance;
 #[cfg(windows)]
 #[path = "instance_windows.rs"]
 mod instance;
+#[cfg(target_os = "linux")]
+mod libraries;
+mod look;
 mod memory;
+#[cfg(target_os = "linux")]
+mod open;
 mod processes;
 mod ram;
+mod records;
 mod seal;
 mod settings;
 mod tray;
+mod unsaved;
+mod update;
+mod verdict;
+mod welcome;
 use client::{Client, Job, Message};
 use eframe::egui::{self, Color32 as Color, RichText as Text, Ui, Vec2};
 use egui_phosphor::regular as icon;
+use look::{Palette, fonts, style};
 use nerocore_engine::{
     breakdown::Kind,
     config::{Config, Theme},
@@ -69,111 +81,10 @@ fn growth(v: Option<i64>) -> String {
 fn rgb(n: u32) -> Color {
     Color::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)
 }
-#[derive(Clone, Copy)]
-struct Palette {
-    bg: Color,
-    side: Color,
-    card: Color,
-    raised: Color,
-    border: Color,
-    text: Color,
-    dim: Color,
-    blue: Color,
-    green: Color,
-    yellow: Color,
-    red: Color,
-    /// The groups of RAM in the order of [`Kind`]. Every pair stays apart for
-    /// people with red-green colour blindness, which a test checks.
-    ram: [Color; 8],
-}
-impl Palette {
-    fn new(light: bool) -> Self {
-        let [
-            bg,
-            side,
-            card,
-            raised,
-            border,
-            text,
-            dim,
-            blue,
-            green,
-            yellow,
-            red,
-        ] = if light {
-            [
-                0xf2f5fa, 0xffffff, 0xffffff, 0xe6edfa, 0xd5dce8, 0x182133, 0x536177, 0x315dc4,
-                0x08744c, 0x966000, 0xb92740,
-            ]
-        } else {
-            [
-                0x101114, 0x15171b, 0x1b1e24, 0x252b37, 0x30343d, 0xf1f3f5, 0xa5adba, 0x86a7ff,
-                0x42d392, 0xf5bd4a, 0xff747e,
-            ]
-        }
-        .map(rgb);
-        let ram = if light {
-            [
-                0x315dc4, 0x21763c, 0x58290a, 0xa09600, 0x4e186c, 0x913f82, 0xc9d1de, 0x7b8798,
-            ]
-        } else {
-            [
-                0x86a7ff, 0x89da9b, 0x9d5c36, 0xe7bf4a, 0x8754ab, 0xb76c84, 0x4a5160, 0x99a2b0,
-            ]
-        }
-        .map(rgb);
-        Self {
-            bg,
-            side,
-            card,
-            raised,
-            border,
-            text,
-            dim,
-            blue,
-            green,
-            yellow,
-            red,
-            ram,
-        }
-    }
-    fn ram(self, kind: Kind) -> Color {
-        self.ram[kind as usize]
-    }
-    fn pressure(self, l: Level) -> Color {
-        match l {
-            Level::Normal => self.green,
-            Level::High | Level::Elevated => self.yellow,
-            _ => self.red,
-        }
-    }
-    fn card(self) -> egui::Frame {
-        egui::Frame::new()
-            .fill(self.card)
-            .inner_margin(16)
-            .corner_radius(10)
-            .stroke((1., self.border))
-    }
-    fn paint(self, ctx: &egui::Context, light: bool) {
-        let mut v = if light {
-            egui::Visuals::light()
-        } else {
-            egui::Visuals::dark()
-        };
-        v.panel_fill = self.bg;
-        v.window_fill = self.card;
-        v.extreme_bg_color = self.bg;
-        v.faint_bg_color = self.raised;
-        v.widgets.inactive.bg_fill = self.raised;
-        v.widgets.inactive.weak_bg_fill = self.raised;
-        v.widgets.noninteractive.bg_stroke.color = self.border;
-        v.override_text_color = Some(self.text);
-        v.selection.bg_fill = self.blue.gamma_multiply(0.23);
-        v.selection.stroke.color = self.blue;
-        v.hyperlink_color = self.blue;
-        ctx.set_visuals(v);
-    }
-}
+/// The room for the scroll bar at the right edge of a page.
+const BAR: f32 = 12.;
+/// The width of the rail with the pages.
+const RAIL: f32 = 84.;
 const NAV: [(&str, &str); 5] = [
     (icon::SQUARES_FOUR, "Dashboard"),
     (icon::STACK, "Processes"),
@@ -192,9 +103,15 @@ const USAGE: &str =
   --login         Start monitoring and the desktop integrations configured for login
   --run-recovery  Ask the daemon to run the configured recovery policy now, then exit.
                   Bind this to a compositor shortcut where global hotkeys are unavailable.
-  --quit          Close this user's dashboard and desktop agent. Monitoring continues.";
+  --quit          Close this user's dashboard and desktop agent. Monitoring continues.
+  --version       Print the version";
 
 pub fn main() -> ExitCode {
+    // This program becomes the apps that it opens with a limit.
+    #[cfg(target_os = "linux")]
+    if let Some(code) = nerocore_platform::linux::limit::gate() {
+        return code;
+    }
     memory::tune();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let paths = match Paths::discover() {
@@ -214,6 +131,10 @@ pub fn main() -> ExitCode {
         ["--quit"] => quit_desktop(&paths.runtime),
         ["--help" | "-h"] => {
             println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        ["--version" | "-V"] => {
+            println!("nerocore-gui {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         _ => {
@@ -292,6 +213,7 @@ fn run_agent(paths: &Paths, open: bool) -> ExitCode {
     tray::run(paths, open)
 }
 
+const AGENT_USAGE: &str = "Usage: nerocore-agent [--tray | --open | --help | --version]\n\nShows the tray icon. 'nerocore-gui --tray' starts it. --open also opens the\ndashboard.";
 pub fn agent() -> ExitCode {
     memory::tune();
     let mut args = std::env::args_os().skip(1);
@@ -299,8 +221,16 @@ pub fn agent() -> ExitCode {
         (None, None) => false,
         (Some(a), None) if a == "--tray" => false,
         (Some(a), None) if a == "--open" => true,
+        (Some(a), None) if a == "--help" || a == "-h" => {
+            println!("{AGENT_USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        (Some(a), None) if a == "--version" || a == "-V" => {
+            println!("nerocore-agent {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
         _ => {
-            eprintln!("Usage: nerocore-agent [--tray | --open]");
+            eprintln!("{AGENT_USAGE}");
             return ExitCode::from(2);
         }
     };
@@ -449,27 +379,38 @@ fn open_dashboard(paths: &Paths, minimized: bool, page: Option<usize>) -> ExitCo
     if wants_agent(&config) {
         ensure_agent(&paths.runtime);
     }
+    #[cfg(target_os = "linux")]
+    if let Some(e) = libraries::missing() {
+        eprintln!("nerocore-gui: {e}");
+        return ExitCode::FAILURE;
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("NeroCore")
             .with_app_id("org.nerocore.NeroCore")
             .with_icon(Arc::new(window_icon()))
-            .with_inner_size([1120., 764.])
-            .with_min_inner_size([640., 480.]),
+            .with_inner_size(WINDOW)
+            .with_min_inner_size(SMALLEST),
         ..Default::default()
     };
     let runtime = paths.runtime.clone();
+    let incidents = paths.incidents.clone();
+    // Whoever asked for a page came for that page.
+    let welcome = (page.is_none() && welcome::wanted(paths))
+        .then(|| welcome::View::new(welcome::seen_file(paths)));
     let result = eframe::run_native(
         "NeroCore",
         options,
         Box::new(move |cc| {
             let _ = waker.set(cc.egui_ctx.clone());
             style(&cc.egui_ctx);
-            let client = Client::new(cc.egui_ctx.clone(), runtime.clone());
+            let client = Client::new(cc.egui_ctx.clone(), runtime.clone(), incidents);
             let mut app = App::new(client, config, runtime);
             app.page = page.unwrap_or_default();
             app.commands = Some(commands);
             app.minimize_once = minimized;
+            app.fit_once = true;
+            app.welcome = welcome;
             Ok(Box::new(app))
         }),
     );
@@ -508,35 +449,6 @@ fn window_icon() -> egui::IconData {
     }
 }
 
-/// Install the fonts. Doing it again empties the font atlas and the text
-/// layout cache, which the next frames refill with the glyphs they draw.
-fn fonts(ctx: &egui::Context, generation: u32) {
-    // egui ignores identical definitions. Alternate the internal face name
-    // so the next frame discards both the atlas and cached text layouts.
-    let name = if generation.is_multiple_of(2) {
-        "Ubuntu"
-    } else {
-        "Ubuntu-Light"
-    };
-    let mut fonts = egui::FontDefinitions::empty();
-    let text = egui::FontData::from_static(epaint_default_fonts::UBUNTU_LIGHT);
-    fonts.font_data.insert(name.into(), text.into());
-    for family in fonts.families.values_mut() {
-        family.push(name.into());
-    }
-    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-    ctx.set_fonts(fonts);
-}
-
-fn style(ctx: &egui::Context) {
-    fonts(ctx, 0);
-    ctx.all_styles_mut(|s| {
-        s.spacing.item_spacing = Vec2::new(10., 9.);
-        s.spacing.button_padding = Vec2::new(10., 6.);
-        s.animation_time = 0.08;
-    });
-}
-
 fn fresh(s: &Status, elapsed: Duration) -> bool {
     s.collection_error.is_none()
         && s.sample_age.is_some_and(|age| {
@@ -544,11 +456,31 @@ fn fresh(s: &Status, elapsed: Duration) -> bool {
         })
 }
 
+const CONNECTING: &str = "Connecting to daemon…";
+
+/// When the banner stops being true and goes away by itself. Without this it
+/// stays until it is dismissed or replaced.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outdated {
+    /// Monitoring was asked to start. Any answer ends this.
+    Started,
+    /// Monitoring does not run. The daemon with this PID was asked to stop and
+    /// can answer a little longer.
+    Running(Option<u32>),
+    /// It was only good news, with nothing to read again.
+    After(Instant),
+}
+
+/// How long good news stays.
+const NEWS: Duration = Duration::from_secs(6);
+
 struct App {
     client: Client,
     runtime: PathBuf,
     commands: Option<Receiver<String>>,
     minimize_once: bool,
+    /// The new window was not yet compared with the screen.
+    fit_once: bool,
     page: usize,
     p: Palette,
     light: bool,
@@ -566,16 +498,42 @@ struct App {
     draft_base: u64,
     banner: String,
     failed: bool,
+    outdated: Option<Outdated>,
     offline: String,
+    /// Set while the daemon that runs has another version.
+    update: Option<update::Step>,
     dialog: Option<dialogs::Dialog>,
+    /// The user chose to close the window without saving.
+    leaving: bool,
     decisions: Vec<Decision>,
     budget: Option<(ProcessIdentity, nerocore_engine::budget::Report)>,
     procs: processes::View,
     hist: history::View,
     prefs: settings::View,
     ram: ram::View,
+    records: records::View,
+    #[cfg(target_os = "linux")]
+    open: open::View,
+    /// Only for a new user.
+    welcome: Option<welcome::View>,
     release: memory::Release,
 }
+/// The size of a new window without its title bar, and the smallest one.
+const WINDOW: [f32; 2] = [1120., 764.];
+const SMALLEST: [f32; 2] = [640., 480.];
+/// Room for the title bar and the panels of the desktop. A window cannot ask
+/// how large they are. On KDE Plasma they need 76 points, and the window keeps
+/// its middle when it gets smaller, so only half of the difference counts.
+const AROUND: f32 = 150.;
+
+/// A smaller size for a window that would reach under a panel.
+fn fitting(window: Vec2, screen: Vec2) -> Option<Vec2> {
+    let room = Vec2::new(screen.x, screen.y - AROUND).max(SMALLEST.into());
+    let size = window.min(room);
+    // A screen without a size says nothing.
+    (screen.min_elem() > 1. && size != window).then_some(size)
+}
+
 impl App {
     fn new(client: Client, c: Config, runtime: PathBuf) -> Self {
         let light = c.ui.theme == Theme::Light;
@@ -584,6 +542,7 @@ impl App {
             runtime,
             commands: None,
             minimize_once: false,
+            fit_once: false,
             page: 0,
             p: Palette::new(light),
             light,
@@ -601,14 +560,21 @@ impl App {
             draft: c,
             banner: String::new(),
             failed: false,
-            offline: "Connecting to daemon…".into(),
+            outdated: None,
+            offline: CONNECTING.into(),
+            update: None,
             dialog: None,
+            leaving: false,
             decisions: Vec::new(),
             budget: None,
             procs: processes::View::new(),
             hist: history::View::new(),
             prefs: settings::View::new(),
             ram: Default::default(),
+            records: Default::default(),
+            #[cfg(target_os = "linux")]
+            open: Default::default(),
+            welcome: None,
             release: memory::Release::new(Instant::now()),
         }
     }
@@ -622,6 +588,27 @@ impl App {
     fn notify(&mut self, text: impl Into<String>, failed: bool) {
         self.banner = text.into();
         self.failed = failed;
+        self.outdated = None;
+    }
+    /// Good news that goes away by itself.
+    fn news(&mut self, text: &str) {
+        self.notify(text, false);
+        self.outdated = Some(Outdated::After(Instant::now() + NEWS));
+    }
+    /// Start or restart monitoring. The banner goes away by itself when the
+    /// daemon answers, and an error replaces it.
+    fn begin(&mut self, job: Job) {
+        let text = match job {
+            Job::Restart => "Restarting monitoring…",
+            _ => "Starting monitoring…",
+        };
+        self.notify(text, false);
+        self.outdated = Some(Outdated::Started);
+        self.act(job);
+    }
+    /// Whether monitoring was asked to start and did not answer yet.
+    fn starting(&self) -> bool {
+        self.outdated == Some(Outdated::Started)
     }
     fn act(&mut self, job: Job) {
         if self.client.jobs.try_send(job).is_err() {
@@ -633,6 +620,7 @@ impl App {
     }
     fn refresh(&mut self) {
         self.ram.refresh();
+        let _ = self.client.records.try_send(records::Ask::Read);
         self.act(Job::Refresh);
     }
     fn operate(&mut self, op: Operation) {
@@ -731,8 +719,16 @@ impl App {
                     self.decisions.clear();
                     self.ram.restarted();
                 }
+                if let Some(outdated) = self.outdated
+                    && outdated != Outdated::Running(Some(s.pid))
+                    && !matches!(outdated, Outdated::After(_))
+                {
+                    self.outdated = None;
+                    self.banner.clear();
+                }
                 self.received = Instant::now();
                 self.offline.clear();
+                self.update = None;
                 if let Some(value) = s.latest.and_then(|x| val(x.data.utilization_bps))
                     && s.collection_error.is_none()
                 {
@@ -755,8 +751,19 @@ impl App {
                 self.generation += 1;
                 self.scan = Some(p);
             }
+            Message::Records(r) => {
+                self.records.receive(r);
+                self.release.after_work(Instant::now());
+            }
             Message::Memory(at, answer) => self.ram.receive(at, answer),
-            Message::Offline(s) => self.offline = s,
+            Message::Offline(s) => {
+                self.offline = s;
+                self.update = None;
+            }
+            Message::OtherVersion(s) => {
+                self.offline = s;
+                self.update.get_or_insert(update::Step::Offer);
+            }
             Message::Budget(target, report) => {
                 if self.procs.selected == Some(target.identity)
                     && self.scan.as_ref().is_some_and(|s| {
@@ -778,14 +785,10 @@ impl App {
                     self.draft_base = self.saved.fingerprint();
                     self.budget = None;
                     self.light = self.saved.ui.theme == Theme::Light;
-                    let note = settings::apply_desktop(&old, &self.saved, &self.runtime);
-                    self.notify(
-                        match note {
-                            Some(n) => format!("Saved. {n}"),
-                            None => "Saved".into(),
-                        },
-                        false,
-                    );
+                    match settings::apply_desktop(&old, &self.saved, &self.runtime) {
+                        Some(n) => self.notify(format!("Saved. {n}"), false),
+                        None => self.news("Saved"),
+                    }
                 }
                 Ok(Response::Rules { policy, automation }) => {
                     let mut c = self.saved.clone();
@@ -794,7 +797,7 @@ impl App {
                     let edited = self.draft != self.saved;
                     self.adopt(c);
                     if !edited {
-                        self.notify("Saved", false);
+                        self.news("Saved");
                     }
                 }
                 Ok(Response::Decisions(d)) => {
@@ -818,10 +821,20 @@ impl App {
                     self.notify(summary, false);
                     self.decisions = d;
                 }
-                Ok(Response::Stopping) => self.notify("Monitoring stopped.", false),
+                Ok(Response::Stopping) => {
+                    self.notify("Monitoring stopped.", false);
+                    let pid = self.status.as_ref().map(|s| s.pid);
+                    self.outdated = Some(Outdated::Running(pid));
+                }
                 Ok(Response::Error(e)) => self.notify(e, true),
                 Ok(_) => {}
-                Err(e) => self.notify(e, true),
+                Err(e) => {
+                    let starting = self.starting();
+                    self.notify(e, true);
+                    if starting {
+                        self.outdated = Some(Outdated::Running(None));
+                    }
+                }
             },
         }
     }
@@ -849,13 +862,24 @@ impl App {
                 }
             }
         }
+        // The screen is known only once the window is on it.
+        if self.fit_once
+            && let Some(screen) = ctx.input(|i| i.viewport().monitor_size)
+        {
+            self.fit_once = false;
+            let view = ctx.input(|i| i.viewport().clone());
+            let placed = view.maximized == Some(true) || view.fullscreen == Some(true);
+            if let Some(size) = fitting(ctx.content_rect().size(), screen).filter(|_| !placed) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+            }
+        }
         if std::mem::take(&mut self.minimize_once) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
         let p = Palette::new(self.light);
         self.p = p;
         p.paint(ctx, self.light);
-        let compact = ctx.content_rect().width() < 880.;
+        let compact = look::compact(ctx);
         let typing = ctx.memory(|m| m.focused().is_some()) && ctx.wants_keyboard_input();
         for (i, k) in [
             egui::Key::Num1,
@@ -879,176 +903,256 @@ impl App {
             self.status.as_ref().filter(|_| online).map_or(0, |s| s.pid),
             std::sync::atomic::Ordering::Relaxed,
         );
-        egui::SidePanel::left("nav")
-            .exact_width(if compact { 67. } else { 194. })
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(p.side)
-                    .inner_margin(10)
-                    .stroke((1., p.border)),
-            )
-            .show(ctx, |ui| {
-                ui.add_space(10.);
-                ui.horizontal(|ui| {
-                    ui.add_space(4.);
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(30.), egui::Sense::hover());
-                    seal::paint(ui.painter(), rect.center(), 15., ui.visuals().dark_mode);
-                    if !compact {
-                        ui.label(Text::new("NeroCore").strong().size(20.));
-                    }
-                });
-                ui.add_space(25.);
-                for (i, (ic, name)) in NAV.iter().enumerate() {
-                    let selected = self.page == i;
-                    let text = if compact {
-                        ic.to_string()
-                    } else {
-                        format!("{ic}   {name}")
-                    };
-                    let btn = egui::Button::new(
-                        Text::new(text)
-                            .size(if compact { 21. } else { 16. })
-                            .color(if selected { p.blue } else { p.dim }),
-                    )
-                    .fill(if selected {
-                        p.raised
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .corner_radius(7.);
-                    if ui
-                        .add_sized([ui.available_width(), 41.], btn)
-                        .on_hover_text(format!("{name}   Ctrl+{}", i + 1))
-                        .clicked()
-                    {
-                        self.page = i;
-                    }
-                }
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                    ui.add_space(8.);
-                    let label = if online { "Connected" } else { "Offline" };
-                    ui.colored_label(
-                        if online { p.green } else { p.yellow },
-                        if compact {
-                            icon::CIRCLE.into()
-                        } else {
-                            format!("{}  {label}", icon::CIRCLE)
-                        },
-                    );
-                    if !compact {
-                        ui.colored_label(p.dim, "Monitoring daemon");
-                    }
-                    ui.separator();
-                    if ui
-                        .button(if self.light { icon::MOON } else { icon::SUN })
-                        .on_hover_text("Switch theme")
-                        .clicked()
-                    {
-                        let mut c = self.saved.clone();
-                        c.ui.theme = if self.light {
-                            Theme::Dark
-                        } else {
-                            Theme::Light
-                        };
-                        self.light = !self.light;
-                        if self.draft != self.saved {
-                            self.draft.ui.theme = c.ui.theme;
-                            self.notify(
-                                "Theme changed in the draft. Save in Settings to keep it.",
-                                false,
-                            );
-                        } else if online {
-                            self.save(c, self.saved.fingerprint(), false);
-                        }
-                    }
-                });
-            });
+        self.show_report();
+        self.ask_before_closing(ctx);
+        if self.welcome.is_some() {
+            self.welcome_screen(ctx);
+            return self.dialogs(ctx);
+        }
+        self.rail(ctx, online);
+        self.unsaved_bar(ctx);
+        if !compact {
+            match self.page {
+                0 => self.answer_panel(ctx),
+                1 => self.details_panel(ctx),
+                2 => self.closing_panel(ctx),
+                4 => self.settings_panel(ctx),
+                _ => {}
+            }
+        }
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(p.bg)
-                    .inner_margin(if compact { 14 } else { 24 }),
-            )
+            .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin {
+                left: if compact { 14 } else { 28 },
+                right: if compact { 4 } else { 14 },
+                top: if compact { 10 } else { 16 },
+                bottom: 0,
+            }))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(Text::new(NAV[self.page].1).size(25.).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .button(Text::new(icon::ARROW_CLOCKWISE).size(17.))
-                            .on_hover_text("Refresh   F5")
-                            .clicked()
-                        {
-                            self.refresh();
-                        }
-                        ui.colored_label(
-                            p.dim,
-                            format!("{}  {}", icon::SHIELD, self.protection(online)),
-                        );
-                    });
+                // The scroll bar is beside the page, not on it.
+                let width = ui.available_width() - BAR;
+                ui.scope(|ui| {
+                    ui.set_max_width(width);
+                    self.title_row(ui, compact);
+                    ui.add_space(4.);
+                    self.messages(ui, online);
                 });
-                ui.add_space(7.);
-                if !online {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(
-                            p.yellow,
-                            if self.offline.is_empty() {
-                                "Samples stale or unavailable. Showing last observations."
-                            } else {
-                                &self.offline
-                            },
-                        );
-                        if !self.offline.is_empty() && ui.button("Start monitoring").clicked() {
-                            self.act(Job::Start);
-                        }
-                    });
-                }
-                if self.status.as_ref().is_some_and(|s| s.config_fallback) {
-                    ui.colored_label(
-                        p.red,
-                        "Invalid configuration. Daemon is using safe defaults.",
-                    );
-                }
-                if !self.banner.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Dismiss").clicked() {
-                            self.banner.clear();
-                        }
-                        ui.colored_label(if self.failed { p.red } else { p.green }, &self.banner);
-                    });
-                }
                 if self.page == 1 {
-                    self.processes(ui, typing);
+                    ui.scope(|ui| {
+                        ui.set_max_width(width);
+                        self.processes(ui, typing);
+                    });
                 } else {
                     // The scan owns the data. Only keep its sorted index while visible.
                     self.procs.forget();
                     egui::ScrollArea::vertical()
                         .id_salt(self.page)
                         .auto_shrink([false, false])
-                        .show(ui, |ui| match self.page {
-                            0 => self.dashboard(ui),
-                            2 => self.automation(ui),
-                            3 => self.history_page(ui),
-                            _ => self.settings(ui),
+                        .show(ui, |ui| {
+                            ui.set_max_width(width);
+                            match self.page {
+                                0 => self.dashboard(ui, compact),
+                                2 => self.automation(ui),
+                                3 => self.history_page(ui),
+                                _ => self.settings(ui),
+                            }
+                            ui.add_space(12.);
                         });
                 }
             });
         self.dialogs(ctx);
+        #[cfg(target_os = "linux")]
+        self.open_with_limit(ctx);
     }
-    fn protection(&self, online: bool) -> &'static str {
-        let (a, g) = (&self.saved.automation, &self.saved.guard);
-        if !online {
-            "Status unknown"
-        } else if a.paused {
-            "Automation paused"
-        } else if a.enabled && !a.dry_run {
-            "Automation active"
-        } else if g.enabled && !g.dry_run {
-            "Freeze guard active"
-        } else if a.enabled || g.enabled {
-            "Dry run"
+
+    fn title_row(&mut self, ui: &mut Ui, compact: bool) {
+        ui.horizontal(|ui| {
+            // The panel beside the others says what they are about.
+            if matches!(self.page, 1 | 3) || compact && self.page > 0 {
+                ui.label(Text::new(NAV[self.page].1).size(look::DISPLAY));
+            }
+            // Two buttons and the longest sign need this much with their words.
+            let compact = compact || ui.available_width() < 430.;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button(Text::new(icon::ARROW_CLOCKWISE).size(look::TITLE))
+                    .on_hover_text("Refresh   F5")
+                    .clicked()
+                {
+                    self.refresh();
+                }
+                #[cfg(target_os = "linux")]
+                self.open_button(ui, compact);
+                self.closing_sign(ui, compact);
+            });
+        });
+    }
+
+    /// The pages, each a large sign with its name, and the state of monitoring.
+    fn rail(&mut self, ctx: &egui::Context, online: bool) {
+        let p = self.p;
+        let short = ctx.content_rect().height() < 600.;
+        egui::SidePanel::left("nav")
+            .exact_width(RAIL)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(p.side))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let size = Vec2::new(RAIL, if short { 62. } else { 98. });
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let (radius, top) = if short { (17., 23.) } else { (25., 39.) };
+                let middle = rect.center_top() + Vec2::new(0., top);
+                seal::paint(ui.painter(), middle, radius, true);
+                ui.painter().text(
+                    rect.center_bottom() - Vec2::new(0., if short { 13. } else { 19. }),
+                    egui::Align2::CENTER_CENTER,
+                    "NeroCore",
+                    egui::FontId::proportional(look::BODY),
+                    p.on_side,
+                );
+                let height = if short { 54. } else { 68. };
+                for (i, (sign, name)) in NAV.into_iter().enumerate() {
+                    let r = self.rail_item(ui, sign, name, height, self.page == i);
+                    let tip = format!("{name}   Ctrl+{}", i + 1);
+                    if r.on_hover_text(tip).clicked() {
+                        self.page = i;
+                    }
+                }
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                    ui.add_space(if short { 4. } else { 12. });
+                    let (color, sign, label) = if online {
+                        (p.on_side, icon::CHECK_CIRCLE, "Connected")
+                    } else {
+                        (p.side_warn, icon::WARNING_CIRCLE, "Offline")
+                    };
+                    let tip = "Whether monitoring runs and answers";
+                    ui.label(Text::new(label).small().color(color))
+                        .on_hover_text(tip);
+                    if !short {
+                        ui.label(Text::new(sign).size(look::TITLE).color(color));
+                        ui.add_space(6.);
+                    }
+                    ui.add_space(if short { 4. } else { 0. });
+                    self.theme_button(ui, online, if short { 48. } else { 58. });
+                });
+            });
+    }
+
+    fn rail_item(
+        &self,
+        ui: &mut Ui,
+        sign: &str,
+        name: &str,
+        height: f32,
+        selected: bool,
+    ) -> egui::Response {
+        use egui::{Align2, FontId};
+        let p = self.p;
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(RAIL, height), egui::Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, name)
+        });
+        let painter = ui.painter();
+        if selected {
+            painter.rect_filled(rect, 0., p.accent);
+        } else if response.hovered() {
+            painter.rect_filled(rect, 0., p.on_side.gamma_multiply(0.12));
+        }
+        if response.has_focus() {
+            let stroke = egui::Stroke::new(2_f32, p.on_side);
+            let inside = egui::StrokeKind::Inside;
+            painter.rect_stroke(rect.shrink(2.), 2., stroke, inside);
+        }
+        let ink = if selected { p.on_accent } else { p.side_dim };
+        let middle = rect.center();
+        for (text, size, y) in [(sign, 26., -10.), (name, look::SMALL, 17.)] {
+            let font = FontId::proportional(size);
+            painter.text(
+                middle + Vec2::new(0., y),
+                Align2::CENTER_CENTER,
+                text,
+                font,
+                ink,
+            );
+        }
+        response
+    }
+
+    fn theme_button(&mut self, ui: &mut Ui, online: bool, height: f32) {
+        let (sign, name) = if self.light {
+            (icon::MOON, "Dark")
         } else {
-            "Monitor only"
+            (icon::SUN, "Light")
+        };
+        let r = self.rail_item(ui, sign, name, height, false);
+        let tip = format!("Switch theme to {}", name.to_lowercase());
+        if !r.on_hover_text(tip).clicked() {
+            return;
+        }
+        let mut c = self.saved.clone();
+        c.ui.theme = if self.light {
+            Theme::Dark
+        } else {
+            Theme::Light
+        };
+        self.light = !self.light;
+        if self.draft != self.saved {
+            self.draft.ui.theme = c.ui.theme;
+            self.notify("Save your changes to keep the new theme.", false);
+        } else if online {
+            self.save(c, self.saved.fingerprint(), false);
+        }
+    }
+
+    /// What needs an answer or was just done, above every page.
+    fn messages(&mut self, ui: &mut Ui, online: bool) {
+        let p = self.p;
+        if !online {
+            look::notice(ui, p.yellow, icon::WARNING, |ui| {
+                let text = if self.offline.is_empty() {
+                    "Samples stale or unavailable. Showing last observations."
+                } else {
+                    &self.offline
+                };
+                ui.label(text);
+                if let Some(step) = self.update {
+                    self.offer_restart(ui, step);
+                } else if !self.offline.is_empty() {
+                    let start = look::primary(p, "Start monitoring");
+                    if ui.add_enabled(!self.starting(), start).clicked() {
+                        self.begin(Job::Start);
+                    }
+                }
+            });
+        }
+        if self.status.as_ref().is_some_and(|s| s.config_fallback) {
+            look::notice(ui, p.red, icon::WARNING, |ui| {
+                ui.label("Invalid configuration. Daemon is using safe defaults.");
+            });
+        }
+        if let Some(Outdated::After(end)) = self.outdated {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.banner.clear();
+                self.outdated = None;
+            } else {
+                ui.ctx().request_repaint_after(left);
+            }
+        }
+        if !self.banner.is_empty() {
+            let (color, sign) = if self.failed {
+                (p.red, icon::WARNING)
+            } else {
+                (p.green, icon::CHECK_CIRCLE)
+            };
+            look::notice(ui, color, sign, |ui| {
+                ui.label(&self.banner);
+                if ui.button("Dismiss").clicked() {
+                    self.banner.clear();
+                    self.outdated = None;
+                }
+            });
         }
     }
 }
@@ -1089,6 +1193,9 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.draw(ctx);
         self.release_memory(ctx);
+    }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.close_welcome();
     }
     fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
         input.max_texture_side = Some(

@@ -2020,7 +2020,7 @@ dependencies = [
 
 [[package]]
 name = "nerocore-cli"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "nerocore-engine",
@@ -2033,7 +2033,7 @@ dependencies = [
 
 [[package]]
 name = "nerocore-daemon"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "block2 0.6.2",
  "dbus",
@@ -2051,7 +2051,7 @@ dependencies = [
 
 [[package]]
 name = "nerocore-engine"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "toml 1.2.3+spec-1.1.0",
@@ -2059,8 +2059,9 @@ dependencies = [
 
 [[package]]
 name = "nerocore-gui"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
+ "dbus",
  "directories",
  "eframe",
  "egui-phosphor",
@@ -2082,7 +2083,7 @@ dependencies = [
 
 [[package]]
 name = "nerocore-ipc"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "nerocore-engine",
@@ -2095,7 +2096,7 @@ dependencies = [
 
 [[package]]
 name = "nerocore-platform"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "block2 0.6.2",
  "dbus",
@@ -2105,6 +2106,7 @@ dependencies = [
  "mach2",
  "nerocore-engine",
  "rustix 1.1.6",
+ "serde_json",
  "tempfile",
  "windows-sys 0.61.2",
 ]

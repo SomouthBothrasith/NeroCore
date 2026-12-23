@@ -8,6 +8,9 @@
 # lacks a locked dependency. The archive is deterministic for a given source
 # tree, Cargo.lock, toolchain and SOURCE_DATE_EPOCH: build paths are remapped
 # and archive metadata is normalized. BUILDINFO records the inputs.
+#
+# Programs built on a new system may not start on an older one. Releases are
+# built by build-container.sh, which runs this script on an old distribution.
 set -eu
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -59,58 +62,9 @@ cp -- "$root/packaging/linux/nerocore.service" "$stage/share/systemd/user/"
 cp -- "$root/README.md" "$root/CHANGELOG.md" "$root/CONTRIBUTING.md" "$root/LICENSE" "$stage/share/doc/nerocore/"
 cp -R -- "$root/docs" "$stage/share/doc/nerocore/docs"
 
-# Notices for every crate linked into the Linux binaries. Crates are visited in
-# sorted order, so the output depends only on Cargo.lock and the crate sources.
-notices=$stage/share/doc/nerocore/THIRD-PARTY-LICENSES.txt
-{
-    echo "NeroCore $version for $target links the following crates."
-    echo "Each entry lists the crate, its declared license and the license files it ships."
-    cargo tree --manifest-path "$root/Cargo.toml" --frozen --workspace -e normal \
-        --target "$target" --prefix none --no-dedupe --format '{p}|{l}' |
-        grep ' v[0-9]' | grep -v '^nerocore' | sed -e 's/ (\*)$//' -e 's/ (proc-macro)//' | sort -u | {
-        apache=
-        missing=false
-        while IFS='|' read -r pkg license; do
-            crate=${pkg% v*}
-            ver=${pkg##* v}
-            echo
-            echo "================================================================"
-            echo "$crate $ver ($license)"
-            found=false
-            for dir in "$cargo_home"/registry/src/*/"$crate-$ver"; do
-                [ -d "$dir" ] || continue
-                for f in $(find "$dir" -maxdepth 2 -type f \( -iname 'LICENSE*' -o -iname 'LICENCE*' \
-                    -o -iname 'COPYING*' -o -iname 'NOTICE*' -o -iname 'UNLICENSE*' \
-                    -o -iname '*license*' -o -iname 'OFL*' -o -iname 'UFL*' -o -path '*/fonts/*.txt' \) \
-                    ! -name '*.rs' | sort -u); do
-                    echo "---------------- ${f#"$dir"/}"
-                    cat -- "$f"
-                    found=true
-                    case ${f##*/} in LICENSE-APACHE*) [ -n "$apache" ] || apache=$f ;; esac
-                done
-                if ! $found; then
-                    repo=$(sed -n 's/^repository = "\(.*\)"$/\1/p' "$dir/Cargo.toml" | head -n 1)
-                    echo "(This crate's package ships no license file. Source: ${repo:-unknown}."
-                    case $license in
-                    *Apache-2.0*)
-                        missing=true
-                        echo " Its declared license permits the Apache License 2.0 text at the end of this file.)"
-                        ;;
-                    *) echo " See the source repository for the license text.)" ;;
-                    esac
-                fi
-                break
-            done
-        done
-        if $missing && [ -n "$apache" ]; then
-            echo
-            echo "================================================================"
-            echo "Apache License 2.0, for crates above that ship no license file"
-            echo "----------------"
-            cat -- "$apache"
-        fi
-    }
-} >"$notices"
+"$root/packaging/linux/third-party-licenses.sh" "$target" >"$stage/share/doc/nerocore/THIRD-PARTY-LICENSES.txt"
+# For packages. install.sh does not install the manual pages.
+"$root/packaging/linux/man-pages.sh" "$stage/bin" "$stage/share/man/man1"
 
 {
     echo "name: nerocore"
@@ -122,6 +76,8 @@ notices=$stage/share/doc/nerocore/THIRD-PARTY-LICENSES.txt
     echo "rustflags: --remap-path-prefix=<source>=/nerocore --remap-path-prefix=<cargo home>=/cargo --remap-path-prefix=<sysroot>=/rust --remap-path-prefix=<target dir>=/target"
     cargo -V
     rustc -vV
+    echo "c library: $(getconf GNU_LIBC_VERSION 2>/dev/null || echo unknown)"
+    echo "c compiler: $(cc --version 2>/dev/null | head -n 1)"
     echo "binaries:"
     (cd "$stage/bin" && sha256sum nerocore nerocore-daemon nerocore-gui nerocore-agent | sed 's/^/  /')
 } >"$stage/share/doc/nerocore/BUILDINFO"

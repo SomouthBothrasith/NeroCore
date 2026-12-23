@@ -1,7 +1,10 @@
 //! A series of timestamped observations forms history. Each process series must
 //! be keyed by verified identity and scoped to a single monitoring session.
-use crate::metrics::{Metric, Sample, Unavailable};
-use std::path::PathBuf;
+use crate::{
+    metrics::{Metric, Sample, Unavailable},
+    rules::installed_path,
+};
+use std::path::{Path, PathBuf};
 
 pub type SystemSnapshot = Sample<SystemMetrics>;
 pub type ProcessSnapshot = Sample<ProcessMetrics>;
@@ -23,6 +26,8 @@ pub struct SystemMetrics {
     pub available_bytes: Metric<u64>,
     pub used_bytes: Metric<u64>,
     pub utilization_bps: Metric<u16>,
+    /// Files in RAM (tmpfs) and shared memory. Part of `used_bytes`.
+    pub shared_bytes: Metric<u64>,
     pub swap_total_bytes: Metric<u64>,
     pub swap_used_bytes: Metric<u64>,
     pub swap_in_bytes_total: Metric<u64>,
@@ -66,11 +71,26 @@ pub enum Protection {
     Unprotected,
 }
 
+/// The kernel keeps only this many bytes of a process name.
+pub const SHORT_NAME: usize = 15;
+
+/// The file name of the program, if `short` is the part of it that the kernel
+/// kept. `None` means that `short` is the better name: it was not cut, or the
+/// process has another name than its file, such as a script or a helper that
+/// renamed itself.
+pub fn full_name<'a>(short: &str, executable: &'a Path) -> Option<&'a str> {
+    let file = installed_path(executable).file_name()?.to_str()?;
+    (short.len() == SHORT_NAME && file.len() > SHORT_NAME && file.starts_with(short))
+        .then_some(file)
+}
+
 /// A partial row can be displayed even if it has no usable identity.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ProcessMetrics {
     pub pid: u32,
     pub start_ticks: Metric<u64>,
+    /// The name the system reports. A scan completes one that Linux cut, see
+    /// [`full_name`].
     pub name: Metric<String>,
     pub executable: Metric<PathBuf>,
     pub resident_bytes: Metric<u64>,
@@ -119,5 +139,46 @@ impl ProcessMetrics {
             }),
             Metric::Missing(reason) => Err(reason),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_name_that_was_cut_is_completed() {
+        let full = |short, path| full_name(short, Path::new(path));
+        let calculator = Some("gnome-calculator");
+        assert_eq!(
+            full("gnome-calculato", "/usr/bin/gnome-calculator"),
+            calculator
+        );
+        // The file was replaced by an update while the program runs.
+        assert_eq!(
+            full("gnome-calculato", "/usr/bin/gnome-calculator (deleted)"),
+            calculator
+        );
+        for (short, path) in [
+            // Exactly 15 bytes, and the file is gone.
+            ("gnome-text-edit", "/usr/bin/gnome-text-edit"),
+            ("gnome-text-edit", "/usr/bin/gnome-text-edit (deleted)"),
+            // Not cut.
+            ("code", "/usr/share/code/code-oss-electron"),
+            // Named by the program itself.
+            ("Web Content", "/usr/lib/firefox/firefox"),
+            ("Isolated Web Co", "/usr/lib/firefox/firefox"),
+            // Scripts and wrappers.
+            ("networkd-dispat", "/usr/bin/python3.14"),
+            ("python3", "/usr/bin/python3.14"),
+            ("gnome-calculato", "/usr/bin/bwrap"),
+            // A folder is no name.
+            ("gnome-calculato", "/opt/gnome-calculator/run"),
+            ("gnome-calculato", "/"),
+        ] {
+            assert_eq!(full(short, path), None, "{short} {path}");
+        }
+        // 15 bytes, not characters.
+        assert_eq!(full("éééééééé", "/bin/éééééééééé"), None);
     }
 }

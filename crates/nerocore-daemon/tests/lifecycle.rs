@@ -108,7 +108,7 @@ fn isolated_restart_stalled_reader_and_disconnect() {
         let Response::Memory(Metric::Value(report)) = query(&run, Request::Memory).unwrap() else {
             panic!()
         };
-        assert_eq!(report.memory.groups.len(), 8);
+        assert_eq!(report.memory.groups.len(), 9);
         assert_eq!(query(&run, Request::Stop).unwrap(), Response::Stopping);
         while child.0.try_wait().unwrap().is_none() {
             wait();
@@ -293,7 +293,18 @@ fn full_subscription_pool_leaves_control_and_shutdown_available() {
     assert!(
         matches!(query(&run, Request::Control(Box::new(pause))), Ok(Response::Rules { automation, .. }) if automation.paused)
     );
-    drop(stalled);
+    // Now every place is taken. Another pause waits for one, and a client that
+    // sends too slowly loses its place.
+    let mut second = UnixStream::connect(run.join("daemon.sock")).unwrap();
+    second.write_all(&[0, 0]).unwrap();
+    thread::sleep(Duration::from_millis(500));
+    let pause = nerocore_ipc::Operation::Pause {
+        paused: true,
+        confirmed: false,
+    };
+    let answer = query(&run, Request::Control(Box::new(pause)));
+    assert!(matches!(answer, Ok(Response::Rules { .. })), "{answer:?}");
+    drop((stalled, second));
     // On the next publish the server discovers the disconnect and frees a slot.
     drop(monitors.pop());
     loop {
@@ -312,6 +323,87 @@ fn full_subscription_pool_leaves_control_and_shutdown_available() {
         wait();
     }
     assert!(daemon.0.wait().unwrap().success());
+}
+
+#[test]
+fn running_out_of_files_does_not_end_the_daemon() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = temp.path().join("runtime");
+    let config = temp.path().join("nerocore");
+    fs::create_dir(&runtime).unwrap();
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "version=1\n[notifications]\nenabled=false\n",
+    )
+    .unwrap();
+    let run = runtime.join("nerocore");
+    let mut daemon = Daemon(
+        Command::new("sh")
+            .args(["-c", "ulimit -n 14; exec \"$0\""])
+            .arg(env!("CARGO_BIN_EXE_nerocore-daemon"))
+            .env("XDG_CONFIG_HOME", temp.path())
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env("XDG_STATE_HOME", temp.path().join("state"))
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !matches!(query(&run, Request::Status), Ok(Response::Status(_))) {
+        assert!(Instant::now() < deadline && daemon.0.try_wait().unwrap().is_none());
+        thread::sleep(Duration::from_millis(30));
+    }
+    // Each one takes two files in the daemon until its request is late.
+    let clients: Vec<_> = (0..12)
+        .map(|_| UnixStream::connect(run.join("daemon.sock")).unwrap())
+        .collect();
+    thread::sleep(Duration::from_secs(1));
+    assert!(daemon.0.try_wait().unwrap().is_none(), "the daemon ended");
+    drop(clients);
+    while !matches!(query(&run, Request::Stop), Ok(Response::Stopping)) {
+        assert!(Instant::now() < deadline, "no answer");
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(daemon.0.wait().unwrap().success());
+}
+
+#[test]
+fn a_damaged_settings_file_is_not_quoted_in_the_journal() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = temp.path().join("runtime");
+    let config = temp.path().join("nerocore");
+    fs::create_dir(&runtime).unwrap();
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "version = 1\n[policy]\nprotected = [\"/opt/private-name/app\"], x\n",
+    )
+    .unwrap();
+    let run = runtime.join("nerocore");
+    let errors = temp.path().join("errors");
+    let mut daemon = Daemon(
+        Command::new(env!("CARGO_BIN_EXE_nerocore-daemon"))
+            .env("XDG_CONFIG_HOME", temp.path())
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env("XDG_STATE_HOME", temp.path().join("state"))
+            // Safe defaults include notifications.
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+            .stderr(fs::File::create(&errors).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !matches!(query(&run, Request::Stop), Ok(Response::Stopping)) {
+        assert!(Instant::now() < deadline && daemon.0.try_wait().unwrap().is_none());
+        thread::sleep(Duration::from_millis(30));
+    }
+    assert!(daemon.0.wait().unwrap().success());
+    let text = fs::read_to_string(errors).unwrap();
+    assert!(
+        text.contains("safe defaults") && text.contains("config validate"),
+        "{text}"
+    );
+    assert!(!text.contains("private-name"), "{text}");
 }
 
 /// systemd restarts the service only after a failure. An exit code of 0 is a
@@ -369,5 +461,43 @@ fn deliberate_stops_do_not_restart_the_service() {
             _ => daemon.0.kill().unwrap(),
         }
         assert_eq!(daemon.0.wait().unwrap().code(), expected, "{how}");
+    }
+}
+
+#[test]
+fn questions_and_wrong_arguments_never_start_the_daemon() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runtime = tmp.path().join("runtime");
+    fs::create_dir(&runtime).unwrap();
+    for (args, code, expected) in [
+        (&["--help"][..], 0, "Usage: nerocore-daemon"),
+        (&["-V"], 0, env!("CARGO_PKG_VERSION")),
+        (&["start"], 2, "Usage: nerocore-daemon"),
+        (&["--version", "extra"], 2, "Usage: nerocore-daemon"),
+    ] {
+        let mut child = Daemon(
+            Command::new(env!("CARGO_BIN_EXE_nerocore-daemon"))
+                .args(args)
+                .env("XDG_CONFIG_HOME", tmp.path())
+                .env("XDG_RUNTIME_DIR", &runtime)
+                .env("XDG_STATE_HOME", tmp.path().join("state"))
+                .stdout(fs::File::create(tmp.path().join("out")).unwrap())
+                .stderr(fs::File::create(tmp.path().join("err")).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "{args:?} started the daemon");
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(status.code(), Some(code), "{args:?}");
+        let file = if code == 0 { "out" } else { "err" };
+        let text = fs::read_to_string(tmp.path().join(file)).unwrap();
+        assert!(text.contains(expected), "{args:?}: {text}");
+        assert!(!runtime.join("nerocore").exists());
     }
 }

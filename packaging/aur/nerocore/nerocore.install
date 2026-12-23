@@ -1,0 +1,21 @@
+# pacman runs these as root. A daemon belongs to a user, so nothing is started,
+# stopped or deleted here.
+
+post_install() {
+    echo "Start monitoring as your own user with: nerocore daemon start"
+    echo "Two copies of NeroCore conflict. If you also have one from the release archive,"
+    echo "remove it as your own user (settings are kept): ~/.local/share/nerocore/uninstall.sh"
+}
+
+post_upgrade() {
+    echo "If NeroCore is running, it still uses the old version. Each user can finish the update with:"
+    echo "  nerocore-gui --quit; nerocore daemon restart"
+}
+
+post_remove() {
+    echo "NeroCore was removed. Monitoring that is still running stops with:"
+    echo "  systemctl --user stop nerocore.service"
+    echo "Settings, history and logs of each user were kept. To delete yours:"
+    echo "  rm -rf ~/.config/nerocore ~/.local/state/nerocore ~/.cache/nerocore"
+    echo "  rm -f ~/.config/autostart/org.nerocore.NeroCore.desktop"
+}

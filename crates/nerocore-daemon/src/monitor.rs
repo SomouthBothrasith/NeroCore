@@ -1,10 +1,12 @@
 use crate::{
     history::{self, HistoryView, Recorder},
-    warnings::Observer,
+    incidents,
+    warnings::{Fresh, Observer},
 };
 use nerocore_engine::{
     config::{Config, Growth, Monitor},
     growth::{GrowthFinding, GrowthTracker},
+    incidents::{Figures, Tracker},
     killers::Killer,
     metrics::{Metric, Unavailable},
     prediction::{Contributor, Forecast, Predictor, leaders},
@@ -74,6 +76,10 @@ pub struct Batch {
     pub at: Option<Duration>,
     pub rows: Vec<ProcessSnapshot>,
     pub apps: nerocore_engine::apps::AppList,
+    /// The largest and fastest growing apps, while incidents are recorded.
+    pub figures: Option<Arc<Figures>>,
+    /// The same for desktop warnings, while those are on. Never stored.
+    pub leading: Option<Arc<Figures>>,
     pub killers: Metric<Vec<Killer>>,
     pub truncated: bool,
     pub error: Option<Unavailable>,
@@ -99,9 +105,21 @@ pub struct Shared {
     /// Available memory in bytes below which a sample wakes the guard. Zero
     /// while the guard is off, paused or unavailable.
     pub guard_trigger: Arc<AtomicU64>,
+    /// The incident recorder's switch, and what other threads tell it.
+    pub incidents: Arc<incidents::Inbox>,
 }
 
 impl Shared {
+    /// A thread panicked while it changed something that status, a pause or
+    /// the guard need.
+    fn damaged(&self) -> bool {
+        self.state.is_poisoned()
+            || self.processes.is_poisoned()
+            || self.guard.is_poisoned()
+            || self.guard_plan.is_poisoned()
+            || self.guard_records.is_poisoned()
+    }
+
     fn guard_interval(&self, sample: &SystemSnapshot) -> Option<Duration> {
         if self.guard_trigger.load(Ordering::Acquire) == 0 {
             return None;
@@ -217,6 +235,7 @@ fn scan_loop(
     mut warnings: crate::warnings::BudgetWarnings,
 ) {
     let mut tracker = GrowthTracker::default();
+    let mut apps = Tracker::default();
     let mut scanner = Processes::default();
     let mut spare = Vec::new();
     while rx.recv().is_ok() && !shared.stop.load(Ordering::Relaxed) {
@@ -237,6 +256,19 @@ fn scan_loop(
         batch.killers = scanner.killers();
         batch.apps = scanner.apps();
         batch.apps.finish(&mut batch.rows);
+        batch.figures = shared.incidents.figures(&batch);
+        if warnings.wanted() {
+            batch.leading = batch.figures.clone().or_else(|| {
+                Some(Arc::new(apps.scan(
+                    batch.at?,
+                    history::timestamp(),
+                    &batch.apps,
+                    &batch.rows,
+                    batch.error,
+                    batch.truncated,
+                )))
+            });
+        }
         batch.findings = tracker.scan(
             &mut batch.rows,
             batch.error.is_none() && !batch.truncated,
@@ -267,7 +299,7 @@ fn scan_loop(
         let policy = control
             .try_lock()
             .ok()
-            .map(|c| (c.config.policy.clone(), c.owner()));
+            .map(|c| (c.policy.clone(), c.owner()));
         if let Some((policy, owner)) = policy {
             batch.budgets = policy.usage(&mut batch.rows, &owner, history::timestamp());
             if batch.error.is_none() && !batch.truncated && !batch.budgets.is_empty() {
@@ -294,10 +326,30 @@ fn scan_loop(
 }
 
 pub fn run(config: Config, shared: Shared, control: crate::control::Handle) -> io::Result<()> {
-    let scan_age = Duration::from_millis(config.monitor.process_interval_ms * 2);
-    let mut schedule = Schedule::new(config.monitor);
     let paths = nerocore_platform::storage::Paths::discover()?;
+    run_with(config, paths, shared, control, |_shared, _observer| {
+        #[cfg(target_os = "linux")]
+        return crate::guard::spawn(_shared, _observer.guard_notices()).map(Some);
+        #[cfg(not(target_os = "linux"))]
+        Ok(None)
+    })
+}
+
+fn run_with(
+    config: Config,
+    paths: nerocore_platform::storage::Paths,
+    shared: Shared,
+    control: crate::control::Handle,
+    guard: impl FnOnce(Shared, &Observer) -> io::Result<Option<thread::JoinHandle<()>>>,
+) -> io::Result<()> {
+    let mut schedule = Schedule::new(config.monitor);
     let (log, journal) = history::start(config.history, &paths, shared.journal.clone())?;
+    shared.incidents.enable(config.incidents.enabled);
+    let (mut incidents, incident_writer) = incidents::start(
+        paths.incidents,
+        shared.incidents.clone(),
+        shared.stop.clone(),
+    )?;
     let mut observer = Observer::new(config.notifications, log.clone())?;
     let mut trigger = Trigger::open().ok();
     let mut sampler = System::new();
@@ -306,17 +358,34 @@ pub fn run(config: Config, shared: Shared, control: crate::control::Handle) -> i
     let max_age = schedule.intervals[0] * 2;
     let (tx, rx) = mpsc::sync_channel(1);
     let worker = shared.clone();
-    let rules = control.clone();
+    let (rules, policy) = (control.clone(), control.clone());
     let warnings = observer.budget_warnings();
     let scanner = thread::Builder::new()
         .name("process-scan".into())
-        .spawn(move || scan_loop(rx, worker, config.growth, log, rules, warnings))?;
+        .spawn(move || scan_loop(rx, worker, config.growth, log, policy, warnings))?;
     let recovery = crate::control::spawn(control, shared.clone())?;
-    #[cfg(target_os = "linux")]
-    let guard = crate::guard::spawn(shared.clone(), observer.guard_notices())?;
+    let guard = guard(shared.clone(), &observer)?;
     let mut urgent_until = Duration::ZERO;
     let mut pending: Option<PressureSignal> = None;
     while !shared.stop.load(Ordering::Relaxed) {
+        // Never go on without a worker, or with settings that nobody can
+        // change. Clients would still show that the user is protected. systemd
+        // restarts the service, and everyone else sees that nothing runs.
+        let workers = [&scanner, &recovery, &journal, &incident_writer];
+        let ended = workers
+            .into_iter()
+            .chain(&guard)
+            .find(|worker| worker.is_finished())
+            .map(|worker| worker.thread().name().unwrap_or("worker").to_owned())
+            .or_else(|| (rules.is_poisoned() || shared.damaged()).then(|| "request".into()));
+        // Workers also end when they are asked to.
+        if let Some(name) = ended
+            && !shared.stop.load(Ordering::Acquire)
+        {
+            return Err(io::Error::other(format!(
+                "monitoring stopped because its {name} thread failed"
+            )));
+        }
         let at = now();
         let (sample, scan) = schedule.due(at, classifier.level() as usize);
         if scan {
@@ -350,10 +419,10 @@ pub fn run(config: Config, shared: Shared, control: crate::control::Handle) -> i
             };
             if let Ok(sample) = &result {
                 observer.observe(sample, &pressure, || {
-                    let batch = shared.processes.try_lock().ok()?;
-                    (batch.error.is_none()
-                        && batch.at.is_some_and(|t| at.saturating_sub(t) <= scan_age))
-                    .then(|| batch.clone())
+                    // The last scan can be from before a program filled the
+                    // memory. If one waits already, it is as good.
+                    let _ = tx.try_send(());
+                    Some(Fresh::new(&shared, at))
                 });
             }
             let mut wait = schedule.intervals[pressure.level as usize];
@@ -363,6 +432,8 @@ pub fn run(config: Config, shared: Shared, control: crate::control::Handle) -> i
                 wait = wait.min(soon);
             }
             schedule.next = at + wait;
+            let sample = result.as_ref().ok().copied();
+            let (level, confirmed) = (pressure.level, pressure.warrants_warning());
             shared.publish(
                 at,
                 result,
@@ -374,6 +445,14 @@ pub fn run(config: Config, shared: Shared, control: crate::control::Handle) -> i
             if let Ok(mut state) = shared.state.try_lock() {
                 state.warned_ms = observer.delivered.load(Ordering::Acquire);
                 state.kernel_kills = observer.kernel_kills();
+            }
+            if let Some(sample) = &sample {
+                incidents.observe(sample, level, confirmed, || {
+                    shared.processes.try_lock().ok()?.figures.clone()
+                });
+                if let Some(notice) = shared.incidents.take_unfinished() {
+                    observer.explain(notice);
+                }
             }
         }
         let wait = schedule
@@ -413,23 +492,25 @@ pub fn run(config: Config, shared: Shared, control: crate::control::Handle) -> i
     recovery
         .join()
         .map_err(|_| io::Error::other("recovery worker failed"))?;
-    #[cfg(target_os = "linux")]
-    {
+    if let Some(guard) = guard {
         guard.thread().unpark();
         guard
             .join()
             .map_err(|_| io::Error::other("freeze guard failed"))?;
     }
     drop(observer);
+    incidents.finish();
     // Allow pending records to flush, but a blocked backend cannot hold shutdown indefinitely.
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    while !journal.is_finished() && std::time::Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
-    if journal.is_finished() {
-        journal
-            .join()
-            .map_err(|_| io::Error::other("history worker failed"))?;
+    for writer in [journal, incident_writer] {
+        while !writer.is_finished() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        if writer.is_finished() {
+            writer
+                .join()
+                .map_err(|_| io::Error::other("history or incident worker failed"))?;
+        }
     }
     Ok(())
 }
@@ -463,6 +544,99 @@ mod tests {
             assert_eq!(s.due(clock.now(), level), (false, false));
         }
     }
+    /// Run the daemon's threads in a temporary folder. `start` replaces the
+    /// guard. Returns the result, and whether the daemon ended by itself.
+    fn run_isolated(
+        start: impl FnOnce(Shared, crate::control::Handle) -> Option<thread::JoinHandle<()>>,
+    ) -> (io::Result<()>, bool) {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = |name: &str| tmp.path().join(name);
+        let paths = nerocore_platform::storage::Paths {
+            config: folder("config.toml"),
+            logs: folder("logs"),
+            history: folder("history"),
+            incidents: folder("incidents"),
+            runtime: folder("run"),
+        };
+        let mut config = Config::default();
+        config.notifications.enabled = false;
+        let shared = Shared::default();
+        let control = crate::control::Controller::native(&paths, config.clone());
+        let stop = shared.stop.clone();
+        let (done, finished) = mpsc::channel::<()>();
+        let watchdog = thread::spawn(move || {
+            let late = finished.recv_timeout(Duration::from_secs(5)).is_err();
+            stop.store(true, Ordering::Release);
+            !late
+        });
+        let handle = control.clone();
+        let result = run_with(config, paths, shared, control, |shared, _| {
+            Ok(start(shared, handle))
+        });
+        let _ = done.send(());
+        (result, watchdog.join().unwrap())
+    }
+
+    #[test]
+    fn the_daemon_ends_when_a_worker_dies() {
+        // Otherwise the status would still say that the guard is on.
+        let (result, by_itself) =
+            run_isolated(|_, _| Some(thread::spawn(|| panic!("a test ends the guard"))));
+        assert!(by_itself && result.is_err());
+        // A panic in a request leaves the settings locked for good, so that
+        // no pause could reach the guard.
+        let (result, by_itself) = run_isolated(|_, control| {
+            let request = thread::spawn(move || {
+                let _held = control.lock();
+                panic!("a test ends a request");
+            });
+            assert!(request.join().is_err());
+            None
+        });
+        assert!(by_itself && result.is_err());
+        // An ordinary stop is not a failure, or systemd would restart it.
+        let (result, by_itself) = run_isolated(|shared, _| {
+            Some(thread::spawn(move || {
+                thread::sleep(Duration::from_millis(300));
+                shared.stop.store(true, Ordering::Release);
+            }))
+        });
+        assert!(by_itself && result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn a_warning_gets_the_apps_of_a_new_scan_without_recording() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = nerocore_platform::storage::Paths {
+            config: tmp.path().join("config.toml"),
+            logs: tmp.path().join("logs"),
+            history: tmp.path().join("history"),
+            incidents: tmp.path().join("incidents"),
+            runtime: tmp.path().join("run"),
+        };
+        let shared = Shared::default();
+        let (log, _disk) =
+            history::start(Default::default(), &paths, shared.journal.clone()).unwrap();
+        let observer = Observer::new(Default::default(), log.clone()).unwrap();
+        let control = crate::control::Controller::native(&paths, Config::default());
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (worker, warnings) = (shared.clone(), observer.budget_warnings());
+        let scanner = thread::spawn(move || {
+            scan_loop(rx, worker, Growth::default(), log, control, warnings);
+        });
+        for _ in 0..2 {
+            let at = now();
+            tx.send(()).unwrap();
+            let fresh = Fresh::new(&shared, at);
+            let apps = (0..5).find_map(|_| fresh.wait()).expect("a scan");
+            assert!(!apps.largest.is_empty());
+            assert!(shared.processes.lock().unwrap().at >= Some(at));
+        }
+        assert!(shared.processes.lock().unwrap().figures.is_none());
+        drop(tx);
+        scanner.join().unwrap();
+    }
+
     #[test]
     fn a_busy_guard_plan_cannot_delay_the_sampler() {
         let shared = Shared::default();

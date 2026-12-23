@@ -12,7 +12,40 @@ use std::{
     },
 };
 
+/// How often the agent registers its icon again by itself if no panel has it
+/// yet, once every ten seconds. The library is told when a panel starts, but it
+/// misses one that starts just while it registers, as can happen at login.
+const RETRIES: u8 = 6;
+
+/// What the icon and the rest of the agent do, for the settings page.
+#[derive(Default)]
+struct State {
+    /// Whether a panel has the icon. `None` without an icon.
+    icon: Option<bool>,
+    rest: Vec<String>,
+}
+
+impl State {
+    fn text(&self) -> String {
+        let icon = self.icon.map(|shown| {
+            if shown {
+                "tray icon shown"
+            } else {
+                "waiting for a panel that shows tray icons"
+            }
+        });
+        let rest = self.rest.iter().map(String::as_str);
+        icon.into_iter().chain(rest).collect::<Vec<_>>().join("; ")
+    }
+}
+
+fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Clone)]
 struct Tray {
+    state: Arc<Mutex<State>>,
     runtime: PathBuf,
     status: Option<Arc<Status>>,
     icons: Vec<ksni::Icon>,
@@ -88,6 +121,14 @@ impl ksni::Tray for Tray {
             ..Default::default()
         }
     }
+    fn watcher_online(&self) {
+        lock(&self.state).icon = Some(true);
+    }
+    /// No panel shows icons yet, or it is restarting. Keep the icon ready.
+    fn watcher_offline(&self, _: ksni::OfflineReason) -> bool {
+        lock(&self.state).icon = Some(false);
+        true
+    }
     fn activate(&mut self, _x: i32, _y: i32) {
         open(&self.runtime);
     }
@@ -159,8 +200,7 @@ impl ksni::Tray for Tray {
         } else {
             Self::item("Start monitoring", true, |t| {
                 let r = client::start_daemon(&t.runtime);
-                *t.note.lock().unwrap_or_else(|e| e.into_inner()) =
-                    r.map_or_else(|e| e, |_| "Starting monitoring…".into());
+                *t.note.lock().unwrap_or_else(|e| e.into_inner()) = r.err().unwrap_or_default();
                 let _ = t.wake.try_send("poll".into());
             })
         });
@@ -173,14 +213,29 @@ impl ksni::Tray for Tray {
     }
 }
 
+/// Put the icon on the session bus. At login the panel often starts later than
+/// this, so a missing one is not an error.
+fn show(tray: Tray) -> Result<ksni::blocking::Handle<Tray>, ksni::Error> {
+    let state = tray.state.clone();
+    lock(&state).icon = Some(true);
+    let result = tray.assume_sni_available(true).spawn();
+    if result.is_err() {
+        lock(&state).icon = None;
+    }
+    result
+}
+
 pub fn run(paths: &Paths, open_dashboard: bool) -> ExitCode {
     let runtime = paths.runtime.clone();
     let (wake, rx) = mpsc::sync_channel::<String>(8);
-    let state = Arc::new(Mutex::new(String::from("starting")));
+    let state = Arc::new(Mutex::new(State {
+        icon: None,
+        rest: vec!["starting".into()],
+    }));
     let (w, s) = (wake.clone(), state.clone());
     let held = instance::acquire(&runtime, instance::AGENT, move |cmd| match cmd {
         "ping" => "ok".into(),
-        "status" => s.lock().map(|s| s.clone()).unwrap_or_default(),
+        "status" => lock(&s).text(),
         "quit" | "reload" => {
             if w.try_send(cmd.into()).is_ok() {
                 "ok".into()
@@ -213,21 +268,19 @@ pub fn run(paths: &Paths, open_dashboard: bool) -> ExitCode {
     let note = Arc::new(Mutex::new(String::new()));
     let quit = Arc::new(AtomicBool::new(false));
     let mut parts = Vec::new();
-    let handle = if config.ui.tray {
-        let tray = Tray {
-            runtime: runtime.clone(),
-            status: None,
-            icons: Tray::icons(None),
-            automation: config.automation.clone(),
-            note: note.clone(),
-            quit: quit.clone(),
-            wake: wake.clone(),
-        };
-        match tray.spawn() {
-            Ok(h) => {
-                parts.push("tray icon shown".to_string());
-                Some(h)
-            }
+    let tray = Tray {
+        state: state.clone(),
+        runtime: runtime.clone(),
+        status: None,
+        icons: Tray::icons(None),
+        automation: config.automation.clone(),
+        note: note.clone(),
+        quit: quit.clone(),
+        wake: wake.clone(),
+    };
+    let mut handle = if config.ui.tray {
+        match show(tray.clone()) {
+            Ok(h) => Some(h),
             Err(e) => {
                 parts.push(format!("tray unavailable ({e})"));
                 None
@@ -250,9 +303,9 @@ pub fn run(paths: &Paths, open_dashboard: bool) -> ExitCode {
             Err(e) => parts.push(format!("hotkey unavailable: {e}")),
         }
     }
-    *state.lock().unwrap_or_else(|e| e.into_inner()) = parts.join("; ");
+    lock(&state).rest = parts;
     if handle.is_none() && !hotkey_ok {
-        eprintln!("nerocore-gui: {}", parts.join("; "));
+        eprintln!("nerocore-gui: {}", lock(&state).text());
         if open_dashboard {
             open(&runtime);
         }
@@ -267,6 +320,7 @@ pub fn run(paths: &Paths, open_dashboard: bool) -> ExitCode {
     let mut next_settings = Instant::now() + Duration::from_secs(10);
     let mut low = config.ui.low_resource;
     let mut restart = false;
+    let mut retries = 0;
     while !quit.load(Ordering::Acquire) {
         if let (Some(h), Some(feed)) = (&handle, &feed) {
             let status = feed.latest();
@@ -299,6 +353,16 @@ pub fn run(paths: &Paths, open_dashboard: bool) -> ExitCode {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         if reload || Instant::now() >= next_settings {
+            if Instant::now() >= next_settings
+                && retries < RETRIES
+                && lock(&state).icon == Some(false)
+                && let Some(h) = handle.take()
+            {
+                retries += 1;
+                h.shutdown().wait();
+                handle = show(tray.clone()).ok();
+                displayed = None;
+            }
             next_settings = Instant::now() + Duration::from_secs(10);
             if let Some(c) = settings(&runtime) {
                 if !wants_agent(&c) {

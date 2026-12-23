@@ -1,10 +1,12 @@
 use nerocore_engine::{
     apps::App,
     breakdown::{Kind, Report},
+    config::Config,
     killers,
     metrics::{Metric, Unavailable},
 };
 use nerocore_ipc::{Event, GuardStatus, ProcessList, Status};
+use nerocore_platform::reach::{How, Reach};
 use std::{
     cmp::Reverse,
     io::{self, Write},
@@ -80,8 +82,34 @@ pub fn service(service: Option<bool>, direct_reason: Option<&str>) -> Option<Str
     })
 }
 
-/// The freeze guard's state, thresholds, support and last action.
-pub fn guard(g: &GuardStatus, out: &mut impl Write) -> io::Result<()> {
+/// Which open apps the freeze guard could end, as this program sees them now.
+/// `None` where there is no guard, or without its settings.
+pub fn reach(config: Option<&Config>) -> Option<Reach> {
+    #[cfg(target_os = "linux")]
+    return nerocore_platform::linux::reach::reach(&config?.policy).ok();
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = config;
+        None
+    }
+}
+
+/// Counts for programs. The names are only in the text.
+pub fn reach_json(reach: Option<&Reach>) -> serde_json::Value {
+    let Some(reach) = reach else {
+        return serde_json::Value::Null;
+    };
+    let count = |how| reach.names(how).len();
+    serde_json::json!({
+        "running_apps": reach.apps.len(),
+        "can_end": count(How::CanEnd),
+        "protected": count(How::Protected),
+        "out_of_reach": count(How::OutOfReach),
+    })
+}
+
+/// The freeze guard's state, thresholds, support, reach and last action.
+pub fn guard(g: &GuardStatus, reach: Option<&Reach>, out: &mut impl Write) -> io::Result<()> {
     writeln!(out, "Freeze guard  {}", guard_state(g))?;
     let swap = if g.swap_percent >= 100 {
         "regardless of swap".to_string()
@@ -115,6 +143,9 @@ pub fn guard(g: &GuardStatus, out: &mut impl Write) -> io::Result<()> {
     }
     if let Some(why) = &g.unavailable {
         writeln!(out, "  Unavailable: {why}")?;
+    }
+    for line in reach.into_iter().flat_map(Reach::lines) {
+        writeln!(out, "  {line}")?;
     }
     if let Some(why) = &g.stopped {
         writeln!(out, "  Holding back: {why}")?;
@@ -580,7 +611,18 @@ pub fn history(page: nerocore_ipc::HistoryPage, as_json: bool) -> io::Result<()>
 pub fn memory(r: &Report, out: &mut impl Write) -> io::Result<()> {
     let b = &r.memory;
     writeln!(out, "Total RAM  {}", bytes(Metric::Value(b.total_bytes)))?;
+    let mut side = None;
     for g in &b.groups {
+        if side.replace(g.kind.available()) != Some(g.kind.available()) {
+            let (title, n) = if g.kind.available() {
+                ("AVAILABLE", b.available_bytes)
+            } else {
+                ("IN USE", b.in_use_bytes)
+            };
+            let share = format!("{:.1}%", b.percent(n));
+            let n = bytes(Metric::Value(n));
+            writeln!(out, "\n{title:<32}{n:>14}{share:>8}")?;
+        }
         let share = match g.bytes {
             Metric::Value(n) => format!("{:.1}%", b.percent(n)),
             Metric::Missing(_) => "—".into(),
@@ -676,6 +718,27 @@ mod tests {
         let mut out = Vec::new();
         super::memory(&Report { memory, folders }, &mut out).unwrap();
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn the_guard_says_which_open_apps_it_could_end() {
+        use nerocore_platform::reach::{App, How, Reach};
+        let app = |name: &str, how| App {
+            name: name.into(),
+            how,
+        };
+        let reach = Reach {
+            apps: vec![app("Files", How::OutOfReach), app("Maps", How::CanEnd)],
+        };
+        let mut out = Vec::new();
+        super::guard(&Default::default(), Some(&reach), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("\n  It could end 1 of your 2 running apps now.\n"));
+        assert!(text.contains("\n  Out of its reach: Files."));
+        // Programs get counts, because people paste this text.
+        let json = super::reach_json(Some(&reach));
+        assert_eq!(json["out_of_reach"], 1);
+        assert!(!json.to_string().contains("Files"));
     }
 
     #[test]
@@ -828,6 +891,12 @@ mod tests {
         );
         assert!(text.contains("could not be checked: 2."), "{text}");
         assert!(text.contains("250.0 MiB   25.0%"), "{text}");
+        // The titles have the totals of the groups below them.
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s}: {text}"));
+        assert!(at("IN USE") < at("Apps") && at("Kept by Linux") < at("AVAILABLE"));
+        assert!(at("AVAILABLE") < at("File cache, can be freed"));
+        assert!(text.contains("900.0 MiB   90.0%"), "{text}");
+        assert!(text.contains("100.0 MiB   10.0%"), "{text}");
         assert!(text.contains("64.0 MiB of it is set aside as huge pages."));
         assert!(!text.contains("graphics drivers."), "{text}");
         // A group without figures shows the reason, not zero.

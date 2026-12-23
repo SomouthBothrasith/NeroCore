@@ -3,7 +3,7 @@ use crate::ProcessScanner;
 use nerocore_engine::{
     killers::{Finder, Killer},
     metrics::Sample,
-    snapshot::{ProcessIdentity, ProcessMetrics, ProcessSnapshot, Protection},
+    snapshot::{ProcessIdentity, ProcessMetrics, ProcessSnapshot, Protection, full_name},
 };
 use std::{collections::HashMap, fs::File, os::unix::fs::FileExt};
 
@@ -178,6 +178,12 @@ impl Processes {
                     Ok(p)
                 }),
         );
+        // Control operations read the kernel's short name by themselves.
+        if let (Metric::Value(name), Metric::Value(path)) = (&mut row.name, &row.executable)
+            && let Some(full) = full_name(name, path)
+        {
+            *name = full.to_owned();
+        }
         if matches!(row.virtual_bytes, Metric::Value(1..)) {
             row.private_bytes = budget.measure(|| read(path.join("smaps_rollup")));
             row.app = self.units.locate(path);
@@ -274,6 +280,25 @@ mod tests {
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());
         assert_eq!(scan_stat(&file, pid), Err(Unavailable::ProcessExited));
+    }
+
+    #[test]
+    fn a_scan_completes_a_name_that_the_kernel_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let line =
+            "42 (gnome-calculato) S 1 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24";
+        fs::write(dir.path().join("stat"), format!("{line}\n")).unwrap();
+        let program = "/usr/bin/gnome-calculator (deleted)";
+        std::os::unix::fs::symlink(program, dir.path().join("exe")).unwrap();
+        let row = Processes::default()
+            .collect(dir.path(), 42, &mut PrivateBudget::default())
+            .unwrap()
+            .data;
+        assert_eq!(row.name, Metric::Value("gnome-calculator".into()));
+        assert_eq!(row.executable, Metric::Value(program.into()));
+        // What the control code reads stays as the kernel has it.
+        let (row, _) = read_stat(dir.path(), 42).unwrap();
+        assert_eq!(row.name, Metric::Value("gnome-calculato".into()));
     }
 
     #[test]

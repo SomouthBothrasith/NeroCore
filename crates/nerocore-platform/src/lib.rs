@@ -63,6 +63,10 @@ pub mod storage;
 
 pub mod control;
 pub mod daemon;
+pub mod diagnostics;
+pub mod reach;
+mod timezone;
+pub use timezone::utc_offset;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "linux")]
@@ -77,6 +81,14 @@ pub mod macos;
 pub use macos as native;
 #[cfg(any(windows, target_os = "macos"))]
 mod portable;
+
+/// The ID of the running boot, where the system has one.
+pub fn boot_id() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    return native::journal::boot_id();
+    #[cfg(not(target_os = "linux"))]
+    None
+}
 
 /// Start a sibling binary independent of the client's console/process group.
 pub fn background(name: &str) -> std::io::Result<std::process::Command> {

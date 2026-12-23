@@ -108,7 +108,11 @@ pub fn harness() -> (App, SyncSender<Message>, Receiver<Job>) {
     let (jobs, job_rx) = sync_channel(16);
     let (tx, replies) = sync_channel(64);
     let app = App::new(
-        Client { jobs, replies },
+        Client {
+            jobs,
+            records: sync_channel(1).0,
+            replies,
+        },
         Config::default(),
         std::env::temp_dir().join("nerocore-gui-test-none"),
     );
@@ -255,6 +259,11 @@ fn keyboard_navigation_switches_pages_and_moves_selection() {
     assert!(matches!(jobs.try_recv(), Ok(Job::Refresh)));
 }
 
+/// Whether the window waits for something to happen after this frame.
+pub fn idle(out: &egui::FullOutput) -> bool {
+    out.viewport_output[&egui::ViewportId::ROOT].repaint_delay == Duration::MAX
+}
+
 #[test]
 fn idle_window_does_not_repaint_continuously() {
     for page in 0..5 {
@@ -299,6 +308,64 @@ fn daemon_restart_and_stale_connection_are_shown() {
     tx.send(Message::Sample(Box::new(stale))).unwrap();
     frame(&ctx, &mut app, [900., 700.], vec![]);
     assert!(!app.online(), "stale samples are not presented as live");
+}
+
+#[test]
+fn messages_about_starting_go_away_when_monitoring_answers() {
+    let (mut app, tx, jobs) = harness();
+    let ctx = egui::Context::default();
+    style(&ctx);
+    let size = [900., 700.];
+    let text = |app: &mut App| {
+        frame(&ctx, app, size, vec![]);
+        painted(&frame(&ctx, app, size, vec![]))
+    };
+    let press = |app: &mut App, label: &str| {
+        let out = frame(&ctx, app, size, vec![]);
+        click(&ctx, app, &out, size, label);
+    };
+    let started = || jobs.try_iter().filter(|j| matches!(j, Job::Start)).count();
+    let sample = |pid| Message::Sample(Box::new(status(pid, 1)));
+    let offline = || Message::Offline("Daemon unavailable.".into());
+    const STARTING: &str = "Starting monitoring…";
+
+    tx.send(offline()).unwrap();
+    text(&mut app);
+    press(&mut app, "Start monitoring");
+    assert!(text(&mut app).contains(STARTING));
+    // One start is enough, and another poll without an answer changes nothing.
+    press(&mut app, "Start monitoring");
+    tx.send(offline()).unwrap();
+    assert!(text(&mut app).contains(STARTING));
+    assert_eq!(started(), 1);
+    tx.send(sample(7)).unwrap();
+    let now = text(&mut app);
+    assert!(!now.contains(STARTING) && !now.contains("Dismiss"), "{now}");
+
+    // The daemon can answer once more after it was asked to stop.
+    tx.send(Message::Result(Ok(Response::Stopping))).unwrap();
+    tx.send(sample(7)).unwrap();
+    assert!(text(&mut app).contains("Monitoring stopped."));
+    tx.send(sample(8)).unwrap();
+    assert!(!text(&mut app).contains("Monitoring stopped."));
+
+    // An error takes the place of the message, until monitoring runs.
+    tx.send(offline()).unwrap();
+    text(&mut app);
+    press(&mut app, "Start monitoring");
+    tx.send(Message::Result(Err("could not launch".into())))
+        .unwrap();
+    let now = text(&mut app);
+    assert!(now.contains("could not launch") && !now.contains(STARTING));
+    press(&mut app, "Start monitoring");
+    assert_eq!(started(), 2, "it can be tried again");
+    tx.send(sample(9)).unwrap();
+    assert!(!text(&mut app).contains("Dismiss"));
+
+    // Other messages stay until they were read.
+    app.notify("Exported", false);
+    tx.send(sample(9)).unwrap();
+    assert!(text(&mut app).contains("Exported"));
 }
 
 #[test]
@@ -539,6 +606,7 @@ fn dashboard_shows_the_snapshot_values() {
     let (mut app, tx, _jobs) = harness();
     let ctx = egui::Context::default();
     style(&ctx);
+    unfold(&ctx, "details");
     let mut s = status(7, 3);
     s.latest.as_mut().unwrap().data.used_bytes = Metric::Value(9_122_996_224);
     s.latest.as_mut().unwrap().data.physical_total_bytes = Metric::Value(16_566_796_288);
@@ -547,8 +615,8 @@ fn dashboard_shows_the_snapshot_values() {
     s.latest.as_mut().unwrap().data.swap_used_bytes = Metric::Value(3_247_595_520);
     s.latest.as_mut().unwrap().data.swap_total_bytes = Metric::Value(4_294_963_200);
     tx.send(Message::Sample(Box::new(s))).unwrap();
-    frame(&ctx, &mut app, [1280., 900.], vec![]);
-    let text = painted(&frame(&ctx, &mut app, [1280., 900.], vec![]));
+    frame(&ctx, &mut app, [1280., 1600.], vec![]);
+    let text = painted(&frame(&ctx, &mut app, [1280., 1600.], vec![]));
     // The same sample the CLI printed as 8700.4 / 15799.3 MiB, 7099.0 MiB
     // available and 3097.1 / 4096.0 MiB swap during the live comparison.
     for want in [
@@ -567,13 +635,13 @@ fn dashboard_shows_the_snapshot_values() {
         "Daemon unavailable. Retrying automatically.".into(),
     ))
     .unwrap();
-    frame(&ctx, &mut app, [1280., 900.], vec![]);
-    let text = painted(&frame(&ctx, &mut app, [1280., 900.], vec![]));
+    frame(&ctx, &mut app, [1280., 1600.], vec![]);
+    let text = painted(&frame(&ctx, &mut app, [1280., 1600.], vec![]));
     assert!(text.contains("Last observed, not current") && text.contains("Start monitoring"));
 }
 
 /// Where the first text that contains `label` was painted.
-fn place(out: &egui::FullOutput, label: &str) -> egui::Rect {
+pub fn place(out: &egui::FullOutput, label: &str) -> egui::Rect {
     out.shapes
         .iter()
         .find_map(|s| match &s.shape {
@@ -653,6 +721,7 @@ fn ram_is_explained_above_monitoring() {
     let (mut app, tx, _jobs) = harness();
     let ctx = egui::Context::default();
     style(&ctx);
+    unfold(&ctx, "details");
     loaded(&tx, 5);
     frame(&ctx, &mut app, [1120., 1600.], vec![]);
     let out = frame(&ctx, &mut app, [1120., 1600.], vec![]);
@@ -667,6 +736,7 @@ fn a_change_of_pressure_is_shown_without_missing_glyphs() {
     let (mut app, tx, _jobs) = harness();
     let ctx = egui::Context::default();
     style(&ctx);
+    unfold(&ctx, "details");
     let mut s = status(1, 1);
     let mut sample = s.latest.unwrap();
     sample.data.utilization_bps = Metric::Value(8000);
@@ -908,6 +978,43 @@ fn dry_run_preview_shows_the_daemon_decision() {
 }
 
 #[test]
+fn a_new_window_leaves_room_for_the_panels() {
+    let fit = |w: f32, h: f32| fitting(WINDOW.into(), Vec2::new(w, h));
+    // The start buttons of the welcome screen were under the panel of KDE.
+    assert_eq!(fit(1280., 800.), Some(Vec2::new(1120., 650.)));
+    assert_eq!(fit(1366., 768.), Some(Vec2::new(1120., 618.)));
+    assert_eq!(fit(960., 540.), Some(Vec2::new(960., 480.)));
+    assert_eq!(fit(1920., 1080.), None);
+    assert_eq!(fit(0., 0.), None);
+}
+
+/// On GNOME and KDE the guard reaches only some of the open apps.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_guard_says_which_open_apps_it_reaches() {
+    use nerocore_platform::reach::{App as Open, How, Reach};
+    let (mut app, tx, _jobs) = harness();
+    let ctx = egui::Context::default();
+    style(&ctx);
+    loaded(&tx, 5);
+    app.page = 2;
+    frame(&ctx, &mut app, [1280., 4000.], vec![]);
+    let open = |name: &str, how| Open {
+        name: name.into(),
+        how,
+    };
+    let apps = vec![open("Files", How::OutOfReach), open("Maps", How::CanEnd)];
+    automation::set_reach(&ctx, Reach { apps });
+    let text = painted(&frame(&ctx, &mut app, [1280., 4000.], vec![]));
+    for want in [
+        "It could end 1 of your 2 running apps now",
+        "Files. They were not started",
+    ] {
+        assert!(text.contains(want), "missing {want:?}");
+    }
+}
+
+#[test]
 fn freeze_guard_is_shown_and_turning_it_on_is_confirmed() {
     let (mut app, tx, jobs) = harness();
     let ctx = egui::Context::default();
@@ -915,9 +1022,7 @@ fn freeze_guard_is_shown_and_turning_it_on_is_confirmed() {
     loaded(&tx, 5);
     let mut live = status(1, 2);
     live.guard = nerocore_ipc::GuardStatus {
-        unavailable: Some(
-            "Your desktop does not start applications in their own systemd scopes".into(),
-        ),
+        unavailable: Some("No open app runs in its own systemd scope".into()),
         swap_percent: 10,
         stopped: Some("The freeze guard reached its limit".into()),
         lock_warning: Some("The memory lock limit is 64 KiB".into()),
@@ -949,7 +1054,7 @@ fn freeze_guard_is_shown_and_turning_it_on_is_confirmed() {
         "unsaved work in that application is lost",
         // 4% and 2% of the 16 GiB in the test sample.
         "close below 655.4 MiB and kill below 327.7 MiB available",
-        "Unavailable: Your desktop does not start applications",
+        "Unavailable: No open app runs in its own systemd scope",
         "Holding back: The freeze guard reached its limit",
         "The memory lock limit is 64 KiB",
         "PID 4321",
@@ -970,6 +1075,35 @@ fn freeze_guard_is_shown_and_turning_it_on_is_confirmed() {
     frame(&ctx, &mut app, [1280., 1000.], vec![]);
     let text = painted(&frame(&ctx, &mut app, [1280., 1000.], vec![]));
     assert!(text.contains("The freeze guard does not"), "{text}");
+}
+
+#[test]
+fn recording_incidents_is_explained_and_confirmed() {
+    let (mut app, tx, jobs) = harness();
+    let ctx = egui::Context::default();
+    style(&ctx);
+    loaded(&tx, 5);
+    app.page = 4;
+    app.prefs.tab = 2;
+    frame(&ctx, &mut app, [1280., 4000.], vec![]);
+    let text = painted(&frame(&ctx, &mut app, [1280., 4000.], vec![]));
+    for want in [
+        "Record what happens during memory shortages",
+        "Stores the names of your largest and fastest growing apps on this computer",
+        "nerocore incidents delete",
+    ] {
+        assert!(text.contains(want), "missing {want:?} in:\n{text}");
+    }
+    assert!(!app.draft.incidents.enabled);
+    while jobs.try_recv().is_ok() {}
+    let mut on = app.saved.clone();
+    on.incidents.enabled = true;
+    app.submit(on);
+    assert!(jobs.try_recv().is_err(), "nothing sent before confirmation");
+    let Some(dialogs::Dialog::Save { changes, .. }) = &app.dialog else {
+        panic!("storing app names needs confirmation")
+    };
+    assert!(changes[0].contains("names"), "{changes:?}");
 }
 
 #[test]
@@ -1110,6 +1244,10 @@ fn dialogs_render_with_their_warnings() {
         (
             Dialog::Stop,
             &["Stop monitoring", "disconnects every client"],
+        ),
+        (
+            Dialog::Restart,
+            &["Restart monitoring", "Settings and history are kept"],
         ),
         (Dialog::Reset, &["Reset to defaults", "dry run"]),
     ];
@@ -1365,7 +1503,12 @@ fn dashboard_memory_stays_within_budget() {
     }
 }
 
-fn check_glyphs(ctx: &egui::Context, text: &str) {
+/// Open a part of a page that is closed at first.
+pub fn unfold(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| d.insert_temp(look::fold_id(id), true));
+}
+
+pub fn check_glyphs(ctx: &egui::Context, text: &str) {
     let font = egui::FontId::proportional(14.);
     ctx.fonts_mut(|fonts| {
         // egui draws "?" for missing glyphs and reports "?" itself as missing.
@@ -1386,29 +1529,31 @@ fn bundled_fonts_cover_all_icons_and_process_names() {
     let (mut app, _, _) = harness();
     frame(&ctx, &mut app, [1120., 764.], vec![]);
     let icons = [
+        icon::APP_WINDOW,
         icon::ARROW_CLOCKWISE,
+        icon::ARROW_LEFT,
         icon::ARROW_RIGHT,
         icon::CARET_DOWN,
         icon::CARET_RIGHT,
         icon::CARET_UP,
-        icon::CHART_LINE_UP,
-        icon::CIRCLE,
+        icon::CHECK_CIRCLE,
         icon::CLOCK_COUNTER_CLOCKWISE,
         icon::GEAR_SIX,
         icon::LIGHTNING,
+        icon::LOCK_SIMPLE,
+        icon::LOCK_SIMPLE_OPEN,
         icon::MAGNIFYING_GLASS,
         icon::MOON,
         icon::PENCIL_SIMPLE,
         icon::PLUS,
-        icon::PULSE,
-        icon::SHIELD,
+        icon::QUESTION,
         icon::SHIELD_CHECK,
-        icon::SQUARE,
         icon::SQUARES_FOUR,
         icon::STACK,
         icon::SUN,
         icon::TRASH,
         icon::WARNING,
+        icon::WARNING_CIRCLE,
         icon::X,
     ];
     check_glyphs(&ctx, &icons.concat());

@@ -2,7 +2,7 @@
 
 NeroCore classifies pressure from available memory, paging activity, stalls and native OS signals. High utilization alone is never treated as an emergency, because file cache and reclaimable memory make a full-looking system normal. No pressure level authorizes a process action by itself. See [Recovery safety](recovery.md) for what must also be true.
 
-Implementation: [classifier](../crates/nerocore-engine/src/pressure.rs), [forecast](../crates/nerocore-engine/src/prediction.rs), [growth scoring](../crates/nerocore-engine/src/growth.rs), [scheduler](../crates/nerocore-daemon/src/monitor.rs).
+Implementation: [classifier](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-engine/src/pressure.rs), [forecast](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-engine/src/prediction.rs), [growth scoring](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-engine/src/growth.rs), [scheduler](https://github.com/SomouthBothrasith/NeroCore/blob/main/crates/nerocore-daemon/src/monitor.rs).
 
 ## Inputs
 

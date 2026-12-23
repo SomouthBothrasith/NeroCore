@@ -39,6 +39,11 @@ fn authorize(uid: u32) -> io::Result<()> {
     Ok(())
 }
 pub type Stream = UnixStream;
+/// The longest wait for each read and each write.
+pub fn set_timeout(s: &mut Stream, timeout: Duration) -> io::Result<()> {
+    s.set_read_timeout(Some(timeout))?;
+    s.set_write_timeout(Some(timeout))
+}
 pub fn path(dir: &Path) -> PathBuf {
     dir.join("daemon.sock")
 }
@@ -60,6 +65,15 @@ pub fn verify(s: &UnixStream) -> io::Result<()> {
     }
     s.set_write_timeout(Some(Duration::from_secs(2)))?;
     s.set_read_timeout(Some(Duration::from_secs(2)))
+}
+
+/// The computer or this process has no room for another connection just now.
+/// That must not end monitoring, least of all during a memory shortage.
+pub fn short_of_resources(e: &io::Error) -> bool {
+    use rustix::io::Errno;
+    [Errno::MFILE, Errno::NFILE, Errno::NOBUFS, Errno::NOMEM]
+        .iter()
+        .any(|code| e.raw_os_error() == Some(code.raw_os_error()))
 }
 
 pub struct Endpoint {
@@ -128,12 +142,18 @@ impl Drop for Endpoint {
     }
 }
 
-pub fn connect(dir: &Path, request: Request) -> io::Result<UnixStream> {
+/// A connection to the endpoint of this user, without a request.
+pub(crate) fn open(dir: &Path) -> io::Result<UnixStream> {
     check_dir(dir)?;
     let path = dir.join("daemon.sock");
     check_socket(&path)?;
-    let mut s = UnixStream::connect(path)?;
+    let s = UnixStream::connect(path)?;
     verify(&s)?;
+    Ok(s)
+}
+
+pub fn connect(dir: &Path, request: Request) -> io::Result<UnixStream> {
+    let mut s = open(dir)?;
     if request == Request::Subscribe {
         s.set_read_timeout(Some(Duration::from_secs(65)))?;
     }
@@ -173,6 +193,14 @@ mod tests {
             );
             assert!(!server.wait_readable(Duration::ZERO).unwrap());
         }
+        assert!(!crate::daemon_runs(&dir));
+        // What a crash leaves behind.
+        drop(UnixListener::bind(dir.join("daemon.sock")).unwrap());
+        fs::set_permissions(dir.join("daemon.sock"), fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(running(&dir).unwrap() && !crate::daemon_runs(&dir));
+        // It accepts, but never answers.
+        let _server = Endpoint::bind(&dir).unwrap();
+        assert!(crate::daemon_runs(&dir));
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(Endpoint::bind(&dir).is_err());
     }
@@ -195,5 +223,116 @@ mod tests {
             start.elapsed() >= timeout / 2,
             "a nonblocking stream fails at once"
         );
+    }
+
+    /// A daemon of another version. It answers only frames of its own version,
+    /// always in that version, as every released one does. It returns what it
+    /// was asked and removes its socket after a stop, unless it `hangs`.
+    fn other(
+        dir: &Path,
+        version: u16,
+        hangs: bool,
+    ) -> std::thread::JoinHandle<Vec<serde_json::Value>> {
+        use std::io::{Read, Write};
+        let server = Endpoint::bind(dir).unwrap();
+        std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            loop {
+                assert!(server.wait_readable(Duration::from_secs(10)).unwrap());
+                let mut s = server.accept().unwrap();
+                let mut size = [0; 4];
+                s.read_exact(&mut size).unwrap();
+                let mut data = vec![0; u32::from_be_bytes(size) as usize];
+                s.read_exact(&mut data).unwrap();
+                let frame: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                let stops = frame["version"] == version && frame["message"] == "stop";
+                let answer = if stops {
+                    r#""stopping""#
+                } else {
+                    r#"{"error":"invalid frame or unsupported IPC version"}"#
+                };
+                let answer = format!(r#"{{"version":{version},"message":{answer}}}"#);
+                s.write_all(&(answer.len() as u32).to_be_bytes()).unwrap();
+                s.write_all(answer.as_bytes()).unwrap();
+                asked.push(frame);
+                if stops {
+                    if hangs {
+                        std::thread::sleep(Duration::from_millis(400));
+                    }
+                    return asked;
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn a_daemon_of_another_version_is_recognized_and_can_be_stopped() {
+        use crate::{OtherVersion, VERSION, other_version, stop};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("run");
+        for version in [7, 8, VERSION + 1] {
+            let daemon = other(&dir, version, false);
+            let e = query(&dir, Request::Status).unwrap_err();
+            assert_eq!(other_version(&e), Some(OtherVersion(version)));
+            let updated = "NeroCore was updated. Restart monitoring to finish.";
+            assert_eq!(e.to_string() == updated, version < VERSION, "{e}");
+            assert!(crate::daemon_runs(&dir));
+            stop(&dir, Duration::from_secs(5)).unwrap();
+            assert!(!running(&dir).unwrap());
+            let asked = daemon.join().unwrap();
+            let stops = |v: u16| serde_json::json!({"version": v, "message": "stop"});
+            // After the two status requests above.
+            assert_eq!(asked[2..], [stops(VERSION), stops(version)]);
+        }
+        let error = stop(&dir, Duration::from_secs(5)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+
+        let daemon = other(&dir, 8, true);
+        let error = stop(&dir, Duration::from_millis(100)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        daemon.join().unwrap();
+    }
+
+    #[test]
+    fn only_a_clear_confirmation_counts_as_a_stop() {
+        use std::io::{Read, Write};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("run");
+        // Each connection gets the next answer. No version is tried twice.
+        for answers in [
+            &[r#"{"version":9,"message":{"error":"busy"}}"#][..],
+            &[r#"{"version":9,"message":"stopped"}"#],
+            &["{"],
+            &[
+                r#"{"version":8,"message":{"error":"x"}}"#,
+                r#"{"version":8,"message":{"error":"x"}}"#,
+            ],
+            &[
+                r#"{"version":8,"message":{"error":"x"}}"#,
+                r#"{"version":7,"message":"stopping"}"#,
+            ],
+        ] {
+            let server = Endpoint::bind(&dir).unwrap();
+            let daemon = std::thread::spawn(move || {
+                for answer in answers {
+                    assert!(server.wait_readable(Duration::from_secs(10)).unwrap());
+                    let mut s = server.accept().unwrap();
+                    let _ = s.read(&mut [0; 256]).unwrap();
+                    s.write_all(&(answer.len() as u32).to_be_bytes()).unwrap();
+                    s.write_all(answer.as_bytes()).unwrap();
+                }
+                server
+            });
+            let e = crate::stop(&dir, Duration::from_secs(5)).unwrap_err();
+            assert!(
+                e.to_string().contains("not acknowledged"),
+                "{answers:?}: {e}"
+            );
+            let server = daemon.join().unwrap();
+            assert!(
+                !server.wait_readable(Duration::ZERO).unwrap(),
+                "asked again"
+            );
+        }
     }
 }

@@ -34,8 +34,26 @@ struct State {
     active: String,
     sub: String,
     pid: u32,
+    /// The unit file changed since systemd read it.
+    stale: bool,
     /// The program, if the unit runs exactly one.
     program: Option<PathBuf>,
+}
+
+/// The session bus, if the runtime folder is the one of this user's login.
+fn bus(uid: u32, env: impl Fn(&str) -> Option<OsString>) -> Result<OsString, String> {
+    let runtime = format!("/run/user/{uid}");
+    if env("XDG_RUNTIME_DIR").is_none_or(|p| Path::new(&p) != Path::new(&runtime)) {
+        return Err(format!("XDG_RUNTIME_DIR is not {runtime}"));
+    }
+    let bus = env("DBUS_SESSION_BUS_ADDRESS")
+        .filter(|a| !a.is_empty())
+        .unwrap_or_else(|| format!("unix:path=/run/user/{uid}/bus").into());
+    // A trailing GUID identifies the bus instance, not another address.
+    Ok(match bus.to_str().and_then(|b| b.split_once(",guid=")) {
+        Some((address, _)) => address.into(),
+        None => bus,
+    })
 }
 
 /// Home folder and session bus, if every other path is at its default.
@@ -47,34 +65,84 @@ fn session(
     // The same rule as the `directories` crate: relative paths do not count.
     let path = |name| env(name).map(PathBuf::from).filter(|p| p.is_absolute());
     let home = path("HOME").ok_or("HOME is not set")?;
-    let runtime = PathBuf::from(format!("/run/user/{uid}"));
-    if path("XDG_RUNTIME_DIR").as_ref() != Some(&runtime) {
-        return Err(format!("XDG_RUNTIME_DIR is not {}", runtime.display()));
-    }
+    let bus = bus(uid, &env)?;
     for (name, default) in FOLDERS {
         if path(name).is_some_and(|p| p != home.join(default)) {
             return Err(format!("{name} is not the default"));
         }
     }
-    let bus = env("DBUS_SESSION_BUS_ADDRESS")
-        .filter(|a| !a.is_empty())
-        .unwrap_or_else(|| format!("unix:path=/run/user/{uid}/bus").into());
-    // A trailing GUID identifies the bus instance, not another address.
-    let bus = match bus.to_str().and_then(|b| b.split_once(",guid=")) {
-        Some((address, _)) => address.into(),
-        None => bus,
-    };
     Ok((home, bus))
 }
 
+/// Check that `systemctl` reaches the user manager of this session.
+pub(super) fn same_manager(
+    systemctl: &[OsString],
+    uid: u32,
+    env: impl Fn(&str) -> Option<OsString>,
+) -> Result<(), String> {
+    let ours = bus(uid, env)?;
+    let theirs = manager_environment(systemctl)?;
+    let theirs = bus(uid, |name| variable(&theirs, name))
+        .map_err(|e| format!("in the systemd user manager, {e}"))?;
+    if ours != theirs {
+        return Err("the systemd user manager has a different session bus".into());
+    }
+    Ok(())
+}
+
+fn manager_environment(systemctl: &[OsString]) -> Result<String, String> {
+    user(systemctl, &["show-environment"])
+        .map_err(|e| format!("the systemd user manager is not available: {e}"))
+}
+
+fn variable(environment: &str, name: &str) -> Option<OsString> {
+    environment.lines().find_map(|l| {
+        let value = l.strip_prefix(name)?.strip_prefix('=')?;
+        Some(value.into())
+    })
+}
+
+/// Output of one `systemctl --user` call.
+pub(super) fn user(systemctl: &[OsString], args: &[&str]) -> Result<String, String> {
+    let options = ["--user", "--no-pager", "--no-ask-password"];
+    call(systemctl, "systemctl", &[&options, args].concat())
+}
+
+/// Output of one systemd tool. It has its own timeouts, but a client must not
+/// wait that long for a user manager that hangs.
+pub(super) fn call(program: &[OsString], name: &str, args: &[&str]) -> Result<String, String> {
+    let child = Command::new(&program[0])
+        .args(&program[1..])
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not run {name} ({e})"))?;
+    let (done, result) = mpsc::sync_channel(1);
+    thread::spawn(move || done.send(child.wait_with_output()));
+    let output = result
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|_| format!("{name} did not answer"))?
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        let text = String::from_utf8_lossy(&output.stderr);
+        let line = text.lines().next().unwrap_or("it failed without a message");
+        return Err(line.trim().to_owned());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 /// The service, if it is safe to use for the daemon at `exe`. The error says
-/// why the daemon must be started directly.
-pub(crate) fn find(exe: &Path) -> Result<Service, String> {
+/// why the daemon must be started directly. With `reload`, systemd first reads
+/// a unit file that an update replaced. That does not disturb what runs.
+pub(crate) fn find(exe: &Path, reload: bool) -> Result<Service, String> {
     choose(
         vec!["systemctl".into()],
         exe,
         geteuid().as_raw(),
         |name: &str| std::env::var_os(name),
+        reload,
     )
 }
 
@@ -83,25 +151,23 @@ fn choose(
     exe: &Path,
     uid: u32,
     env: impl Fn(&str) -> Option<OsString>,
+    reload: bool,
 ) -> Result<Service, String> {
     // Check the paths first. With overrides, systemctl may reach a user
     // manager that has nothing to do with this client.
     let ours = session(uid, env)?;
     let service = Service { systemctl };
-    let theirs = service
-        .run(&["show-environment"])
-        .map_err(|e| format!("the systemd user manager is not available: {e}"))?;
-    let theirs = session(uid, |name| {
-        theirs.lines().find_map(|l| {
-            let value = l.strip_prefix(name)?.strip_prefix('=')?;
-            Some(value.into())
-        })
-    })
-    .map_err(|e| format!("in the systemd user manager, {e}"))?;
+    let theirs = manager_environment(&service.systemctl)?;
+    let theirs = session(uid, |name| variable(&theirs, name))
+        .map_err(|e| format!("in the systemd user manager, {e}"))?;
     if ours != theirs {
         return Err("the systemd user manager has a different HOME or session bus".into());
     }
-    let state = service.show()?;
+    let mut state = service.show()?;
+    if reload && state.stale {
+        service.run(&["daemon-reload"])?;
+        state = service.show()?;
+    }
     if state.load != "loaded" {
         return Err(format!("{UNIT} is {}", state.load));
     }
@@ -128,37 +194,15 @@ fn in_service(cgroup: &str) -> bool {
 }
 
 impl Service {
-    /// Output of one systemctl call. It has its own timeouts, but a client
-    /// must not wait that long for a user manager that hangs.
     fn run(&self, args: &[&str]) -> Result<String, String> {
-        let child = Command::new(&self.systemctl[0])
-            .args(&self.systemctl[1..])
-            .args(["--user", "--no-pager", "--no-ask-password"])
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("could not run systemctl ({e})"))?;
-        let (done, result) = mpsc::sync_channel(1);
-        thread::spawn(move || done.send(child.wait_with_output()));
-        let output = result
-            .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| "systemctl did not answer")?
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            let text = String::from_utf8_lossy(&output.stderr);
-            let line = text.lines().next().unwrap_or("systemctl failed");
-            return Err(line.trim().to_owned());
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        user(&self.systemctl, args)
     }
 
     fn show(&self) -> Result<State, String> {
         let text = self.run(&[
             "show",
             UNIT,
-            "--property=LoadState,ActiveState,SubState,MainPID,ExecStart",
+            "--property=LoadState,ActiveState,SubState,MainPID,NeedDaemonReload,ExecStart",
         ])?;
         let mut state = State::default();
         for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
@@ -167,6 +211,7 @@ impl Service {
                 "ActiveState" => state.active = value.into(),
                 "SubState" => state.sub = value.into(),
                 "MainPID" => state.pid = value.parse().unwrap_or(0),
+                "NeedDaemonReload" => state.stale = value == "yes",
                 // ExecStart={ path=/bin/x ; argv[]=/bin/x ; … }, once per command.
                 "ExecStart" => {
                     let mut paths = value.split("{ path=").skip(1);
@@ -277,10 +322,16 @@ esac
         }
         fn choose(&self, env: &[(&str, &str)]) -> Result<Service, String> {
             let systemctl = vec!["sh".into(), self.dir.path().join("systemctl").into()];
-            choose(systemctl, &self.exe, 1234, |name| {
-                let (_, value) = env.iter().rev().find(|(k, _)| *k == name)?;
-                Some(value.into())
-            })
+            choose(
+                systemctl,
+                &self.exe,
+                1234,
+                |name| {
+                    let (_, value) = env.iter().rev().find(|(k, _)| *k == name)?;
+                    Some(value.into())
+                },
+                true,
+            )
         }
         fn log(&self) -> String {
             fs::read_to_string(self.dir.path().join("log")).unwrap_or_default()
@@ -314,6 +365,34 @@ esac
             &show.replace(fake.exe.to_str().unwrap(), link.to_str().unwrap()),
         );
         fake.choose(&ENV).unwrap();
+    }
+
+    #[test]
+    fn a_unit_that_an_update_replaced_is_read_again() {
+        let fake = Fake::new();
+        let old = fs::read_to_string(fake.dir.path().join("show.1"))
+            .unwrap()
+            .replace(fake.exe.to_str().unwrap(), "/old/nerocore-daemon");
+        let new = fs::read_to_string(fake.dir.path().join("show.1")).unwrap();
+        let reset = || {
+            let _ = fs::remove_file(fake.dir.path().join("count"));
+            fake.write("log", "");
+            fake.write("show.1", &format!("{old}NeedDaemonReload=yes\n"));
+            fake.write("show.2", &format!("{new}NeedDaemonReload=no\n"));
+        };
+        reset();
+        fake.choose(&ENV).unwrap();
+        assert_eq!(fake.log().matches("daemon-reload\n").count(), 1);
+        // A check, as in the doctor, changes nothing.
+        reset();
+        let systemctl = vec!["sh".into(), fake.dir.path().join("systemctl").into()];
+        let env = |name: &str| ENV.iter().find(|e| e.0 == name).map(|e| e.1.into());
+        choose(systemctl, &fake.exe, 1234, env, false).unwrap_err();
+        assert!(!fake.log().contains("daemon-reload"));
+        // Nor does a start with a current unit.
+        fake.write("show.1", &new);
+        fake.choose(&ENV).unwrap();
+        assert!(!fake.log().contains("daemon-reload"));
     }
 
     #[test]
@@ -386,7 +465,7 @@ esac
         assert!(reason.contains("Failed to connect to bus"), "{reason}");
         let absent = vec!["/nonexistent/systemctl".into()];
         let env = |name: &str| ENV.iter().find(|e| e.0 == name).map(|e| e.1.into());
-        let reason = choose(absent, &fake.exe, 1234, env).unwrap_err();
+        let reason = choose(absent, &fake.exe, 1234, env, true).unwrap_err();
         assert!(reason.contains("could not run systemctl"), "{reason}");
         assert_eq!(fake.starts(), 0);
     }

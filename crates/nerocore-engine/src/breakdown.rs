@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 pub struct Figures {
     pub mem_total: u64,
     pub mem_free: Metric<u64>,
+    /// What Linux expects apps can still get, `MemAvailable`.
+    pub mem_available: Metric<u64>,
     pub buffers: Metric<u64>,
     /// Includes `shmem`, but not `Buffers` or `SwapCached`.
     pub cached: Metric<u64>,
@@ -36,16 +38,22 @@ pub struct Figures {
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Apps,
-    FileCache,
     SharedMemory,
-    KernelReclaimable,
     Kernel,
     CompressedSwap,
-    Free,
     Other,
+    KeptByLinux,
+    Free,
+    FileCache,
+    KernelReclaimable,
 }
 
 impl Kind {
+    /// Whether apps can still get this memory. The rest is in use.
+    pub fn available(self) -> bool {
+        matches!(self, Self::Free | Self::FileCache | Self::KernelReclaimable)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Apps => "Apps",
@@ -56,6 +64,7 @@ impl Kind {
             Self::CompressedSwap => "Compressed swap",
             Self::Free => "Free",
             Self::Other => "Other, such as graphics drivers",
+            Self::KeptByLinux => "Kept by Linux",
         }
     }
 
@@ -75,7 +84,10 @@ impl Kind {
             Self::Kernel => "Memory that Linux needs for its own work.",
             Self::CompressedSwap => "Data moved out of the way and stored compressed in RAM.",
             Self::Free => "RAM that nothing is using right now.",
-            Self::Other => "Memory that Linux does not count in any group above.",
+            Self::Other => "Memory that Linux does not count in any other group.",
+            Self::KeptByLinux => {
+                "File cache that is needed right now, and a small reserve. Apps cannot get it."
+            }
         }
     }
 }
@@ -101,8 +113,14 @@ pub struct MissingFigure {
 #[serde(deny_unknown_fields)]
 pub struct Breakdown {
     pub total_bytes: u64,
-    /// Every [`Kind`] once, in display order.
-    pub groups: [Group; 8],
+    /// Every [`Kind`] once, in display order: first what is in use, then what
+    /// is available.
+    pub groups: [Group; 9],
+    /// The groups in use added up. The same as "RAM in use" elsewhere, which is
+    /// `MemTotal - MemAvailable`, unless a figure is missing.
+    pub in_use_bytes: u64,
+    /// The available groups added up.
+    pub available_bytes: u64,
     /// The part of Other reserved as huge pages. Only programs that ask for
     /// huge pages can use it.
     pub huge_pages_bytes: Metric<u64>,
@@ -165,6 +183,36 @@ pub struct Report {
     pub folders: Metric<RamFolders>,
 }
 
+/// Take `bytes` off the groups in this order, never below zero.
+fn take(groups: &mut [Group], mut bytes: u128, order: &[Kind]) {
+    for kind in order {
+        for g in groups.iter_mut().filter(|g| g.kind == *kind) {
+            if let Metric::Value(n) = &mut g.bytes {
+                let cut = bytes.min(u128::from(*n));
+                *n -= cut as u64;
+                bytes -= cut;
+            }
+        }
+    }
+}
+
+fn set(groups: &mut [Group], kind: Kind, bytes: u64) {
+    for g in groups.iter_mut().filter(|g| g.kind == kind) {
+        g.bytes = Metric::Value(bytes);
+    }
+}
+
+/// The groups that are available, or in use, added up.
+fn side(groups: &[Group], available: bool) -> u64 {
+    groups
+        .iter()
+        .filter(|g| g.kind.available() == available)
+        .fold(0, |sum, g| match g.bytes {
+            Metric::Value(n) => sum.saturating_add(n),
+            Metric::Missing(_) => sum,
+        })
+}
+
 /// Sort all memory into groups. Every byte is in exactly one group.
 pub fn breakdown(f: &Figures) -> Breakdown {
     let mut missing = Vec::new();
@@ -216,13 +264,14 @@ pub fn breakdown(f: &Figures) -> Breakdown {
 
     let mut groups = [
         (Kind::Apps, apps),
-        (Kind::FileCache, cache),
         (Kind::SharedMemory, shared),
-        (Kind::KernelReclaimable, reclaimable),
         (Kind::Kernel, kernel),
         (Kind::CompressedSwap, compressed),
-        (Kind::Free, free),
         (Kind::Other, Metric::Value(0)),
+        (Kind::KeptByLinux, f.mem_available.map(|_| 0)),
+        (Kind::Free, free),
+        (Kind::FileCache, cache),
+        (Kind::KernelReclaimable, reclaimable),
     ]
     .map(|(kind, bytes)| Group { kind, bytes });
 
@@ -234,29 +283,37 @@ pub fn breakdown(f: &Figures) -> Breakdown {
     let excess = known.saturating_sub(total);
     // Free is read from two files and changes fastest, so it is the most
     // likely to be counted twice.
-    let mut left = excess;
-    for kind in [
-        Kind::Free,
-        Kind::FileCache,
-        Kind::KernelReclaimable,
-        Kind::CompressedSwap,
-        Kind::SharedMemory,
-        Kind::Apps,
-        Kind::Kernel,
-    ] {
-        for g in groups.iter_mut().filter(|g| g.kind == kind) {
-            if let Metric::Value(n) = &mut g.bytes {
-                let cut = left.min(u128::from(*n));
-                *n -= cut as u64;
-                left -= cut;
-            }
-        }
-    }
+    take(
+        &mut groups,
+        excess,
+        &[
+            Kind::Free,
+            Kind::FileCache,
+            Kind::KernelReclaimable,
+            Kind::CompressedSwap,
+            Kind::SharedMemory,
+            Kind::Apps,
+            Kind::Kernel,
+        ],
+    );
     let other = total.saturating_sub(known) as u64;
-    groups[7].bytes = Metric::Value(other);
+    set(&mut groups, Kind::Other, other);
+    // Linux does not give away all of its cache, and it keeps a reserve. That
+    // part is in use, so that the available groups add up to MemAvailable.
+    if let Metric::Value(available) = f.mem_available {
+        let kept = side(&groups, true).saturating_sub(available);
+        take(
+            &mut groups,
+            kept.into(),
+            &[Kind::FileCache, Kind::KernelReclaimable, Kind::Free],
+        );
+        set(&mut groups, Kind::KeptByLinux, kept);
+    }
     let part = |m: Metric<u64>| m.map(|n| n.min(other));
     Breakdown {
         total_bytes: f.mem_total,
+        in_use_bytes: side(&groups, false),
+        available_bytes: side(&groups, true),
         groups,
         huge_pages_bytes: part(f.hugetlb),
         graphics_bytes: part(f.graphics),
@@ -275,6 +332,7 @@ mod tests {
         Figures {
             mem_total: 10_000_000_000_000,
             mem_free: v(1),
+            mem_available: v(1_010_111),
             free_lists: v(10),
             buffers: v(100),
             cached: v(11_000),
@@ -314,6 +372,7 @@ mod tests {
             (Kind::Kernel, 111_110_000_000),
             (Kind::CompressedSwap, 3_000_000_000_000),
             (Kind::Free, 11),
+            (Kind::KeptByLinux, 0),
         ] {
             assert_eq!(b.get(kind), Metric::Value(bytes), "{kind:?}");
         }
@@ -322,6 +381,62 @@ mod tests {
         assert!(b.missing.is_empty());
         assert_eq!(b.huge_pages_bytes, Metric::Value(7));
         assert_eq!(b.graphics_bytes, Metric::Value(9));
+    }
+
+    #[test]
+    fn both_sides_match_the_figures_shown_elsewhere() {
+        let v = Metric::Value;
+        // This computer when the difference was noticed, in MiB.
+        let f = Figures {
+            mem_total: 15799,
+            mem_available: v(7700),
+            mem_free: v(1853),
+            free_lists: v(0),
+            anon_pages: v(4782),
+            cached: v(7178),
+            shmem: v(1157),
+            s_reclaimable: v(505),
+            s_unreclaim: v(432),
+            zram: v(448),
+            ..Default::default()
+        };
+        let b = breakdown(&f);
+        assert_eq!(b.available_bytes, 7700);
+        assert_eq!(b.in_use_bytes, 15799 - 7700);
+        // The part of the cache that cannot be freed is in use, not lost.
+        assert_eq!(b.get(Kind::KeptByLinux), v(679));
+        assert_eq!(b.get(Kind::FileCache), v(7178 - 1157 - 679));
+        assert_eq!(b.get(Kind::Free), v(1853));
+        assert_eq!(total(&b), b.total_bytes);
+        // Little cache: the rest comes off the kernel, then off Free.
+        let b = breakdown(&Figures {
+            mem_available: v(1000),
+            cached: v(1257),
+            ..f
+        });
+        assert_eq!(
+            (b.get(Kind::FileCache), b.get(Kind::KernelReclaimable)),
+            (v(0), v(0))
+        );
+        assert_eq!((b.get(Kind::Free), b.available_bytes), (v(1000), 1000));
+        assert_eq!(total(&b), b.total_bytes);
+        // Linux expects more than the groups hold: nothing is made up.
+        let b = breakdown(&Figures {
+            mem_available: v(15000),
+            ..f
+        });
+        assert_eq!(b.get(Kind::KeptByLinux), v(0));
+        assert_eq!(b.available_bytes, 1853 + 6021 + 505);
+        assert_eq!(b.in_use_bytes + b.available_bytes, b.total_bytes);
+        let b = breakdown(&Figures {
+            mem_available: Metric::Missing(Unavailable::Unsupported),
+            ..f
+        });
+        assert!(matches!(b.get(Kind::KeptByLinux), Metric::Missing(_)));
+        assert_eq!(total(&b), b.total_bytes);
+        // The display order keeps each side together.
+        let sides = b.groups.map(|g| g.kind.available());
+        assert!(sides.is_sorted());
     }
 
     #[test]

@@ -1,0 +1,112 @@
+# The .deb and .rpm packages. build-packages.sh prepares the files in the
+# current folder, sets PACKAGE_VERSION and adds the documentation to the list of
+# files.
+name: nerocore
+arch: amd64
+version: ${PACKAGE_VERSION}
+release: 1
+section: utils
+priority: optional
+maintainer: NeroCore contributors <SomouthBothrasith@users.noreply.github.com>
+homepage: https://github.com/SomouthBothrasith/NeroCore
+license: MIT
+description: |
+  Memory pressure monitor with a desktop dashboard
+  NeroCore watches memory pressure and warns before the system becomes
+  unresponsive. It explains where all RAM is and what each application
+  really uses.
+  .
+  The package contains a monitoring daemon that runs for each user, a
+  command line client, a desktop dashboard and a tray icon. Installing it
+  starts nothing. Closing or limiting applications is off by default.
+changelog: changelog.yaml
+
+scripts:
+  postinstall: updated.sh
+  postremove: removed.sh
+
+# Required: what the programs link. Recommended: what the dashboard opens while
+# it starts, so that the daemon and the command line also fit on a system
+# without a desktop. Package managers install both by default. Keep these lists
+# the same as in check-abi.sh.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.35)
+      - libdbus-1-3 (>= 1.9.14)
+      - libgcc-s1 (>= 4.2)
+    recommends:
+      - libegl1
+      - libgl1
+      - libwayland-client0
+      - libwayland-egl1
+      - libx11-6
+      - libx11-xcb1
+      - libxcb1
+      - libxcursor1
+      - libxi6
+      - libxkbcommon-x11-0
+      - libxkbcommon0
+      - libxrender1
+    suggests:
+      - notification-daemon
+  # Library names instead of package names, as rpmbuild writes them.
+  rpm:
+    depends:
+      - libc.so.6(GLIBC_2.35)(64bit)
+      - libdbus-1.so.3(LIBDBUS_1_3)(64bit)
+      - libgcc_s.so.1(GCC_4.2.0)(64bit)
+      - libm.so.6(GLIBC_2.35)(64bit)
+    recommends:
+      - libEGL.so.1()(64bit)
+      - libGL.so.1()(64bit)
+      - libX11-xcb.so.1()(64bit)
+      - libX11.so.6()(64bit)
+      - libXcursor.so.1()(64bit)
+      - libXi.so.6()(64bit)
+      - libXrender.so.1()(64bit)
+      - libwayland-client.so.0()(64bit)
+      - libwayland-egl.so.1()(64bit)
+      - libxcb.so.1()(64bit)
+      - libxkbcommon-x11.so.0()(64bit)
+      - libxkbcommon.so.0()(64bit)
+
+deb:
+  compression: xz
+rpm:
+  # The summary is the first line of the description.
+  group: Applications/System
+  compression: xz
+  buildhost: localhost
+
+contents:
+  - src: bin/*
+    dst: /usr/bin/
+  - src: nerocore.service
+    dst: /usr/lib/systemd/user/nerocore.service
+  - src: org.nerocore.NeroCore.desktop
+    dst: /usr/share/applications/org.nerocore.NeroCore.desktop
+  - src: org.nerocore.NeroCore.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/org.nerocore.NeroCore.svg
+  - dst: /usr/share/doc/nerocore
+    type: dir
+  - dst: /usr/share/doc/nerocore/docs
+    type: dir
+  - src: copyright
+    dst: /usr/share/doc/nerocore/copyright
+    packager: deb
+  - src: lintian-overrides
+    dst: /usr/share/lintian/overrides/nerocore
+    packager: deb
+  - dst: /usr/share/licenses/nerocore
+    type: dir
+    packager: rpm
+  - src: doc/LICENSE
+    dst: /usr/share/licenses/nerocore/LICENSE
+    type: license
+    packager: rpm
+  - src: doc/THIRD-PARTY-LICENSES.txt.gz
+    dst: /usr/share/licenses/nerocore/THIRD-PARTY-LICENSES.txt.gz
+    type: license
+    packager: rpm
+  # From here on: /usr/share/doc/nerocore and /usr/share/man/man1.

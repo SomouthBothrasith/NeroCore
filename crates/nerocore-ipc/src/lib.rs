@@ -7,16 +7,24 @@ pub mod local;
 
 use nerocore_engine::{
     breakdown,
+    diagnostics::{Daemon, NoDaemon},
     metrics::{Metric, Unavailable},
     snapshot::{ProcessSnapshot, SystemSnapshot},
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Serialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
 use std::{
     io::{self, Read, Write},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-pub const VERSION: u16 = 8;
+pub const VERSION: u16 = 9;
+/// The versions of 0.1.0 to 0.2.0, whose clients can only read answers in their
+/// own version. All later clients recognize a daemon of another version, see
+/// [`OtherVersion`], so this range never grows.
+const FIRST_CLIENTS: std::ops::RangeInclusive<u16> = 7..=8;
 pub const MAX_REQUEST: usize = 65536;
 pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 
@@ -117,6 +125,39 @@ pub struct Status {
     pub killers: KillerStatus,
 }
 
+/// The part of an answer that belongs in a [diagnostics report]. The texts
+/// with names, such as the largest apps, are left out here.
+///
+/// [diagnostics report]: nerocore_engine::diagnostics
+pub fn diagnostics(answer: &io::Result<Box<Status>>) -> Result<Daemon<'_>, NoDaemon> {
+    let s = answer
+        .as_ref()
+        .map_err(|e| match (other_version(e), e.kind()) {
+            (Some(OtherVersion(version)), _) => NoDaemon::OtherVersion(version),
+            (_, io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => NoDaemon::NotRunning,
+            _ => NoDaemon::Failed,
+        })?;
+    Ok(Daemon {
+        uptime: s.uptime,
+        metrics: s.latest.as_ref().map(|sample| &sample.data),
+        pressure: s.pressure.as_ref(),
+        interval_ms: s.interval_ms,
+        sample_age: s.sample_age,
+        collection_error: s.collection_error,
+        processes: s.process_count,
+        process_age: s.process_age,
+        scan_error: s.scan_error,
+        truncated: s.truncated,
+        pressure_events: s.native_pressure_events,
+        safe_defaults: s.config_fallback,
+        guard_unavailable: s.guard.unavailable.as_deref(),
+        guard_stopped: s.guard.stopped.as_deref(),
+        guard_lock_warning: s.guard.lock_warning.as_deref(),
+        killers: &s.killers.tools,
+        kernel_kills: s.killers.kernel_kills,
+    })
+}
+
 /// What else ends programs when memory runs low. The kernel's total since the
 /// computer started is `oom_kills_total` in the latest sample.
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq, Clone)]
@@ -140,9 +181,12 @@ pub struct GuardStatus {
     pub dry_run: bool,
     /// The global pause also stops the guard.
     pub paused: bool,
-    /// Why the guard cannot act on this system. `None` when it can, or
-    /// before the first check.
+    /// Why the guard cannot act now. `None` when it can, or before the first
+    /// check.
     pub unavailable: Option<String>,
+    /// Only because no app runs that it could end. The system has what the
+    /// guard needs.
+    pub idle: bool,
     /// Available memory below which it asks the target to close, and below
     /// which it kills it. Unknown until total memory has been read.
     pub term_bytes: Option<u64>,
@@ -207,7 +251,29 @@ fn invalid(s: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s.to_string())
 }
 
-fn decode<T: DeserializeOwned>(mut reader: impl Read, max: usize) -> io::Result<T> {
+/// The other side of the connection is from another version of NeroCore, as
+/// after an update while the daemon runs. The daemon always answers in its own
+/// version. Only `stop` is understood between versions, see [`stop`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OtherVersion(pub u16);
+
+impl std::fmt::Display for OtherVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(if self.0 < VERSION {
+            "NeroCore was updated. Restart monitoring to finish."
+        } else {
+            "This program is older than the running NeroCore. Open it again, or restart monitoring."
+        })
+    }
+}
+impl std::error::Error for OtherVersion {}
+
+/// Whether a request failed only because the daemon has another version.
+pub fn other_version(e: &io::Error) -> Option<OtherVersion> {
+    e.get_ref()?.downcast_ref().copied()
+}
+
+fn read_frame(mut reader: impl Read, max: usize) -> io::Result<Vec<u8>> {
     let mut header = [0; 4];
     reader.read_exact(&mut header)?;
     let size = u32::from_be_bytes(header) as usize;
@@ -216,11 +282,24 @@ fn decode<T: DeserializeOwned>(mut reader: impl Read, max: usize) -> io::Result<
     }
     let mut data = vec![0; size];
     reader.read_exact(&mut data)?;
-    let frame: Envelope<T> = serde_json::from_slice(&data).map_err(invalid)?;
-    if frame.version != VERSION {
-        return Err(invalid("incompatible IPC version"));
+    Ok(data)
+}
+
+fn parse<T: DeserializeOwned>(data: &[u8], version: u16) -> io::Result<T> {
+    let error = match serde_json::from_slice::<Envelope<T>>(data) {
+        Ok(frame) if frame.version == version => return Ok(frame.message),
+        Ok(frame) => return Err(io::Error::other(OtherVersion(frame.version))),
+        Err(e) => e,
+    };
+    // A message of another version may also have a form that is unknown here.
+    match serde_json::from_slice::<Envelope<IgnoredAny>>(data) {
+        Ok(frame) if frame.version != version => Err(io::Error::other(OtherVersion(frame.version))),
+        _ => Err(invalid(error)),
     }
-    Ok(frame.message)
+}
+
+fn decode<T: DeserializeOwned>(reader: impl Read, max: usize) -> io::Result<T> {
+    parse(&read_frame(reader, max)?, VERSION)
 }
 
 struct Buffer {
@@ -240,19 +319,21 @@ impl Write for Buffer {
     }
 }
 
-fn encode<T: Serialize>(mut writer: impl Write, message: &T, max: usize) -> io::Result<()> {
+fn encode<T: Serialize>(writer: impl Write, message: &T, max: usize) -> io::Result<()> {
+    encode_as(VERSION, writer, message, max)
+}
+
+fn encode_as<T: Serialize>(
+    version: u16,
+    mut writer: impl Write,
+    message: &T,
+    max: usize,
+) -> io::Result<()> {
     let mut buf = Buffer {
         data: Vec::new(),
         max,
     };
-    serde_json::to_writer(
-        &mut buf,
-        &Envelope {
-            version: VERSION,
-            message,
-        },
-    )
-    .map_err(invalid)?;
+    serde_json::to_writer(&mut buf, &Envelope { version, message }).map_err(invalid)?;
     writer.write_all(&(buf.data.len() as u32).to_be_bytes())?;
     writer.write_all(&buf.data)
 }
@@ -267,6 +348,104 @@ pub fn send_response(writer: impl Write, r: &Response) -> io::Result<()> {
 }
 pub fn read_response(reader: impl Read) -> io::Result<Response> {
     decode(reader, MAX_RESPONSE)
+}
+
+/// The one request that is the same in every version, so that an update can
+/// always be finished. Never change how it and its answer are written.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Stop {
+    Stop,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Stopped {
+    Stopping,
+}
+
+/// A request as the daemon reads it, with the version to answer in.
+///
+/// From the first clients it takes `stop` and nothing else. That gives no new
+/// right: the socket already admits only programs of the same user, who may
+/// also end the daemon with a signal. Everything that reads data, changes
+/// settings or acts on a process needs the same version.
+pub fn receive(reader: impl Read) -> io::Result<(u16, Request)> {
+    let data = read_frame(reader, MAX_REQUEST)?;
+    parse(&data, VERSION).map_or_else(
+        |e| match other_version(&e) {
+            Some(OtherVersion(v)) if FIRST_CLIENTS.contains(&v) => match parse(&data, v) {
+                Ok(Stop::Stop) => Ok((v, Request::Stop)),
+                Err(_) => Err(e),
+            },
+            _ => Err(e),
+        },
+        |request| Ok((VERSION, request)),
+    )
+}
+
+/// Answer a request that [`receive`] refused.
+pub fn refuse(writer: impl Write, e: &io::Error) -> io::Result<()> {
+    let (version, text) = match other_version(e) {
+        // They show this text. Later clients have their own.
+        Some(OtherVersion(v)) if FIRST_CLIENTS.contains(&v) => (
+            v,
+            "the running NeroCore is newer than this program. Open the new version, or run 'nerocore daemon restart' to use this one",
+        ),
+        _ => (VERSION, "invalid frame or unsupported IPC version"),
+    };
+    encode_as(version, writer, &Response::Error(text.into()), MAX_RESPONSE)
+}
+
+/// Confirm a stop in the version of its request.
+pub fn confirm_stop(writer: impl Write, version: u16) -> io::Result<()> {
+    encode_as(version, writer, &Stopped::Stopping, MAX_RESPONSE)
+}
+
+/// Ask the daemon to stop, also one of another version, and wait until its
+/// endpoint is gone. This reaches exactly the process that answers on this
+/// user's private endpoint. No process is looked up or signalled.
+pub fn stop(dir: &std::path::Path, timeout: Duration) -> io::Result<()> {
+    let mut version = VERSION;
+    let asked = loop {
+        let mut stream = local::open(dir)?;
+        encode_as(version, &mut stream, &Stop::Stop, MAX_REQUEST)?;
+        match parse(&read_frame(&mut stream, MAX_RESPONSE)?, version) {
+            // Ask again in the version of the daemon, but only once.
+            Err(e) => match other_version(&e) {
+                Some(OtherVersion(v)) if version == VERSION => version = v,
+                _ => break Err(e),
+            },
+            Ok(Stopped::Stopping) => break Ok(()),
+        }
+    };
+    asked.map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("stop was not acknowledged ({e})"),
+        )
+    })?;
+    let deadline = Instant::now() + timeout;
+    while local::running(dir)? {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the daemon did not stop in time",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    Ok(())
+}
+
+/// Whether a daemon runs. A socket that a crash left behind does not count. A
+/// daemon that is too busy to answer does.
+pub fn daemon_runs(dir: &std::path::Path) -> bool {
+    !local::query(dir, Request::Status).is_err_and(|e| {
+        matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+        )
+    })
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,11 +535,11 @@ mod tests {
         assert_eq!(read_request(&data[..]).unwrap(), Request::Status);
         assert!(read_request(&data[..data.len() - 1]).is_err());
         for payload in [
-            r#"{"version":7,"message":"status"}"#,
-            r#"{"version":8,"message":"stop","extra":0}"#,
-            r#"{"version":8,"message":"other"}"#,
-            r#"{"version":8,"message":{"control":{"budget":{"target":{"identity":{"pid":3,"start_ticks":4,"other":true},"executable":"/app"}}}}}"#,
-            r#"{"version":8,"message":{"control":{"pause":{"paused":false,"confirmed":false,"confirmed":true}}}}"#,
+            r#"{"version":8,"message":"status"}"#,
+            r#"{"version":9,"message":"stop","extra":0}"#,
+            r#"{"version":9,"message":"other"}"#,
+            r#"{"version":9,"message":{"control":{"budget":{"target":{"identity":{"pid":3,"start_ticks":4,"other":true},"executable":"/app"}}}}}"#,
+            r#"{"version":9,"message":{"control":{"pause":{"paused":false,"confirmed":false,"confirmed":true}}}}"#,
             "{",
         ] {
             let mut data = (payload.len() as u32).to_be_bytes().to_vec();

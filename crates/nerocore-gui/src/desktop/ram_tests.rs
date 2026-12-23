@@ -22,6 +22,7 @@ pub fn figures() -> Figures {
         zswap: v(1),
         zram: v(0),
         mem_free: v(1000),
+        mem_available: v(4000),
         free_lists: v(0),
         graphics: v(700),
         hugetlb: v(0),
@@ -66,6 +67,7 @@ fn connected() -> Test {
     let (app, tx, jobs) = harness();
     let ctx = egui::Context::default();
     style(&ctx);
+    crate::desktop::tests::unfold(&ctx, "ram");
     tx.send(Message::Sample(Box::new(status(1, 1)))).unwrap();
     Test { app, tx, jobs, ctx }
 }
@@ -125,6 +127,17 @@ fn every_group_has_a_name_a_size_and_a_share() {
         for g in &t.app.ram.report.as_ref().unwrap().1.memory.groups {
             assert!(text.contains(g.kind.label()), "missing {:?}", g.kind);
         }
+        // The titles show the same as the cards at the top: 4000 of 16000 MiB.
+        for want in [
+            "In use",
+            "11.72 GiB",
+            "75.0%",
+            "Available",
+            "3.91 GiB",
+            "25.0%",
+        ] {
+            assert!(text.contains(want), "missing {want:?} in:\n{text}");
+        }
         assert!(!text.contains(HOME), "paths are shown on request only");
     }
 }
@@ -167,7 +180,7 @@ fn labels_are_not_cut_in_any_window_width() {
     let mut columns = [false; 2];
     // 640 is the narrowest window. The others are around each layout change.
     for width in [
-        640., 700., 879., 880., 900., 1073., 1074., 1080., 1120., 1920.,
+        640., 700., 900., 959., 960., 1000., 1073., 1074., 1080., 1120., 1920.,
     ] {
         let mut t = connected();
         t.tx.send(answer(&figures())).unwrap();
@@ -179,7 +192,7 @@ fn labels_are_not_cut_in_any_window_width() {
             assert!(left > 0. && right < width, "{:?} at {width}", g.kind);
         }
         let x = |k: Kind| find(&out, k.label()).unwrap().1;
-        columns[usize::from(x(Kind::Apps) != x(Kind::Other))] = true;
+        columns[usize::from(x(Kind::Apps) != x(Kind::Free))] = true;
     }
     assert_eq!(columns, [true; 2], "one and two columns were both tested");
 }
@@ -203,7 +216,6 @@ fn rows_open_with_the_keyboard_and_the_mouse() {
     );
     let text = t.press(egui::Key::Enter);
     assert!(text.contains(Kind::Apps.explanation()), "{text}");
-    t.press(egui::Key::Tab);
     t.press(egui::Key::Tab);
     let text = t.press(egui::Key::Enter);
     // Closing the row above did not move the focus.
@@ -392,10 +404,10 @@ fn small_segments_stay_visible_and_the_bar_is_full() {
             [
                 Kind::Apps,
                 Kind::SharedMemory,
-                Kind::KernelReclaimable,
                 Kind::Kernel,
+                Kind::Other,
                 Kind::Free,
-                Kind::Other
+                Kind::KernelReclaimable,
             ]
         );
         assert!(
@@ -419,7 +431,7 @@ fn small_segments_stay_visible_and_the_bar_is_full() {
 
 /// Distance between two colours in OKLab, times 100, for full colour vision
 /// and with red or green blindness (Machado, Oliveira and Fernandes, 2009).
-fn distance(a: Color, b: Color) -> f32 {
+fn distances(a: Color, b: Color) -> [f32; 3] {
     const VISION: [[[f32; 3]; 3]; 3] = [
         [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
         [
@@ -454,13 +466,20 @@ fn distance(a: Color, b: Color) -> f32 {
             0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
         ]
     };
-    VISION
-        .iter()
-        .map(|v| {
-            let (a, b) = (lab(a, v), lab(b, v));
-            100. * (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()
-        })
-        .fold(f32::INFINITY, f32::min)
+    VISION.map(|v| {
+        let (a, b) = (lab(a, &v), lab(b, &v));
+        100. * (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()
+    })
+}
+
+/// The least of them.
+pub fn distance(a: Color, b: Color) -> f32 {
+    distances(a, b).into_iter().fold(f32::INFINITY, f32::min)
+}
+
+/// The first of them, for full colour vision.
+pub fn seen(a: Color, b: Color) -> f32 {
+    distances(a, b)[0]
 }
 
 #[test]
@@ -485,7 +504,7 @@ fn the_worker_answers_with_the_next_poll_or_at_once() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join("runtime");
     let endpoint = Endpoint::bind(&dir).unwrap();
-    let client = client::Client::new(egui::Context::default(), dir);
+    let client = client::Client::new(egui::Context::default(), dir.clone(), dir.join("none"));
     let start = Instant::now();
     let (mut polls, mut answers) = (Vec::new(), Vec::new());
     let mut step = 0;

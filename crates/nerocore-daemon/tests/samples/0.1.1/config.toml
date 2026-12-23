@@ -1,0 +1,115 @@
+version = 1
+
+[monitor]
+normal_interval_ms = 1500
+elevated_interval_ms = 1000
+high_interval_ms = 500
+critical_interval_ms = 250
+emergency_interval_ms = 250
+process_interval_ms = 20000
+
+[pressure]
+elevated_percent = 70
+high_percent = 85
+critical_percent = 92
+emergency_percent = 97
+hysteresis_percent = 5
+sustain_ms = 2000
+recovery_seconds = 5
+
+[growth]
+windows_minutes = [
+    5,
+    30,
+]
+minimum_growth_mib = 64
+
+[automation]
+paused = true
+enabled = false
+dry_run = true
+allow_termination = false
+cooldown_seconds = 90
+grace_seconds = 15
+max_actions = 2
+window_seconds = 300
+
+[guard]
+enabled = true
+dry_run = true
+term_percent = 5
+kill_percent = 3
+swap_percent = 10
+term_wait_seconds = 5
+max_actions = 3
+window_seconds = 600
+
+[policy]
+protected = [
+    "/opt/sample/editor",
+    "/opt/sample/photo tool",
+]
+
+[[policy.rules]]
+name = "office"
+executables = [
+    "/opt/sample/writer",
+    "/opt/sample/sheets",
+]
+warn = true
+protected = true
+disposable = false
+track_children = true
+disabled_until = 0
+actions = []
+accept_limit_risk = false
+
+[[policy.rules]]
+name = "browser"
+executables = ["/opt/sample/browser"]
+soft_mib = 4096
+hard_mib = 6144
+warn = true
+protected = false
+disposable = false
+track_children = true
+disabled_until = 0
+actions = [
+    "release",
+    "close",
+]
+accept_limit_risk = false
+
+[[policy.rules]]
+name = "batch"
+executables = [
+    "/opt/sample/batch",
+    "/opt/sample/batch-worker",
+]
+soft_mib = 1
+warn = false
+protected = false
+disposable = true
+track_children = false
+disabled_until = 1700000000
+actions = ["terminate"]
+accept_limit_risk = false
+
+[history]
+enabled = true
+retention_days = 30
+max_storage_mb = 20
+
+[notifications]
+enabled = false
+cooldown_seconds = 300
+
+[ui]
+low_resource = true
+theme = "light"
+start_minimized = false
+close_to_tray = false
+tray = true
+launch_at_login = true
+hotkey = "Ctrl+Alt+M"
+gpu_drivers = "display"

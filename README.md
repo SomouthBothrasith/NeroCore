@@ -1,214 +1,94 @@
+<div align="center">
+
+<img src="docs/logo.svg" alt="NeroCore logo" width="112">
+
 # NeroCore
 
-NeroCore watches memory pressure on Linux and warns before the system becomes unresponsive. A per-user daemon explains current pressure, estimates approaching exhaustion and identifies growing processes. A terminal client, a desktop dashboard and a tray icon all control the same daemon. Optional recovery and memory budgets act only on applications you explicitly approve. Automation starts disabled with dry-run enabled, and termination needs separate opt-in.
+**See what uses your RAM on Linux, and get a warning before it runs out.**
 
-Version 0.2.0 is a Linux x86_64 release candidate. Windows and macOS integrations are experimental and have passed cross-target checks only. See the [capability matrix and outstanding native checks](docs/platforms.md) and the [known limitations](docs/limitations.md). NeroCore cannot guarantee that a system will never freeze.
+[Download](https://github.com/SomouthBothrasith/NeroCore/releases) · [Documentation](docs/README.md) · [Questions and answers](docs/faq.md)
 
-## Install on Linux
+![The dashboard: a large gauge at 51%, the answer "Your computer is fine.", the largest apps and "Where did my RAM go?"](docs/dashboard.png)
 
-The release archive contains the four programs, a desktop entry, a systemd user service and the documentation. Installation needs no root access, network or language runtime. Requirements:
+</div>
 
-- x86_64 Linux with glibc 2.43 or newer. Older distributions must build from source.
-- A D-Bus session notification service for desktop warnings. Pressure-based recovery is disabled without one.
-- OpenGL with a Wayland or X11 session for the dashboard. The tray icon needs a StatusNotifierItem host.
-- PSI (`/proc/pressure/memory`) for stall evidence. Without it, pressure confidence relies on RAM, swap and fault counters.
+- **One clear answer.** Is my computer fine, and what should I do if not?
+- **Real sizes per app.** Memory that the processes of an app share counts once.
+- **Memory limits.** Give a big job or an app only a part of your RAM.
+- **What happened?** If you turn it on, NeroCore can explain a shortage later, even after a restart.
+- **Safe and private.** It closes no app unless you turn that on. Nothing is sent anywhere.
+
+| Memory runs low | What happened? |
+| --- | --- |
+| ![The dashboard at 91%: "Memory is running low." and what to do next](docs/warning.png) | ![The history explains when memory ran out and which app grew the most](docs/what-happened.png) |
+
+*All apps and numbers in the pictures are made up.*
+
+## Install
+
+Get the file for your system from the [releases page](https://github.com/SomouthBothrasith/NeroCore/releases). NeroCore needs Linux on x86_64.
 
 ```sh
-sha256sum -c nerocore-0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256
-tar -xzf nerocore-0.2.0-x86_64-unknown-linux-gnu.tar.gz
-cd nerocore-0.2.0-x86_64-unknown-linux-gnu
-./install.sh                     # or: PREFIX=/opt/nerocore ./install.sh
+sudo apt install ./nerocore_*_amd64.deb     # Ubuntu, Debian
+sudo dnf install ./nerocore-*.x86_64.rpm    # Fedora
 ```
 
-The installer copies `nerocore`, `nerocore-daemon`, `nerocore-gui` and `nerocore-agent` to `~/.local/bin`, adds a NeroCore entry to the application menu, puts `nerocore.service` in `~/.local/share/systemd/user` and installs the documentation under `~/.local/share/doc/nerocore`. A normal install starts and enables nothing and writes no configuration. Stop a running daemon before upgrading. Install all four programs together, because the protocol version must match.
+For other systems, unpack the `.tar.gz` file and run `./install.sh` in it, without root. Use only one of these ways. [More about installing, updating and removing](docs/install.md)
 
-## First run
+## Use
 
-Without a configuration file, NeroCore monitors and warns only. Nothing is closed or paused.
+Open **NeroCore** from your application menu, or use the terminal:
 
 ```sh
-nerocore daemon start             # start monitoring for this user
-nerocore status                   # one snapshot of memory and pressure
-nerocore pressure                 # level, confidence, explanation and forecasts
-nerocore config show              # confirm: enabled = false, dry_run = true
-nerocore recover --dry-run        # preview recovery. Without rules, no process matches
-nerocore-gui                      # optional dashboard
+nerocore daemon start                    # start monitoring
+nerocore status                          # memory right now
+nerocore apps                            # RAM of each app
+nerocore run --limit 4G -- make -j12     # run a job with a memory limit
 ```
 
-`nerocore doctor` shows the configuration path, daemon connectivity and collection health. Monitoring continues when the terminal or dashboard closes. Enable **Launch at login** in the dashboard settings to start NeroCore with the desktop session.
+If a job reaches its limit, Linux stops it, and unsaved work in it is lost. [All commands](docs/commands.md)
 
-### Restart after a crash
+## Resource usage
 
-On Linux, `nerocore daemon start`, the dashboard, the tray and **Launch at login** run an installed daemon as the systemd user service `nerocore.service`. If the daemon crashes, systemd starts it again after two seconds. It gives up after five starts within two minutes. A daemon you stop stays stopped. Closing the terminal or launcher that started it does not end it. `nerocore doctor` shows whether the daemon runs as a service, and why not. Logs are in `journalctl --user -u nerocore.service`.
+NeroCore itself needs little. Measured with 1.0.0 on one laptop with Arch Linux:
 
-NeroCore starts the daemon directly, without automatic restarts, when:
+| Part | RAM | CPU, of one core |
+| --- | ---: | ---: |
+| Monitoring, always on | 7 MB | 0.4% |
+| Tray icon | 6 MB | 0.5% |
+| Desktop app, only while it is open | 67 MB | 0.3% |
 
-- systemd's user manager is not running, or it does not find the unit. It looks in `~/.local/share/systemd/user`, but not under a `PREFIX` such as `/opt/nerocore`.
-- The unit runs another copy of the daemon, as with a development build.
-- `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME` or `XDG_RUNTIME_DIR` is not at its default, or the session bus or `HOME` differs from the user manager's. The service would not see these values.
+While the desktop app is closed, that is about 13 MB of RAM and less than 1% of one core. More than half of the desktop app's RAM is the graphics driver. The programs take 29 MB on disk. Your numbers will differ. [How this was measured](docs/validation.md#resource-use)
 
-## Remove
+## Build from source
+
+This works on Linux, Windows and macOS. Windows and macOS are experimental: they have no downloads, nobody has used them on a real computer yet, and the memory view and the freeze guard work only on Linux.
+
+First install [Git](https://git-scm.com/downloads), [Rust](https://rustup.rs/) and the tools for your system:
+
+| System | Tools |
+| --- | --- |
+| Ubuntu, Debian | `sudo apt install build-essential pkg-config libdbus-1-dev` |
+| Fedora | `sudo dnf install gcc pkgconf-pkg-config dbus-devel` |
+| Arch | `sudo pacman -S --needed base-devel dbus` |
+| Windows | [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++" |
+| macOS | `xcode-select --install` |
+
+Then build and open the app:
 
 ```sh
-~/.local/share/nerocore/uninstall.sh            # keep settings, history and logs
-~/.local/share/nerocore/uninstall.sh --purge    # also delete them
-```
-
-The uninstaller closes the dashboard and tray, stops the daemon and removes the login entry if it points to this installation. Then it removes every installed file, including the service. A graphics driver may keep a shader cache, such as `~/.cache/mesa_shader_cache`, that other programs share. It is left in place.
-
-## Build from source on Linux
-
-Install [stable Rust](https://rustup.rs/), a native linker, pkg-config and D-Bus development files (Arch packages `pkgconf` and `dbus`, or Debian packages `pkg-config` and `libdbus-1-dev`). The isolated notification test also requires `dbus-daemon`. If rustup was installed without updating PATH, run `. "$HOME/.cargo/env"` in your shell. Build the binaries and keep them in the same directory.
-
-```sh
+git clone https://github.com/SomouthBothrasith/NeroCore.git
+cd NeroCore
 cargo build --workspace --release --locked
-./target/release/nerocore daemon start
-./target/release/nerocore status
-./target/release/nerocore pressure
-./target/release/nerocore memory
-./target/release/nerocore apps
-./target/release/nerocore history
-./target/release/nerocore top --limit 10
-./target/release/nerocore doctor
-./target/release/nerocore monitor
+./target/release/nerocore-gui            # on Windows: .\target\release\nerocore-gui.exe
 ```
 
-Ctrl+C closes the monitor while the daemon continues. Run `./target/release/nerocore daemon stop` to stop monitoring. Stop and restart prompt for confirmation. Use `--yes` to confirm in a script. To run in the foreground, start `./target/release/nerocore-daemon` directly.
+Keep the programs in `target/release` together, because they need each other. [More about building](docs/install.md#build-from-source-on-linux)
 
-To build the release archive, run `packaging/linux/build.sh`. It writes `dist/nerocore-VERSION-TARGET.tar.gz`, a checksum file and BUILDINFO with the toolchain and input hashes. A rebuild with the same source, Cargo.lock, toolchain and `SOURCE_DATE_EPOCH` produces the same archive.
+## Good to know
 
-## Commands
+- NeroCore cannot promise that a computer never freezes. See the [known limitations](docs/limitations.md).
+- The features that can close apps are off by default. Read [how they work](docs/recovery.md) before you turn them on.
+- Something is wrong? Open an [issue](https://github.com/SomouthBothrasith/NeroCore/issues/new/choose) with the text of `nerocore doctor --report`. It leaves out the names of people, apps and files.
 
-| Command | Behavior |
-| --- | --- |
-| `status`, `monitor` | Read one snapshot or stream system updates. Up to four streams can run at once, including the tray. After a daemon restart, run monitor again. |
-| `pressure` | Show the level, confidence, explanation, suggested response, forecasts, fastest growers and largest residents. |
-| `memory` | Explain where all RAM is, in groups that add up to the total: apps, file cache, files in RAM, kernel, compressed swap, free and other. Linux only. See the [definitions](docs/architecture.md#memory-breakdown). |
-| `history` | Read the latest 256 retained observations and events. Timestamps are Unix seconds. |
-| `processes`, `top --limit 10` | Show the latest scan or rank by resident memory. CPU and RSS growth need two scans of the same identity. Growth scores flag candidates for investigation. |
-| `daemon start`, `daemon stop`, `daemon restart` | Manage the current user's daemon. |
-| `config show`, `config validate` | Print effective file settings or validate the local TOML file. |
-| `doctor` | Show paths, daemon connectivity, whether the daemon runs as a service, native event support, collection health and other out-of-memory killers. |
-
-Use `--json` for structured output, including `nerocore --json processes`. Monitor writes one JSON object per line. Sizes are bytes, CPU values are basis points and missing measurements carry a reason. Exit codes are 0 for success, 1 for operational or validation failure, 2 for argument errors, 3 for unavailable or lost live connections and 4 for declined confirmation.
-
-## Experimental Windows and macOS builds
-
-On a native host with stable Rust and a platform linker, run `cargo build --workspace --release --locked`. Keep the binaries together under `target/release`. Run `nerocore daemon start`, `nerocore doctor` and `nerocore-gui` from that directory using the local executable paths. Windows uses the .exe suffix. Use `nerocore daemon stop` to stop monitoring.
-
-Both adapters support cooperative release only. Windows reads existing named Job Object limits. macOS budgets are advisory, and the standalone daemon needs an authorized application bundle for desktop warnings. A failed warning prevents automatic recovery. The Linux configuration paths, systemd scope controls and X11 shortcuts below apply to Linux.
-
-## Configuration and sampling
-
-The Linux config path is `$XDG_CONFIG_HOME/nerocore/config.toml` or `~/.config/nerocore/config.toml`. No file is required. Use `config show` to review defaults and `config validate` after editing. Restart the daemon to load changes. Invalid input remains on disk and the daemon reports fallback to safe defaults. The desktop Settings page can update preferences through the daemon. Changes made with the rules, protection and automation commands take effect immediately and are saved to the same file. Saving rewrites TOML formatting and comments.
-
-Normal system updates run every two seconds. Process scans run every 15 seconds by default. Native memory stalls can trigger earlier updates. Private memory is expensive to measure, so only a rotating subset of processes receives a private-byte measurement each scan. See the [architecture](docs/architecture.md) for metric definitions, IPC and limits.
-
-## Pressure, notifications and history
-
-An unavailable countdown means the trend or limit does not support a reliable estimate. On Linux, only strict overcommit mode enables commit forecasting. A pressure level alone cannot trigger process control.
-
-Desktop alerts require a running notification service on the session bus. They start at High pressure with sufficient confidence and include up to three process names. Disable notifications to keep this information off the desktop. These settings can be added to a version 1 config.
-
-```toml
-version = 1
-
-[growth]
-windows_minutes = [1, 5, 15, 30, 60]
-minimum_growth_mib = 32
-
-[notifications]
-enabled = true
-cooldown_seconds = 120
-
-[history]
-enabled = true
-retention_days = 7
-max_storage_mb = 50
-```
-
-The daemon writes local event batches under the per-user state directory. The optional history contains timestamps, pressure levels, memory measurements, the number of processes that Linux ended because of memory and, for growth events, process identifiers and scores. Disabling history stops collecting and serving that archive and leaves existing files in place. A separate capped warning audit remains under `logs/audit`. Use `nerocore --json doctor` for paths. See the [pressure algorithm](docs/pressure.md) for thresholds and limitations.
-
-## Policies and recovery
-
-Start with an advisory rule. Use the exact absolute executable shown by `nerocore --json processes`. Replace the example path with your application's path. A path approval also applies to future binaries at that path. Avoid approving shared interpreters, shells or launchers.
-
-```sh
-nerocore rules add --name renderer --exe /opt/renderer/bin/renderer --soft-mib 2048 --track-children
-nerocore rules list
-nerocore processes
-nerocore recover --dry-run
-nerocore protect /opt/renderer/bin/renderer
-nerocore unprotect /opt/renderer/bin/renderer
-nerocore automation pause
-nerocore automation resume
-nerocore audit
-nerocore guard show
-nerocore guard enable --dry-run
-```
-
-Repeat `--exe` to define a group. A rule may have `--hard-mib`, `--no-warn`, `--protected`, or `--disabled-until` with a Unix timestamp. Protection always wins. `unprotect` clears a separate path override and cannot remove protection defined inside a rule. Use the configuration file and restart to edit or remove rules. Child tracking adds same-user descendants to RSS estimates and inherited protection. It never grants permission to act on them.
-
-**Recovery can lose unsaved work.** Review every action and use dry-run before enabling live operations. `rules add --action` accepts repeatable approvals for `release`, `pause`, `close`, `terminate` and `enforce`. Pause and termination require `--disposable`. Pausing can stall work without freeing RAM. Termination can corrupt files. The default settings in a version 1 configuration are shown below.
-
-```toml
-[automation]
-enabled = false
-paused = false
-dry_run = true
-allow_termination = false
-grace_seconds = 15
-cooldown_seconds = 60
-max_actions = 3
-window_seconds = 300
-```
-
-Live actions require `enabled = true`, `dry_run = false` and an unpaused daemon. Resuming preserves the other switches. Pressure-based recovery also requires a fresh shortage, an accepted desktop warning, a grace period and an eligible rule. Disabling desktop notifications prevents pressure-based actions. Only confident Emergency pressure and explicit global termination permission can unlock approved termination. Pause or disable leaves monitoring active.
-
-- `recover --dry-run` previews up to 32 matched instances. Use `recover --dry-run --pid PID --action ACTION` for a specific step.
-- `recover --pid PID --start-ticks TICKS --action ACTION` previews, asks for confirmation and rechecks the target. Use creation ticks from the scan or preview. Manual requests use the same checks as automatic recovery. With `--yes` the caller accepts the risks without a prompt.
-- `budget --pid PID` reports scope eligibility, current limits in bytes and PSI availability. Thresholds stay advisory unless limits are explicitly applied. Enforcement requires a dedicated existing single-process user scope, a rule with `--scope nerocore-NAME.scope --action enforce --accept-limit-risk` and a confirmed `recover` request with `--action enforce`. This separate operation does not require memory pressure. Limits can cause stalls, allocation failures or workload termination. They affect the entire scope until changed or the scope ends. Recheck after any failure because a write can partially succeed.
-- `audit` shows the latest 256 recovery events, independent of optional graph history. Dispatch success gives no guarantee that memory was freed. The next sample records observed headroom. See [recovery safety](docs/recovery.md) for Linux eligibility, cooperative requests and audit retention.
-
-The Linux freeze guard is off by default. If you enable it, NeroCore can close or kill an eligible application without asking when memory is nearly exhausted. It can end the whole application if its processes share one scope and program. Unsaved work will be lost. `nerocore guard enable` asks for confirmation. `guard set` changes its thresholds, `guard disable` turns it off and the global pause stops it. It works only on Linux desktops that start each application in its own systemd scope, and `nerocore doctor` explains when it cannot act. Near its threshold the daemon samples up to ten times a second, and the guard keeps its code in RAM within your memory lock limit. In [1 GiB guest tests](docs/validation.md#freeze-guard-under-real-memory-pressure), the protected heartbeat survived but sometimes ran late. Pressure outside the user's application scopes still triggered the kernel's OOM killer. See [recovery safety](docs/recovery.md#freeze-guard).
-
-## Desktop app and tray
-
-```sh
-./target/release/nerocore-gui            # open the dashboard
-./target/release/nerocore-gui --history  # open History in a new or existing window
-./target/release/nerocore-gui --tray     # tray icon and hotkey only, no window
-./target/release/nerocore-gui --login    # what "Launch at login" runs
-./target/release/nerocore-gui --run-recovery
-./target/release/nerocore-gui --quit     # close the dashboard and tray, monitoring continues
-```
-
-The dashboard has five pages: Dashboard, Processes, Automation, History and Settings. Ctrl+1 to Ctrl+5 switch pages, F5 refreshes, Tab moves between controls and the arrow keys move the process selection. With **Group by application**, the Right key opens the selected app and the Left key closes it. Every setting is saved by the daemon, which validates it and rejects edits based on outdated settings. Changes that make recovery more likely or more disruptive need confirmation. Monitoring, pressure, warning and history settings apply after a daemon restart. Rules, protection and automation switches apply immediately.
-
-**Where did my RAM go?** on the Dashboard shows the groups of `nerocore memory` as a bar and a list. Click a group, or press Enter on it, for an explanation. Files in RAM also list their largest folders, whose paths can contain your user name. The figures are requested only while the Dashboard is open and the window is not minimized, at most every 5 seconds, or every 15 in low-resource mode. Linux only.
-
-**Group by application** on the Processes page and **Largest apps** on the Dashboard use the totals of `nerocore apps`. App memory counts shared memory once and leaves out file cache, which the details of an app show separately. A `~` marks an estimate, where the memory of all processes is added up. An app is named after its largest program, so the name can change. Its systemd unit is in the details. Actions are offered only for a single process, never for a whole app.
-
-The tray runs as a separate lightweight process with no window or GPU context. It shows a pressure gauge, a RAM tooltip and a menu: open the dashboard, memory status, pause or resume automation, run the configured recovery, stop or start monitoring and quit the desktop. Resume, recovery and stop sit behind a confirmation submenu. Closing the dashboard window always ends its process and releases the renderer. With **Keep the tray running when this window closes** off, it also ends the tray. Monitoring continues in the daemon either way. The tray needs a StatusNotifierItem host, such as KDE Plasma, waybar or a GNOME AppIndicator extension. Without a host, the desktop still works without it.
-
-On Linux computers with an Intel or AMD GPU and an NVIDIA GPU, the dashboard loads only Mesa's graphics driver when Mesa drives every display, which saves about 40 MiB. It restarts itself once at launch to do this. NVIDIA still loads when it drives a display, when you request it with `DRI_PRIME`, `__NV_PRIME_RENDER_OFFLOAD`, `__GLX_VENDOR_LIBRARY_NAME` or the `__EGL_VENDOR_LIBRARY_*` variables, or when **Load only the display GPU's driver** is off (`gpu_drivers = "all"`). If the window cannot start this way, the dashboard retries with every driver.
-
-The emergency hotkey and the tray's **Run configured recovery** send one request to the daemon. It runs the saved policy immediately and applies every automatic check, including disable, pause, dry run, protection, a confident shortage and the warning grace period. Global hotkeys work on X11 only. On Wayland, bind `nerocore-gui --run-recovery` to a shortcut in your compositor. History exports write CSV or JSON with timestamps, levels, measurements and optional process IDs, and never overwrite an existing file. See [validation](docs/validation.md#resource-use) for desktop memory and CPU measurements.
-
-## Documentation
-
-| Topic | Document |
-| --- | --- |
-| Architecture, IPC protocol, storage and privacy | [docs/architecture.md](docs/architecture.md) |
-| Memory pressure algorithm | [docs/pressure.md](docs/pressure.md) |
-| Configuration reference | [docs/configuration.md](docs/configuration.md) |
-| Recovery safety | [docs/recovery.md](docs/recovery.md) |
-| Platform support | [docs/platforms.md](docs/platforms.md) |
-| Measurements and freeze guard tests | [docs/validation.md](docs/validation.md) |
-| Known limitations | [docs/limitations.md](docs/limitations.md) |
-
-## Development
-
-Run `cargo test --workspace --locked` for the test suite or `cargo test -p nerocore-platform --test replay` for synthetic traces. See the [contribution guide](CONTRIBUTING.md).
-
-Licensed under [MIT](LICENSE).
+[Contribute](CONTRIBUTING.md) · [MIT License](LICENSE)

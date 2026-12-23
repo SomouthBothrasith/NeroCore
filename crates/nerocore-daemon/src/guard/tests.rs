@@ -2,6 +2,7 @@
 use super::*;
 use crate::{monitor::Shared, warnings::GuardNotices};
 use nerocore_engine::{config::Guard, snapshot::ProcessIdentity};
+use nerocore_platform::control::{GuardAncestor, GuardUsage};
 use std::{
     sync::{Arc, Mutex, atomic::Ordering},
     time::Instant,
@@ -19,12 +20,23 @@ fn app(pid: u32, exe: &str, rss_mib: u64, oom: u32) -> GuardCandidate {
             start_ticks: u64::from(pid) * 10,
         },
         parent_pid: Some(1),
-        name: exe.rsplit('/').next().unwrap().into(),
+        // As the kernel cuts it.
+        name: exe.rsplit('/').next().unwrap().chars().take(15).collect(),
         executable: exe.into(),
         resident_bytes: rss_mib * MIB,
         oom_score: oom,
         scope: None,
     }
+}
+
+#[test]
+fn the_notification_has_the_whole_name() {
+    let named = |exe| describe(&app(7, exe, 1, 1));
+    assert_eq!(
+        named("/usr/bin/gnome-calculator"),
+        "gnome-calculator (PID 7)"
+    );
+    assert_eq!(named("/usr/bin/a<b>"), "ab (PID 7)");
 }
 
 /// The same process in an application scope.
@@ -76,6 +88,15 @@ struct World {
     /// Processes in a scope that are not candidates, such as a session
     /// service.
     unlisted: Vec<(String, u32)>,
+    /// Processes that are not candidates, such as a service.
+    others: HashMap<u32, GuardAncestor>,
+    /// Processes out of the guard's reach: PID, name and MiB.
+    beyond: Vec<(u32, &'static [u8], u64)>,
+    /// The next readings of every process that miss some, and when each was.
+    unreadable: usize,
+    looked: Vec<Duration>,
+    /// Runs once, right after the first signal.
+    after_signal: Option<Box<dyn FnOnce() + Send>>,
     /// The final check of a scope fails, as if a process in it changed.
     scope_refused: bool,
 }
@@ -169,6 +190,48 @@ impl GuardSystem for Mock {
         w.listings.push(out.capacity());
         Ok(())
     }
+    fn usage(&mut self, out: &mut Vec<GuardUsage>, _: Duration) -> bool {
+        let mut w = self.world();
+        w.settle();
+        let now = w.clock;
+        w.looked.push(now);
+        let row = |pid, uid, name: &[u8], private_bytes| {
+            let mut fixed = [0; 16];
+            fixed[..name.len()].copy_from_slice(name);
+            GuardUsage {
+                pid,
+                uid,
+                name: fixed,
+                private_bytes,
+                shared_bytes: 0,
+            }
+        };
+        out.clear();
+        for c in &w.candidates {
+            let name = c.name.as_bytes();
+            out.push(row(c.identity.pid, 1000, name, c.resident_bytes));
+        }
+        out.extend(w.beyond.iter().map(|b| row(b.0, 0, b.1, b.2 * MIB)));
+        let missing = w.unreadable > 0;
+        w.unreadable = w.unreadable.saturating_sub(1);
+        !missing
+    }
+    fn ancestor(&mut self, pid: u32) -> Result<Option<GuardAncestor>, String> {
+        let w = self.world();
+        if pid <= 1 {
+            return Ok(None);
+        }
+        let listed = w.candidates.iter().find(|c| c.identity.pid == pid);
+        listed
+            .map(|c| GuardAncestor {
+                executable: c.executable.clone(),
+                parent_pid: c.parent_pid.unwrap_or(1),
+                start_ticks: c.identity.start_ticks,
+            })
+            .or_else(|| w.others.get(&pid).cloned())
+            .map(Some)
+            .ok_or("unknown".into())
+    }
     fn lock(&mut self) -> Result<u64, String> {
         let mut w = self.world();
         match w.lock_refused.clone() {
@@ -188,6 +251,9 @@ impl GuardSystem for Mock {
             return Err("final identity or eligibility check failed".into());
         }
         w.answer(target.identity.pid, kill);
+        if let Some(then) = w.after_signal.take() {
+            then();
+        }
         Ok(())
     }
     fn scope_members(&mut self, scope: &str) -> Result<Vec<u32>, String> {
@@ -539,6 +605,43 @@ fn targets_follow_rules_scores_and_protection() {
     policy.protected.clear();
     assert_eq!(choose(&list, &policy).unwrap().identity.pid, 10);
     assert!(choose(&[], &policy).is_none());
+}
+
+#[test]
+fn children_stay_protected_when_their_parent_is_not_a_candidate() {
+    let mut plan = plan();
+    plan.policy = serde_json::from_value(serde_json::json!({"rules": [{
+        "name": "ide", "executables": ["/usr/bin/ide"],
+        "protected": true, "track_children": true,
+    }]}))
+    .unwrap();
+    let service = |executable: &str, parent_pid, start_ticks| GuardAncestor {
+        executable: executable.into(),
+        parent_pid,
+        start_ticks,
+    };
+    let targets_with = |others: Vec<(u32, GuardAncestor)>| {
+        let mock = shortage(300 * MIB, Answer::Closes(Duration::ZERO), 4 * GIB);
+        mock.world().candidates[1].parent_pid = Some(150);
+        mock.world().others = others.into_iter().collect();
+        Engine::new(mock.clone()).evaluate(&plan, Level::Emergency, YES);
+        targets(&mock)
+    };
+    // The IDE runs as a service, and a shell of it started the large process.
+    let shell = (150, service("/usr/bin/sh", 140, 2));
+    let ide = |exe| (140, service(exe, 1, 1));
+    assert_eq!(
+        targets_with(vec![shell.clone(), ide("/usr/bin/ide")]),
+        [100]
+    );
+    let upgraded = ide("/usr/bin/ide (deleted)");
+    assert_eq!(targets_with(vec![shell.clone(), upgraded]), [100]);
+    // Unknown ancestors, or a PID that was used again, protect as well.
+    assert_eq!(targets_with(vec![shell.clone()]), [100]);
+    let reused = (150, service("/usr/bin/sh", 1, 9999));
+    assert_eq!(targets_with(vec![reused]), [100]);
+    // Another parent does not.
+    assert_eq!(targets_with(vec![shell, ide("/usr/bin/other")]), [200]);
 }
 
 #[test]
@@ -915,11 +1018,14 @@ fn a_low_sample_wakes_the_guard_without_any_client() {
     // No GUI, no notification service and no request: only the sampler.
     let shared = Shared::default();
     let mock = shortage(GIB, Answer::Closes(Duration::ZERO), GIB);
-    let worker = spawn_with(shared.clone(), GuardNotices::default(), mock.clone()).unwrap();
     let (term, _) = Guard::default().thresholds(TOTAL);
+    // Before the thread starts. It would otherwise find no plan and sleep.
     *shared.guard_plan.lock().unwrap() = Some(plan());
     shared.guard_trigger.store(term, Ordering::Release);
-    while shared.guard_thread.get().is_none() {
+    let worker = spawn_with(shared.clone(), GuardNotices::default(), mock.clone()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while shared.guard.lock().unwrap().locked_bytes.is_none() {
+        assert!(Instant::now() < deadline, "the guard was not armed");
         std::thread::sleep(Duration::from_millis(1));
     }
     // Let the first evaluation finish above the threshold, then publish a low sample.
@@ -1017,6 +1123,57 @@ fn a_refused_lock_is_reported_and_the_guard_still_acts() {
 }
 
 #[test]
+fn settings_that_change_during_the_wait_prevent_the_kill() {
+    let mut dry = plan();
+    dry.guard.dry_run = true;
+    let mut protected = plan();
+    protected.policy.protected = vec!["/usr/bin/big".into(), "/usr/bin/small".into()];
+    let mut off = plan();
+    off.guard.enabled = false;
+    for (name, next) in [("dry run", dry), ("protected", protected), ("off", off)] {
+        let shared = Shared::default();
+        // Between the thresholds, and the target ignores the request to close.
+        let mock = shortage(500 * MIB, Answer::Ignores, GIB);
+        *shared.guard_plan.lock().unwrap() = Some(plan());
+        let published = shared.guard_plan.clone();
+        mock.world().after_signal = Some(Box::new(move || {
+            *published.lock().unwrap() = Some(next);
+        }));
+        let worker = spawn_with(shared.clone(), GuardNotices::default(), mock.clone()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shared.guard_records.lock().unwrap().len() < 2 {
+            assert!(Instant::now() < deadline, "{name}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The next check uses the new settings.
+        worker.thread().unpark();
+        std::thread::sleep(Duration::from_millis(100));
+        let signals: Vec<(u32, bool)> = mock.world().signals.iter().map(|s| (s.1, s.2)).collect();
+        assert_eq!(signals, [(200, false)], "{name}");
+        shared.stop.store(true, Ordering::Release);
+        worker.thread().unpark();
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn changed_settings_do_not_hold_the_guard_back() {
+    let mock = shortage(500 * MIB, Answer::Ignores, 4 * GIB);
+    let mut engine = Engine::new(mock.clone());
+    let changed = std::cell::Cell::new(false);
+    let same = || mock.world().signals.is_empty() || changed.get();
+    let report = engine.evaluate(&plan(), Level::Emergency, &same);
+    assert_eq!(
+        outcomes(&report),
+        [(false, Outcome::Attempt), (false, Outcome::Rechecked)]
+    );
+    assert_eq!(report.stopped, None);
+    changed.set(true);
+    let report = engine.evaluate(&plan(), Level::Emergency, &same);
+    assert!(outcomes(&report).contains(&(true, Outcome::Succeeded)));
+}
+
+#[test]
 fn sampling_speeds_up_near_the_threshold() {
     use nerocore_engine::{metrics::Metric, snapshot::SystemMetrics};
     let g = Guard {
@@ -1073,4 +1230,216 @@ fn sampling_speeds_up_near_the_threshold() {
     assert_eq!(crate::guard::interval(&g, &blind), None);
     // Far from the threshold, the pressure level's own interval applies.
     assert!(at(TOTAL - GIB, 4 * GIB, 0) > ms(2000));
+}
+
+/// 300 MiB are available. Ending `big` gives back 1 GiB, more than the 655 MiB
+/// that end the shortage, and another application is left to end.
+fn fed(beyond: &[(u32, &'static [u8], u64)]) -> (Mock, Engine<Mock>) {
+    let mock = shortage(300 * MIB, Answer::Ignores, GIB);
+    {
+        let mut w = mock.world();
+        w.beyond = beyond.to_vec();
+        w.frees.insert(100, GIB);
+    }
+    let mut engine = Engine::new(mock.clone());
+    let first = engine.evaluate(&plan(), Level::Emergency, YES);
+    assert_eq!(first.stopped, None);
+    assert_eq!(targets(&mock), [200]);
+    (mock, engine)
+}
+
+/// The memory is used up again, and `beyond` is out of the guard's reach now.
+fn low_again(
+    mock: &Mock,
+    engine: &mut Engine<Mock>,
+    beyond: &[(u32, &'static [u8], u64)],
+) -> Report {
+    {
+        let mut w = mock.world();
+        w.beyond = beyond.to_vec();
+        w.available = 300 * MIB;
+        w.clock += Duration::from_secs(1);
+    }
+    engine.evaluate(&plan(), Level::Emergency, YES)
+}
+
+#[test]
+fn no_more_applications_end_for_a_program_out_of_reach() {
+    let (mock, mut engine) = fed(&[(50, b"filler", 5000)]);
+    // As in a KDE guest: memory looks fine for a moment, which clears the rest.
+    let calm = engine.evaluate(&plan(), Level::Emergency, YES);
+    assert_eq!(calm, Report::default());
+    let held = low_again(&mock, &mut engine, &[(50, b"filler", 6000)]);
+    let why = held.stopped.unwrap();
+    assert!(
+        why.starts_with("filler took most") && why.contains("NeroCore may not end it"),
+        "{why}"
+    );
+    assert_eq!(held.notice.as_ref(), Some(&why));
+    assert!(held.records.is_empty());
+    // It holds, and says so once, also when memory goes up and down.
+    let still = engine.evaluate(&plan(), Level::Emergency, YES);
+    assert_eq!((still.stopped, still.notice), (Some(why.clone()), None));
+    for _ in 0..5 {
+        mock.world().available = GIB;
+        let fine = engine.evaluate(&plan(), Level::Emergency, YES);
+        assert_eq!(fine, Report::default());
+        let again = low_again(&mock, &mut engine, &[(50, b"filler", 6100)]);
+        assert_eq!((again.stopped, again.notice), (Some(why.clone()), None));
+    }
+    assert_eq!(targets(&mock), [200]);
+}
+
+#[test]
+fn growth_of_several_processes_of_one_program_counts_together() {
+    let (mock, mut engine) = fed(&[(50, b"filler", 10)]);
+    // One was there before, two are new. None alone took half of it.
+    let now: [(u32, &[u8], u64); 3] = [
+        (50, b"filler", 310),
+        (51, b"filler", 300),
+        (52, b"filler", 300),
+    ];
+    assert!(low_again(&mock, &mut engine, &now).stopped.is_some());
+    assert_eq!(targets(&mock), [200]);
+    // Three different programs are not one that can be named.
+    let (mock, mut engine) = fed(&[]);
+    let now: [(u32, &[u8], u64); 3] = [(50, b"a", 300), (51, b"b", 300), (52, b"c", 300)];
+    assert_eq!(low_again(&mock, &mut engine, &now).stopped, None);
+    assert_eq!(targets(&mock), [200, 100]);
+}
+
+#[test]
+fn a_large_program_out_of_reach_that_does_not_grow_changes_nothing() {
+    let machine: [(u32, &[u8], u64); 1] = [(50, b"qemu", 9000)];
+    let (mock, mut engine) = fed(&machine);
+    assert_eq!(low_again(&mock, &mut engine, &machine).stopped, None);
+    assert_eq!(targets(&mock), [200, 100]);
+    // Nor does one that grew by less than half of what came back.
+    let (mock, mut engine) = fed(&machine);
+    let now = [(50, machine[0].1, 9400)];
+    assert_eq!(low_again(&mock, &mut engine, &now).stopped, None);
+    assert_eq!(targets(&mock), [200, 100]);
+}
+
+#[test]
+fn a_second_leaking_application_in_reach_still_ends() {
+    let (mock, mut engine) = fed(&[(50, b"service", 1000)]);
+    // It took most of the memory, and a service some of it.
+    mock.world().candidates[0].resident_bytes += 700 * MIB;
+    let held = low_again(&mock, &mut engine, &[(50, b"service", 1300)]);
+    assert_eq!(held.stopped, None);
+    assert_eq!(targets(&mock), [200, 100]);
+}
+
+/// An application can free far more than the guard sees while it waits. A
+/// small program that grows a little must then not hold the guard back.
+#[test]
+fn a_little_growth_is_not_compared_with_a_rise_that_was_seen_too_early() {
+    let (mock, mut engine) = fed(&[(50, b"updater", 100)]);
+    mock.world().available = 5 * GIB;
+    engine.evaluate(&plan(), Level::Emergency, YES);
+    let held = low_again(&mock, &mut engine, &[(50, b"updater", 700)]);
+    assert_eq!(held.stopped, None);
+    assert_eq!(targets(&mock), [200, 100]);
+}
+
+/// The wait ends as soon as enough is available, here after 400 MiB. The rest
+/// of what the application held can go to others before it is ever seen.
+#[test]
+fn growth_in_reach_counts_although_the_rise_that_was_seen_is_small() {
+    let mock = shortage(300 * MIB, Answer::Ignores, 400 * MIB);
+    mock.world().frees.insert(100, GIB);
+    mock.world().beyond = vec![(50, b"service", 1000)];
+    let mut engine = Engine::new(mock.clone());
+    engine.evaluate(&plan(), Level::Emergency, YES);
+    mock.world().candidates[0].resident_bytes += 2 * GIB;
+    let held = low_again(&mock, &mut engine, &[(50, b"service", 1300)]);
+    assert_eq!(held.stopped, None);
+    assert_eq!(targets(&mock), [200, 100]);
+}
+
+#[test]
+fn unknown_figures_never_hold_the_guard_back() {
+    // Two looks follow an action, the second only if the first was cut short.
+    for (missing, ended) in [(2, &[200, 100][..]), (1, &[200])] {
+        let mock = shortage(300 * MIB, Answer::Ignores, GIB);
+        mock.world().frees.insert(100, GIB);
+        mock.world().unreadable = missing;
+        let mut engine = Engine::new(mock.clone());
+        engine.evaluate(&plan(), Level::Emergency, YES);
+        assert_eq!(mock.world().looked.len(), 2);
+        // Without a figure from before, it may have been there all along.
+        low_again(&mock, &mut engine, &[(50, b"filler", 6000)]);
+        assert_eq!(targets(&mock), ended);
+    }
+}
+
+#[test]
+fn the_name_of_the_other_program_is_untrusted() {
+    for (name, text) in [
+        (&b"<b>a\x1b[2J&\n"[..], "ba[2J took most"),
+        (b"", "Another program took most"),
+        (b"\x01\x02", "Another program took most"),
+        // Cut by the kernel inside a character.
+        (b"caf\xc3", "caf took most"),
+    ] {
+        let (mock, mut engine) = fed(&[]);
+        let why = low_again(&mock, &mut engine, &[(50, name, 2000)])
+            .stopped
+            .unwrap();
+        assert!(why.starts_with(text), "{why:?}");
+    }
+}
+
+/// Another program can be large and growing before the first action, and long
+/// after the last one. Neither may cost the user that action.
+#[test]
+fn the_first_action_of_a_shortage_is_never_held_back() {
+    let (mock, mut engine) = fed(&[(50, b"qemu", 100)]);
+    // The first look at the other processes comes after the signal.
+    let (looked, signalled) = {
+        let w = mock.world();
+        (w.looked.clone(), w.signals[0].0)
+    };
+    assert_eq!(looked.len(), 1);
+    assert!(signalled <= looked[0]);
+    engine.evaluate(&plan(), Level::Normal, YES);
+    mock.world().clock += CALM;
+    let next = low_again(&mock, &mut engine, &[(50, b"qemu", 9000)]);
+    assert_eq!(next.stopped, None);
+    assert_eq!(targets(&mock), [200, 100]);
+}
+
+#[test]
+fn a_pause_forgets_the_program_that_took_the_memory() {
+    let (mock, mut engine) = fed(&[(50, b"filler", 100)]);
+    let now: [(u32, &[u8], u64); 1] = [(50, b"filler", 2000)];
+    assert!(low_again(&mock, &mut engine, &now).stopped.is_some());
+    let paused = Plan {
+        paused: true,
+        ..plan()
+    };
+    assert_eq!(
+        engine.evaluate(&paused, Level::Emergency, YES),
+        Report::default()
+    );
+    // The user turned it on again: a new start, as after every pause.
+    assert_eq!(
+        engine.evaluate(&plan(), Level::Emergency, YES).stopped,
+        None
+    );
+    assert_eq!(targets(&mock), [200, 100]);
+
+    // A change of settings alone does not make the program go away.
+    let (mock, mut engine) = fed(&[(50, b"filler", 100)]);
+    low_again(&mock, &mut engine, &now);
+    let mut wider = plan();
+    wider.guard.max_actions = 9;
+    assert!(
+        engine
+            .evaluate(&wider, Level::Emergency, YES)
+            .stopped
+            .is_some()
+    );
+    assert_eq!(targets(&mock), [200]);
 }

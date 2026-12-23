@@ -21,6 +21,7 @@ settings!(Config {
     guard: Guard = Guard::default(),
     policy: crate::rules::Policy = crate::rules::Policy::default(),
     history: History = History::default(),
+    incidents: Incidents = Incidents::default(),
     notifications: Notifications = Notifications::default(),
     ui: Ui = Ui::default(),
 });
@@ -98,6 +99,18 @@ settings!(History {
     retention_days: u32 = 7,
     max_storage_mb: u32 = 50,
 });
+impl History {
+    /// Raise the limits to the highest values that a user can set.
+    pub fn keep_all(&mut self) {
+        (self.retention_days, self.max_storage_mb) = (MAX_DAYS, MAX_MB);
+    }
+}
+const MAX_DAYS: u32 = 3650;
+const MAX_MB: u32 = 10240;
+// Stores app names on this computer. Its limits are fixed.
+settings!(Incidents {
+    enabled: bool = false,
+});
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
@@ -173,6 +186,55 @@ pub fn hotkey(text: &str) -> Result<(u8, String), String> {
     }
 }
 
+/// The sections of a settings file, in order. See [`Config::encode`].
+#[derive(Serialize)]
+struct Saved<'a> {
+    version: u32,
+    monitor: &'a Monitor,
+    pressure: &'a Pressure,
+    growth: &'a Growth,
+    automation: &'a Automation,
+    guard: &'a Guard,
+    policy: &'a crate::rules::Policy,
+    history: &'a History,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    incidents: Option<&'a Incidents>,
+    notifications: &'a Notifications,
+    ui: &'a Ui,
+}
+
+impl<'a> Saved<'a> {
+    fn new(config: &'a Config) -> Self {
+        // Without `..`, a new section cannot be forgotten here.
+        let Config {
+            version,
+            monitor,
+            pressure,
+            growth,
+            automation,
+            guard,
+            policy,
+            history,
+            incidents,
+            notifications,
+            ui,
+        } = config;
+        Self {
+            version: *version,
+            monitor,
+            pressure,
+            growth,
+            automation,
+            guard,
+            policy,
+            history,
+            incidents: (*incidents != Incidents::default()).then_some(incidents),
+            notifications,
+            ui,
+        }
+    }
+}
+
 impl Config {
     pub fn parse(input: &str) -> Result<Self, String> {
         let mut table = input.parse::<toml::Table>().map_err(|e| e.to_string())?;
@@ -180,14 +242,20 @@ impl Config {
         if !table.contains_key("version") {
             table.insert("version".into(), 0.into());
         }
-        let mut result: Self = table
-            .try_into()
-            .map_err(|e: toml::de::Error| e.to_string())?;
+        let mut result: Self = table.try_into().map_err(|e: toml::de::Error| {
+            let e = e.to_string();
+            if e.contains("unknown field") {
+                format!("{}. It may be a typing error, or a setting of a newer NeroCore. The file is kept as it is", e.trim_end())
+            } else {
+                e
+            }
+        })?;
         if result.version == 0 {
             result.version = 1;
             result.automation = Automation::default();
             result.guard = Guard::default();
             result.policy = Default::default();
+            result.incidents = Incidents::default();
         }
         result.validate()?;
         Ok(result)
@@ -203,7 +271,8 @@ impl Config {
     }
 
     /// Plain-language descriptions of changes from `old` that make recovery
-    /// more likely or more disruptive. Each requires explicit confirmation.
+    /// more likely or more disruptive, or that store app names. Each requires
+    /// explicit confirmation.
     pub fn loosened(&self, old: &Config) -> Vec<String> {
         let (a, b) = (&self.automation, &old.automation);
         let mut out = Vec::new();
@@ -245,6 +314,9 @@ impl Config {
             || a.window_seconds < b.window_seconds
         {
             out.push("Shorten recovery waiting periods or raise the action allowance".into());
+        }
+        if self.incidents.enabled && !old.incidents.enabled {
+            out.push("Record memory shortages. This stores the names of your largest and fastest growing apps on this computer, for at most 30 days".into());
         }
         let p = (&self.pressure, &old.pressure);
         if p.0.high_percent < p.1.high_percent
@@ -315,9 +387,13 @@ impl Config {
         out
     }
 
+    /// The text of a settings file. Older versions refuse a file with settings
+    /// they do not know. Settings that came after 0.2.0 are therefore left out
+    /// while they have their default, so that going back keeps rules and
+    /// protection unless a new feature is in use.
     pub fn encode(&self) -> Result<String, String> {
         self.validate()?;
-        toml::to_string_pretty(self).map_err(|e| e.to_string())
+        toml::to_string_pretty(&Saved::new(self)).map_err(|e| e.to_string())
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -411,8 +487,8 @@ impl Config {
         if !self.ui.hotkey.is_empty() {
             hotkey(&self.ui.hotkey)?;
         }
-        if !(1..=3650).contains(&self.history.retention_days)
-            || !(1..=10240).contains(&self.history.max_storage_mb)
+        if !(1..=MAX_DAYS).contains(&self.history.retention_days)
+            || !(1..=MAX_MB).contains(&self.history.max_storage_mb)
         {
             return Err("history limits must be 1..3650 days and 1..10240 MB".into());
         }
@@ -441,11 +517,12 @@ mod tests {
         assert!(!c.guard.enabled && !c.guard.armed(&c.automation));
         assert_eq!(Config::parse(&c.encode().unwrap()).unwrap(), c);
         for prefix in ["", "version=0\n"] {
-            let old = Config::parse(&format!("{prefix}[ui]\ntheme='light'\n[automation]\nenabled=true\nallow_termination=true\ndry_run=false\n[guard]\nenabled=true")).unwrap();
+            let old = Config::parse(&format!("{prefix}[ui]\ntheme='light'\n[automation]\nenabled=true\nallow_termination=true\ndry_run=false\n[guard]\nenabled=true\n[incidents]\nenabled=true")).unwrap();
             assert_eq!(old.version, 1);
             assert_eq!(old.ui.theme, Theme::Light);
             assert_eq!(old.automation, c.automation);
             assert_eq!(old.guard, c.guard);
+            assert!(!old.incidents.enabled);
         }
     }
 
@@ -483,6 +560,7 @@ mod tests {
             "version=1\n[guard]\nenabled=true\nterm_percent=8",
             "version=1\n[guard]\nenabled=true\n[pressure]\ncritical_percent=96\nemergency_percent=98",
             "version=1\n[guard]\nenable=true",
+            "version=1\n[incidents]\nmax_incidents=9",
         ] {
             assert!(Config::parse(invalid).is_err(), "{invalid}");
         }
@@ -548,6 +626,17 @@ mod tests {
             on.loosened(&paused),
             ["Resume paused automation and the freeze guard"]
         );
+    }
+
+    #[test]
+    fn storing_app_names_is_off_and_needs_confirmation() {
+        let old = Config::parse("version=1\n[history]\nretention_days=3").unwrap();
+        assert!(!old.incidents.enabled);
+        let on = Config::parse("version=1\n[incidents]\nenabled=true").unwrap();
+        let changes = on.loosened(&old);
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].contains("names") && changes[0].contains("on this computer"));
+        assert!(old.loosened(&on).is_empty());
     }
 
     #[test]

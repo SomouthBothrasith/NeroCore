@@ -29,7 +29,7 @@ fn square(r: f32, turn: f32) -> [(f32, f32); 4] {
     std::array::from_fn(|i| polar(r, turn + i as f32 / 4.))
 }
 
-fn inside(p: (f32, f32), poly: &[(f32, f32)]) -> bool {
+pub fn inside(p: (f32, f32), poly: &[(f32, f32)]) -> bool {
     let mut odd = false;
     for (i, &a) in poly.iter().enumerate() {
         let b = poly[(i + 1) % poly.len()];
@@ -113,8 +113,8 @@ pub fn raster(size: i32, shade: impl Fn((f32, f32)) -> Rgba) -> Vec<u8> {
 /// The application icon: the seal on a dark rounded tile, drawn with
 /// strokes heavy enough to survive 32 to 64 pixels.
 pub fn app_icon(size: i32) -> Vec<u8> {
-    let ink = hex(0xc4b5fd, 1.);
-    let lock = hex(0xf0abfc, 1.);
+    let ink = hex(0xf4efe4, 1.);
+    let lock = hex(0xe8344e, 1.);
     let squares = [square(SQUARE, 0.), square(SQUARE, 1. / 8.)];
     let star = star(STAR_OUT, STAR_IN);
     // The tile spans 232 of the SVG's 256 units and the ring radius is 96.
@@ -127,9 +127,9 @@ pub fn app_icon(size: i32) -> Vec<u8> {
             return [0.; 4];
         }
         let t = (x + y + 2.) / 4.;
-        let mut px = lerp(hex(0x1b0f33, 1.), hex(0x07040f, 1.), t);
+        let mut px = lerp(hex(0x1c1c20, 1.), hex(0x050506, 1.), t);
         let d = x.hypot(y);
-        px = over(px, hex(0x7c3aed, 0.35 * (1. - d / 0.9).max(0.)));
+        px = over(px, hex(0xc8102e, 0.35 * (1. - d / 0.9).max(0.)));
         // Seal coordinates: outer ring radius 1.
         let p = (x / ring, y / ring);
         let r = d / ring;
@@ -141,7 +141,7 @@ pub fn app_icon(size: i32) -> Vec<u8> {
         // A ring of twenty dots stands in for the SVG's runes.
         let slot = ((p.0.atan2(-p.1) / TAU).rem_euclid(1.) * 20.).fract() - 0.5;
         if (slot * TAU / 20. * r).hypot(r - (RING + SQUARE) / 2.) < 0.045 {
-            px = over(px, hex(0xc4b5fd, 0.75));
+            px = over(px, hex(0xf4efe4, 0.75));
         }
         if squares.iter().any(|s| outline_distance(p, s) < w / 2.) {
             px = over(px, ink);
@@ -152,14 +152,14 @@ pub fn app_icon(size: i32) -> Vec<u8> {
                 px = over(px, lock);
             }
         }
-        px = over(px, hex(0xe879f9, 0.7 * (1. - r / 0.5).max(0.).powi(2)));
+        px = over(px, hex(0xe8344e, 0.7 * (1. - r / 0.5).max(0.).powi(2)));
         if inside(p, &star) {
-            let core = lerp(hex(0xffffff, 1.), hex(0xf0abfc, 1.), r / (STAR_OUT * 0.6));
+            let core = lerp(hex(0xffffff, 1.), hex(0xf6b5b0, 1.), r / (STAR_OUT * 0.6));
             px = over(
                 px,
                 lerp(
                     core,
-                    hex(0xc026d3, 1.),
+                    hex(0xc8102e, 1.),
                     (r - STAR_OUT * 0.6) / (STAR_OUT * 0.4),
                 ),
             );
@@ -172,9 +172,9 @@ pub fn app_icon(size: i32) -> Vec<u8> {
 pub fn paint(painter: &eframe::egui::Painter, center: eframe::egui::Pos2, radius: f32, dark: bool) {
     use eframe::egui::{Color32, Shape, Stroke, pos2};
     let [ink, lock, core, heart] = if dark {
-        [0xc4b5fd, 0xf0abfc, 0xe879f9, 0xffffff]
+        [0xf4efe4, 0xe8344e, 0xe8344e, 0xffffff]
     } else {
-        [0x7c3aed, 0xc026d3, 0xa21caf, 0xf5d0fe]
+        [0x14110d, 0xc8102e, 0xc8102e, 0xffe3de]
     }
     .map(|n| Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8));
     let at = |(x, y): (f32, f32)| pos2(center.x + x * radius, center.y + y * radius);
@@ -209,6 +209,70 @@ pub fn paint(painter: &eframe::egui::Painter, center: eframe::egui::Pos2, radius
     };
     fill(STAR_OUT, STAR_IN, core);
     fill(STAR_OUT * 0.5, STAR_IN * 0.5, heart);
+}
+
+/// The look of [`gauge`].
+pub struct Ink {
+    /// The part of the ring for the RAM in use, and the rest of it.
+    pub band: eframe::egui::Color32,
+    pub track: eframe::egui::Color32,
+    /// The disc inside the ring.
+    pub disc: eframe::egui::Color32,
+    /// The two squares, on which the figure is written.
+    pub plate: eframe::egui::Color32,
+    /// The small locks around the squares.
+    pub locks: eframe::egui::Color32,
+    /// The width of the ring, as a part of the radius.
+    pub width: f32,
+    /// The ring breaks into this many parts. None if 0.
+    pub parts: usize,
+}
+
+/// The seal as a large gauge: its outer ring fills with the RAM in use, 0 to 1,
+/// around a disc with the two squares.
+pub fn gauge(
+    painter: &eframe::egui::Painter,
+    center: eframe::egui::Pos2,
+    radius: f32,
+    ink: &Ink,
+    used: f32,
+) {
+    use eframe::egui::{Shape, Stroke, pos2};
+    let at = |(x, y): (f32, f32)| pos2(center.x + x * radius, center.y + y * radius);
+    let middle = 1. - ink.width / 2.;
+    let arc = |from: f32, to: f32, color| {
+        let steps = ((to - from) * 120.).ceil().max(1.) as usize;
+        let part = (0..=steps).map(|i| {
+            let turn = from + (to - from) * i as f32 / steps as f32;
+            at(polar(middle, turn))
+        });
+        let stroke = Stroke::new(radius * ink.width, color);
+        painter.add(Shape::line(part.collect(), stroke));
+    };
+    let used = used.clamp(0.004, 1.);
+    if ink.parts == 0 {
+        arc(0., 1., ink.track);
+        arc(0., used, ink.band);
+    }
+    for i in 0..ink.parts {
+        let turn = |i: usize| i as f32 / ink.parts as f32;
+        let (from, to) = (turn(i), turn(i + 1) - 0.012);
+        arc(from, to, ink.track);
+        if used > from {
+            arc(from, to.min(used), ink.band);
+        }
+    }
+    let disc = 1. - ink.width - 0.035;
+    painter.circle_filled(center, radius * disc, ink.disc);
+    for turn in [0., 1. / 8.] {
+        let points = square(disc * 0.93, turn).map(at).to_vec();
+        painter.add(Shape::convex_polygon(points, ink.plate, Stroke::NONE));
+    }
+    for i in 0..8 {
+        // Between the corners, on the disc.
+        let at = at(polar(disc * 0.86, (i as f32 + 0.5) / 8.));
+        painter.circle_filled(at, radius * 0.022, ink.locks);
+    }
 }
 
 #[cfg(test)]

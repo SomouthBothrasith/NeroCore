@@ -1,0 +1,11 @@
+{"start":{"format":1,"unix_seconds":1760000000,"cause":"pressure","boot_id":"00000000-0000-4000-8000-000000000001","daemon":"0.2.0","total_bytes":{"Value":17179869184},"swap_total_bytes":{"Value":4294967296}}}
+{"sample":{"unix_seconds":1760000000,"level":"High","available_bytes":{"Value":1572864000},"swap_used_bytes":{"Value":1073741824},"shared_bytes":{"Value":268435456}}}
+{"apps":{"unix_seconds":1760000003,"error":null,"partial":false,"largest":[{"name":"sample-browser","app_bytes":8589934592,"swap_bytes":{"Value":0},"estimate":false},{"name":"sample-editor","app_bytes":1073741824,"swap_bytes":{"Value":0},"estimate":false}],"growing":[{"name":"sample-browser","grown_bytes":3221225472,"seconds":240,"new":false,"estimate":false}]}}
+{"sample":{"unix_seconds":1760000005,"level":"Emergency","available_bytes":{"Value":209715200},"swap_used_bytes":{"Value":1073741824},"shared_bytes":{"Value":268435456}}}
+{"kernel_kills":{"unix_seconds":1760000006,"count":1,"while_down":false}}
+{"action":{"unix_seconds":1760000007,"by":"guard","name":"sample-browser","action":"close","outcome":"requested","processes":1}}
+{"lost":{"entries":2}}
+{"sample":{"unix_seconds":1760000010,"level":"Normal","available_bytes":{"Value":9437184000},"swap_used_bytes":{"Value":1073741824},"shared_bytes":{"Value":268435456}}}
+{"end":{"unix_seconds":1760000070,"how":"recovered"}}
+{"message":{"unix_seconds":1760000006,"by":"kernel","name":"sample-browser","limit":false}}
+{"journal":{"error":null}}

@@ -2,9 +2,10 @@
 # Remove a NeroCore installation made by install.sh.
 #
 #   uninstall.sh           stop NeroCore and remove the installed files
-#   uninstall.sh --purge   also delete settings, history, logs and runtime files
+#   uninstall.sh --purge   also delete settings, history, incident records, logs
+#                          and runtime files
 #
-# Settings, history and logs are kept by default so a reinstall picks them up.
+# Settings, history, incident records and logs are kept by default so a reinstall picks them up.
 set -eu
 
 purge=false
@@ -31,8 +32,9 @@ fi
 if [ -x "$bindir/nerocore-gui" ]; then
     "$bindir/nerocore-gui" --quit >/dev/null 2>&1 || true
 fi
-if [ -x "$bindir/nerocore" ] && "$bindir/nerocore" status >/dev/null 2>&1; then
-    "$bindir/nerocore" daemon stop --yes >/dev/null
+if [ -x "$bindir/nerocore" ]; then
+    # Also a daemon of another version, which does not answer `status`.
+    "$bindir/nerocore" daemon stop --yes >/dev/null 2>&1 || true
 fi
 
 # A login entry that launches this copy would fail after removal.
@@ -67,5 +69,5 @@ if $purge; then
         fi
     done
 else
-    echo "Settings, history and logs were kept. Run with --purge to delete them."
+    echo "Settings, history, incident records and logs were kept. Run with --purge to delete them."
 fi
