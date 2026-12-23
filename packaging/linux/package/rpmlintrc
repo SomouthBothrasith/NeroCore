@@ -7,3 +7,5 @@ addFilter("unstripped-binary-or-object /usr/bin/")
 addFilter("use-of-home-in-%postun")
 # README.md links to the copy in the documentation.
 addFilter("files-duplicate /usr/share/licenses/nerocore/LICENSE ")
+# README.md shows the icon, so the documentation has a copy of it.
+addFilter("files-duplicate /usr/share/icons/hicolor/scalable/apps/org.nerocore.NeroCore.svg /usr/share/doc/nerocore/docs/logo.svg")
