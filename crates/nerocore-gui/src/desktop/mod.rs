@@ -14,6 +14,7 @@ mod instance;
 mod instance;
 #[cfg(target_os = "linux")]
 mod libraries;
+mod look;
 mod memory;
 #[cfg(target_os = "linux")]
 mod open;
@@ -29,6 +30,7 @@ mod welcome;
 use client::{Client, Job, Message};
 use eframe::egui::{self, Color32 as Color, RichText as Text, Ui, Vec2};
 use egui_phosphor::regular as icon;
+use look::{Palette, fonts, style};
 use nerocore_engine::{
     breakdown::Kind,
     config::{Config, Theme},
@@ -76,113 +78,6 @@ fn growth(v: Option<i64>) -> String {
 }
 fn rgb(n: u32) -> Color {
     Color::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)
-}
-#[derive(Clone, Copy)]
-struct Palette {
-    bg: Color,
-    side: Color,
-    card: Color,
-    raised: Color,
-    border: Color,
-    text: Color,
-    dim: Color,
-    blue: Color,
-    green: Color,
-    yellow: Color,
-    red: Color,
-    /// The groups of RAM in the order of [`Kind`]. Every pair stays apart for
-    /// people with red-green colour blindness, which a test checks.
-    ram: [Color; 9],
-}
-impl Palette {
-    fn new(light: bool) -> Self {
-        let [
-            bg,
-            side,
-            card,
-            raised,
-            border,
-            text,
-            dim,
-            blue,
-            green,
-            yellow,
-            red,
-        ] = if light {
-            [
-                0xf2f5fa, 0xffffff, 0xffffff, 0xe6edfa, 0xd5dce8, 0x182133, 0x536177, 0x315dc4,
-                0x08744c, 0x966000, 0xb92740,
-            ]
-        } else {
-            [
-                0x101114, 0x15171b, 0x1b1e24, 0x252b37, 0x30343d, 0xf1f3f5, 0xa5adba, 0x86a7ff,
-                0x42d392, 0xf5bd4a, 0xff747e,
-            ]
-        }
-        .map(rgb);
-        let ram = if light {
-            [
-                0x315dc4, 0x58290a, 0x4e186c, 0x913f82, 0x7b8798, 0x6cba96, 0xc9d1de, 0x21763c,
-                0xa09600,
-            ]
-        } else {
-            [
-                0x86a7ff, 0x9d5c36, 0x8754ab, 0xb76c84, 0x99a2b0, 0x78d2e4, 0x4a5160, 0x89da9b,
-                0xe7bf4a,
-            ]
-        }
-        .map(rgb);
-        Self {
-            bg,
-            side,
-            card,
-            raised,
-            border,
-            text,
-            dim,
-            blue,
-            green,
-            yellow,
-            red,
-            ram,
-        }
-    }
-    fn ram(self, kind: Kind) -> Color {
-        self.ram[kind as usize]
-    }
-    fn pressure(self, l: Level) -> Color {
-        match l {
-            Level::Normal => self.green,
-            Level::High | Level::Elevated => self.yellow,
-            _ => self.red,
-        }
-    }
-    fn card(self) -> egui::Frame {
-        egui::Frame::new()
-            .fill(self.card)
-            .inner_margin(16)
-            .corner_radius(10)
-            .stroke((1., self.border))
-    }
-    fn paint(self, ctx: &egui::Context, light: bool) {
-        let mut v = if light {
-            egui::Visuals::light()
-        } else {
-            egui::Visuals::dark()
-        };
-        v.panel_fill = self.bg;
-        v.window_fill = self.card;
-        v.extreme_bg_color = self.bg;
-        v.faint_bg_color = self.raised;
-        v.widgets.inactive.bg_fill = self.raised;
-        v.widgets.inactive.weak_bg_fill = self.raised;
-        v.widgets.noninteractive.bg_stroke.color = self.border;
-        v.override_text_color = Some(self.text);
-        v.selection.bg_fill = self.blue.gamma_multiply(0.23);
-        v.selection.stroke.color = self.blue;
-        v.hyperlink_color = self.blue;
-        ctx.set_visuals(v);
-    }
 }
 const NAV: [(&str, &str); 5] = [
     (icon::SQUARES_FOUR, "Dashboard"),
@@ -545,35 +440,6 @@ fn window_icon() -> egui::IconData {
         width: SIDE,
         height: SIDE,
     }
-}
-
-/// Install the fonts. Doing it again empties the font atlas and the text
-/// layout cache, which the next frames refill with the glyphs they draw.
-fn fonts(ctx: &egui::Context, generation: u32) {
-    // egui ignores identical definitions. Alternate the internal face name
-    // so the next frame discards both the atlas and cached text layouts.
-    let name = if generation.is_multiple_of(2) {
-        "Ubuntu"
-    } else {
-        "Ubuntu-Light"
-    };
-    let mut fonts = egui::FontDefinitions::empty();
-    let text = egui::FontData::from_static(epaint_default_fonts::UBUNTU_LIGHT);
-    fonts.font_data.insert(name.into(), text.into());
-    for family in fonts.families.values_mut() {
-        family.push(name.into());
-    }
-    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-    ctx.set_fonts(fonts);
-}
-
-fn style(ctx: &egui::Context) {
-    fonts(ctx, 0);
-    ctx.all_styles_mut(|s| {
-        s.spacing.item_spacing = Vec2::new(10., 9.);
-        s.spacing.button_padding = Vec2::new(10., 6.);
-        s.animation_time = 0.08;
-    });
 }
 
 fn fresh(s: &Status, elapsed: Duration) -> bool {
@@ -1029,7 +895,7 @@ impl App {
                     let btn = egui::Button::new(
                         Text::new(text)
                             .size(if compact { 21. } else { 16. })
-                            .color(if selected { p.blue } else { p.dim }),
+                            .color(if selected { p.mark } else { p.dim }),
                     )
                     .fill(if selected {
                         p.raised

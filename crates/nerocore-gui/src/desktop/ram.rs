@@ -385,7 +385,7 @@ impl Card<'_> {
             painter.rect_filled(rect, 4., p.raised.gamma_multiply(0.6));
         }
         if response.has_focus() {
-            let stroke = egui::Stroke::new(1.5_f32, p.blue);
+            let stroke = egui::Stroke::new(1.5_f32, p.mark);
             painter.rect_stroke(rect, 4., stroke, egui::StrokeKind::Inside);
         }
         let y = rect.center().y;

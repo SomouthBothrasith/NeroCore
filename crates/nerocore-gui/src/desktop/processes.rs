@@ -804,7 +804,7 @@ impl App {
                     Line::Group(g) => {
                         let selected = self.procs.group_selection() == Some(&g.key);
                         if selected {
-                            painter.rect_filled(rect, 4., p.blue.gamma_multiply(0.22));
+                            painter.rect_filled(rect, 4., p.chosen);
                         } else if resp.hovered() {
                             painter.rect_filled(rect, 4., p.raised.gamma_multiply(0.6));
                         }
@@ -849,7 +849,7 @@ impl App {
                         let id = row.identity().ok();
                         let selected = id.is_some() && id == self.procs.selected;
                         if selected {
-                            painter.rect_filled(rect, 4., p.blue.gamma_multiply(0.22));
+                            painter.rect_filled(rect, 4., p.chosen);
                         } else if resp.hovered() {
                             painter.rect_filled(rect, 4., p.raised.gamma_multiply(0.6));
                         }
