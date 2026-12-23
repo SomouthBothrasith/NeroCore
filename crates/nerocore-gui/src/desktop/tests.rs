@@ -606,6 +606,7 @@ fn dashboard_shows_the_snapshot_values() {
     let (mut app, tx, _jobs) = harness();
     let ctx = egui::Context::default();
     style(&ctx);
+    unfold(&ctx, "details");
     let mut s = status(7, 3);
     s.latest.as_mut().unwrap().data.used_bytes = Metric::Value(9_122_996_224);
     s.latest.as_mut().unwrap().data.physical_total_bytes = Metric::Value(16_566_796_288);
@@ -614,8 +615,8 @@ fn dashboard_shows_the_snapshot_values() {
     s.latest.as_mut().unwrap().data.swap_used_bytes = Metric::Value(3_247_595_520);
     s.latest.as_mut().unwrap().data.swap_total_bytes = Metric::Value(4_294_963_200);
     tx.send(Message::Sample(Box::new(s))).unwrap();
-    frame(&ctx, &mut app, [1280., 900.], vec![]);
-    let text = painted(&frame(&ctx, &mut app, [1280., 900.], vec![]));
+    frame(&ctx, &mut app, [1280., 1600.], vec![]);
+    let text = painted(&frame(&ctx, &mut app, [1280., 1600.], vec![]));
     // The same sample the CLI printed as 8700.4 / 15799.3 MiB, 7099.0 MiB
     // available and 3097.1 / 4096.0 MiB swap during the live comparison.
     for want in [
@@ -634,8 +635,8 @@ fn dashboard_shows_the_snapshot_values() {
         "Daemon unavailable. Retrying automatically.".into(),
     ))
     .unwrap();
-    frame(&ctx, &mut app, [1280., 900.], vec![]);
-    let text = painted(&frame(&ctx, &mut app, [1280., 900.], vec![]));
+    frame(&ctx, &mut app, [1280., 1600.], vec![]);
+    let text = painted(&frame(&ctx, &mut app, [1280., 1600.], vec![]));
     assert!(text.contains("Last observed, not current") && text.contains("Start monitoring"));
 }
 
@@ -720,6 +721,7 @@ fn ram_is_explained_above_monitoring() {
     let (mut app, tx, _jobs) = harness();
     let ctx = egui::Context::default();
     style(&ctx);
+    unfold(&ctx, "details");
     loaded(&tx, 5);
     frame(&ctx, &mut app, [1120., 1600.], vec![]);
     let out = frame(&ctx, &mut app, [1120., 1600.], vec![]);
@@ -734,6 +736,7 @@ fn a_change_of_pressure_is_shown_without_missing_glyphs() {
     let (mut app, tx, _jobs) = harness();
     let ctx = egui::Context::default();
     style(&ctx);
+    unfold(&ctx, "details");
     let mut s = status(1, 1);
     let mut sample = s.latest.unwrap();
     sample.data.utilization_bps = Metric::Value(8000);
@@ -1046,6 +1049,7 @@ fn recording_incidents_is_explained_and_confirmed() {
     style(&ctx);
     loaded(&tx, 5);
     app.page = 4;
+    app.prefs.tab = 2;
     frame(&ctx, &mut app, [1280., 4000.], vec![]);
     let text = painted(&frame(&ctx, &mut app, [1280., 4000.], vec![]));
     for want in [
@@ -1205,6 +1209,10 @@ fn dialogs_render_with_their_warnings() {
         (
             Dialog::Stop,
             &["Stop monitoring", "disconnects every client"],
+        ),
+        (
+            Dialog::Restart,
+            &["Restart monitoring", "Settings and history are kept"],
         ),
         (Dialog::Reset, &["Reset to defaults", "dry run"]),
     ];
@@ -1460,6 +1468,11 @@ fn dashboard_memory_stays_within_budget() {
     }
 }
 
+/// Open a part of a page that is closed at first.
+pub fn unfold(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| d.insert_temp(look::fold_id(id), true));
+}
+
 pub fn check_glyphs(ctx: &egui::Context, text: &str) {
     let font = egui::FontId::proportional(14.);
     ctx.fonts_mut(|fonts| {
@@ -1481,29 +1494,31 @@ fn bundled_fonts_cover_all_icons_and_process_names() {
     let (mut app, _, _) = harness();
     frame(&ctx, &mut app, [1120., 764.], vec![]);
     let icons = [
+        icon::APP_WINDOW,
         icon::ARROW_CLOCKWISE,
+        icon::ARROW_LEFT,
         icon::ARROW_RIGHT,
         icon::CARET_DOWN,
         icon::CARET_RIGHT,
         icon::CARET_UP,
-        icon::CHART_LINE_UP,
-        icon::CIRCLE,
+        icon::CHECK_CIRCLE,
         icon::CLOCK_COUNTER_CLOCKWISE,
         icon::GEAR_SIX,
         icon::LIGHTNING,
+        icon::LOCK_SIMPLE,
+        icon::LOCK_SIMPLE_OPEN,
         icon::MAGNIFYING_GLASS,
         icon::MOON,
         icon::PENCIL_SIMPLE,
         icon::PLUS,
-        icon::PULSE,
-        icon::SHIELD,
+        icon::QUESTION,
         icon::SHIELD_CHECK,
-        icon::SQUARE,
         icon::SQUARES_FOUR,
         icon::STACK,
         icon::SUN,
         icon::TRASH,
         icon::WARNING,
+        icon::WARNING_CIRCLE,
         icon::X,
     ];
     check_glyphs(&ctx, &icons.concat());

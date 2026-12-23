@@ -1,7 +1,10 @@
 //! History shows what was observed. Memory can change for many reasons, so
 //! changes after an action are reported as observations, never as effects.
 use super::*;
+use nerocore_engine::{incident_report::duration, local_time::date_time};
 use nerocore_ipc::Outcome;
+use nerocore_platform::utc_offset;
+use size as size_of;
 use std::{fmt::Write as _, io::Write as _};
 
 pub struct View {
@@ -248,11 +251,47 @@ pub(super) fn when(now: u64, t: u64) -> String {
     }
 }
 
+const LEVELS: [Level; 5] = [
+    Level::Normal,
+    Level::Elevated,
+    Level::High,
+    Level::Critical,
+    Level::Emergency,
+];
+
+/// What became of an action, without a promise about the memory.
+pub(super) fn outcome_name(o: Outcome) -> &'static str {
+    match o {
+        Outcome::Preview => "Only a preview",
+        Outcome::Skipped => "Not done",
+        Outcome::Attempt => "Was tried",
+        Outcome::Succeeded => "Done",
+        Outcome::Failed => "Failed",
+        Outcome::Rechecked => "Done, memory measured again",
+    }
+}
+
 impl App {
+    /// What the heights and colours of [`Self::level_band`] mean.
+    fn level_names(&self, ui: &mut Ui) {
+        let p = self.p;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 20.;
+            for (i, l) in LEVELS.into_iter().enumerate() {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(8., 16.), egui::Sense::hover());
+                let height = rect.height() * (i + 1) as f32 / LEVELS.len() as f32;
+                let bar = rect.with_min_y(rect.bottom() - height);
+                ui.painter().rect_filled(bar, 1., p.pressure(l));
+                ui.label(Text::new(format!("{l:?}")).small().color(p.dim));
+                ui.add_space(4.);
+            }
+        });
+    }
+
     fn level_band(&self, ui: &mut Ui, seconds: u64) {
         let p = self.p;
         let (rect, resp) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width() - 57., 18.),
+            Vec2::new(ui.available_width() - 57., 26.),
             egui::Sense::hover(),
         );
         let painter = ui.painter_at(rect);
@@ -273,11 +312,13 @@ impl App {
             if end.saturating_sub(r.unix_seconds) > 300 {
                 continue;
             }
+            // Higher for a more serious level, so that it needs no colour.
+            let share = (r.level as usize + 1) as f32 / LEVELS.len() as f32;
             let band = egui::Rect::from_x_y_ranges(
                 x(r.unix_seconds)..=x(end).max(x(r.unix_seconds) + 1.),
-                rect.y_range(),
+                rect.bottom() - rect.height() * share..=rect.bottom(),
             );
-            painter.rect_filled(band, 0., p.pressure(r.level).gamma_multiply(0.85));
+            painter.rect_filled(band, 0., p.pressure(r.level));
         }
         if let Some(pos) = resp.hover_pos()
             && let Some(r) = records
@@ -292,21 +333,32 @@ impl App {
         let p = self.p;
         let now = wall();
         let enabled = self.history.enabled;
+        let notice = |ui: &mut Ui, color: Color, text: &str| {
+            look::notice(ui, color, icon::WARNING, |ui| {
+                ui.label(text);
+            });
+        };
         if !enabled {
-            ui.colored_label(
+            notice(
+                ui,
                 p.yellow,
                 "Persistent history is disabled in Settings. Only this session's live samples and the recovery audit are shown.",
             );
         }
         if self.history.persistence_error {
-            ui.colored_label(p.red, "The daemon could not write history to disk. Recent records are kept in memory only.");
+            notice(
+                ui,
+                p.red,
+                "The daemon could not write history to disk. Recent records are kept in memory only.",
+            );
         }
         self.records(ui);
-        p.card().show(ui, |ui| {
+        ui.scope(|ui| {
             ui.set_width(ui.available_width());
             dashboard::titled_ranges(
                 ui,
-                Text::new("Utilization and pressure").size(16.).strong(),
+                p,
+                Text::new("Memory in use").size(look::HEAD),
                 &mut self.hist.range,
                 enabled,
             );
@@ -314,37 +366,32 @@ impl App {
             let points = dashboard::series(&self.history, &self.live, self.hist.range, now);
             dashboard::plot(ui, p, &points, seconds, 170., "%", 100.);
             self.level_band(ui, seconds);
-            ui.horizontal_wrapped(|ui| {
-                for l in [
-                    Level::Normal,
-                    Level::Elevated,
-                    Level::High,
-                    Level::Critical,
-                    Level::Emergency,
-                ] {
-                    ui.colored_label(p.pressure(l), format!("{}  {l:?}", icon::SQUARE));
-                }
-            });
+            self.level_names(ui);
+            ui.add_space(26.);
         });
         let incidents = incidents(&self.history.timeline);
-        automation::section(ui, p, "Periods of high pressure", "", |ui| {
+        look::section(ui, p, "When memory was low", "", |ui| {
             if incidents.is_empty() {
                 ui.colored_label(
                     p.dim,
-                    "No High, Critical or Emergency periods in retained history.",
+                    "Never in the time that is kept. No High, Critical or Emergency periods.",
                 );
             }
             for i in incidents.iter().rev().take(20) {
-                ui.label(format!(
-                    "{}  ·  peak {:?}  ·  {}  ·  lowest available {}",
-                    when(now, i.start),
-                    i.peak,
-                    i.end.map_or("ongoing".into(), |e| format!(
-                        "lasted {}s",
-                        e.saturating_sub(i.start)
-                    )),
-                    size(i.lowest_available)
-                ));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().interact_size.y = 24.;
+                    ui.strong(date_time(i.start, &utc_offset));
+                    ui.label(format!(
+                        "{}  ·  {}  ·  up to {:?}  ·  lowest available {}",
+                        when(now, i.start),
+                        i.end.map_or("still going on".into(), |e| format!(
+                            "for {}",
+                            duration(e.saturating_sub(i.start))
+                        )),
+                        i.peak,
+                        size_of(i.lowest_available)
+                    ));
+                });
             }
         });
         let names: HashMap<ProcessIdentity, String> = self
@@ -360,23 +407,126 @@ impl App {
         let pid: Option<u32> = self.hist.pid.trim().parse().ok();
         let matches =
             |r: &Record| pid.is_none_or(|n| identity(&r.event).is_some_and(|i| i.pid == n));
-        automation::section(
+        look::section(
             ui,
             p,
-            "Application history",
-            "History stores process IDs, never names or paths. Names appear only while a process is still running.",
+            "Processes ended by Linux",
+            "Linux ends processes itself when memory runs out on the whole computer or in one app or container with a limit, also a limit set with NeroCore. Linux chose what to end, and NeroCore does not know which processes they were.",
             |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Filter by PID");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.hist.pid)
-                            .desired_width(90.)
-                            .hint_text("all"),
-                    );
+                let kills = self.history.events.iter().rev();
+                let kills = kills.filter_map(|r| match r.event {
+                    Event::KernelKills { count } => Some((r, count)),
+                    _ => None,
                 });
+                let mut none = true;
+                for (r, count) in kills.take(30) {
+                    none = false;
+                    ui.label(format!(
+                        "{}  ·  {count} process{}  ·  available RAM {}",
+                        when(now, r.unix_seconds),
+                        if count == 1 { "" } else { "es" },
+                        size(r.available_bytes)
+                    ));
+                }
+                if none {
+                    ui.colored_label(p.dim, "None recorded.");
+                }
             },
         );
-        automation::section(ui, p, "Suspicious growth", "", |ui| {
+        egui::Frame::new()
+            .inner_margin(egui::Margin { bottom: 22, ..Default::default() })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Show only the process with this PID, in the two lists below");
+                    ui.add(
+                        look::field(p, &mut self.hist.pid, "all").desired_width(90.),
+                    );
+                });
+                ui.label(
+                    Text::new("History stores process IDs, never names or paths. Names appear only while a process is still running.")
+                        .small()
+                        .color(p.dim),
+                );
+            });
+        look::section(
+            ui,
+            p,
+            "What NeroCore did",
+            "Observed change compares available memory before an action with the next fresh sample. Other activity also changes memory, so NeroCore does not claim it caused the difference.",
+            |ui| {
+                let actions: Vec<_> = self.audit.events.iter().filter(|r| matches(r)).collect();
+                if actions.is_empty() {
+                    ui.colored_label(p.dim, "No recovery actions or previews recorded.");
+                    return;
+                }
+                egui::Grid::new("audit")
+                    .num_columns(5)
+                    .striped(true)
+                    .spacing([14., 5.])
+                    .show(ui, |ui| {
+                        for h in [
+                            "When",
+                            "Process",
+                            "Step",
+                            "Outcome",
+                            "Available before, after",
+                        ] {
+                            ui.colored_label(p.dim, h);
+                        }
+                        ui.end_row();
+                        for r in actions.iter().rev().take(40) {
+                            let (target, step, outcome) = match r.event {
+                                Event::Recovery {
+                                    target,
+                                    action,
+                                    outcome,
+                                } => (target, action.map_or("—", dialogs::action_name), outcome),
+                                Event::Guard {
+                                    target,
+                                    kill,
+                                    outcome,
+                                    processes,
+                                } => (
+                                    target,
+                                    match (kill, processes > 1) {
+                                        (true, false) => "Freeze guard: kill",
+                                        (false, false) => "Freeze guard: close",
+                                        (true, true) => "Freeze guard: kill application",
+                                        (false, true) => "Freeze guard: close application",
+                                    },
+                                    outcome,
+                                ),
+                                _ => continue,
+                            };
+                            ui.label(when(now, r.unix_seconds));
+                            ui.label(label(target));
+                            ui.label(step);
+                            ui.colored_label(
+                                match outcome {
+                                    Outcome::Failed => p.red,
+                                    Outcome::Succeeded | Outcome::Rechecked => p.green,
+                                    _ => p.dim,
+                                },
+                                outcome_name(outcome),
+                            );
+                            ui.label(match (outcome, r.before_bytes, r.available_bytes) {
+                                (Outcome::Rechecked, Some(b), Some(a)) => format!(
+                                    "{} {} {} (observed {}{})",
+                                    size(Some(b)),
+                                    icon::ARROW_RIGHT,
+                                    size(Some(a)),
+                                    if a >= b { "+" } else { "-" },
+                                    size(Some(a.abs_diff(b)))
+                                ),
+                                (_, b, _) => size(b),
+                            });
+                            ui.end_row();
+                        }
+                    });
+            },
+        );
+        look::section(ui, p, "Apps that kept growing", "", |ui| {
             let growth: Vec<_> = self
                 .history
                 .events
@@ -411,111 +561,7 @@ impl App {
                 }
             }
         });
-        automation::section(
-            ui,
-            p,
-            "Processes ended by Linux",
-            "Linux ends processes itself when memory runs out on the whole computer or in one app or container with a limit, also a limit set with NeroCore. Linux chose what to end, and NeroCore does not know which processes they were.",
-            |ui| {
-                let kills = self.history.events.iter().rev();
-                let kills = kills.filter_map(|r| match r.event {
-                    Event::KernelKills { count } => Some((r, count)),
-                    _ => None,
-                });
-                let mut none = true;
-                for (r, count) in kills.take(30) {
-                    none = false;
-                    ui.label(format!(
-                        "{}  ·  {count} process{}  ·  available RAM {}",
-                        when(now, r.unix_seconds),
-                        if count == 1 { "" } else { "es" },
-                        size(r.available_bytes)
-                    ));
-                }
-                if none {
-                    ui.colored_label(p.dim, "None recorded.");
-                }
-            },
-        );
-        automation::section(
-            ui,
-            p,
-            "Recovery actions and observed changes",
-            "Observed change compares available memory before an action with the next fresh sample. Other activity also changes memory, so NeroCore does not claim it caused the difference.",
-            |ui| {
-                let actions: Vec<_> = self.audit.events.iter().filter(|r| matches(r)).collect();
-                if actions.is_empty() {
-                    ui.colored_label(p.dim, "No recovery actions or previews recorded.");
-                }
-                egui::Grid::new("audit")
-                    .num_columns(5)
-                    .striped(true)
-                    .spacing([14., 5.])
-                    .show(ui, |ui| {
-                        if !actions.is_empty() {
-                            for h in [
-                                "When",
-                                "Process",
-                                "Step",
-                                "Outcome",
-                                "Available before, after",
-                            ] {
-                                ui.colored_label(p.dim, h);
-                            }
-                            ui.end_row();
-                        }
-                        for r in actions.iter().rev().take(40) {
-                            let (target, step, outcome) = match r.event {
-                                Event::Recovery {
-                                    target,
-                                    action,
-                                    outcome,
-                                } => (target, action.map_or("—", dialogs::action_name), outcome),
-                                Event::Guard {
-                                    target,
-                                    kill,
-                                    outcome,
-                                    processes,
-                                } => (
-                                    target,
-                                    match (kill, processes > 1) {
-                                        (true, false) => "Freeze guard: kill",
-                                        (false, false) => "Freeze guard: close",
-                                        (true, true) => "Freeze guard: kill application",
-                                        (false, true) => "Freeze guard: close application",
-                                    },
-                                    outcome,
-                                ),
-                                _ => continue,
-                            };
-                            ui.label(when(now, r.unix_seconds));
-                            ui.label(label(target));
-                            ui.label(step);
-                            ui.colored_label(
-                                match outcome {
-                                    Outcome::Failed => p.red,
-                                    Outcome::Succeeded | Outcome::Rechecked => p.green,
-                                    _ => p.dim,
-                                },
-                                format!("{outcome:?}"),
-                            );
-                            ui.label(match (outcome, r.before_bytes, r.available_bytes) {
-                                (Outcome::Rechecked, Some(b), Some(a)) => format!(
-                                    "{} {} {} (observed {}{})",
-                                    size(Some(b)),
-                                    icon::ARROW_RIGHT,
-                                    size(Some(a)),
-                                    if a >= b { "+" } else { "-" },
-                                    size(Some(a.abs_diff(b)))
-                                ),
-                                (_, b, _) => size(b),
-                            });
-                            ui.end_row();
-                        }
-                    });
-            },
-        );
-        automation::section(
+        look::section(
             ui,
             p,
             "Export",
@@ -527,7 +573,9 @@ impl App {
                     ui.checkbox(&mut self.hist.redact, "Redact process IDs");
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.hist.path).desired_width(360.));
+                    ui.add(
+                        look::field(p, &mut self.hist.path, "").desired_width(360.),
+                    );
                     if ui.button("Export").clicked() {
                         let records = gather(&self.history, &self.audit);
                         let text = if self.hist.json { json(&records, self.hist.redact) } else { csv(&records, self.hist.redact) };

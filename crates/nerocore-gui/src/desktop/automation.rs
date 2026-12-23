@@ -2,116 +2,20 @@
 //! accepts a save; safety-loosening edits are confirmed first.
 use super::*;
 use dialogs::{Dialog, RuleEditor, RuleMode, action_name};
-
-pub(super) fn section(
-    ui: &mut Ui,
-    p: Palette,
-    title: &str,
-    note: &str,
-    body: impl FnOnce(&mut Ui),
-) {
-    p.card().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(Text::new(title).size(16.).strong());
-        if !note.is_empty() {
-            ui.colored_label(p.dim, note);
-        }
-        ui.add_space(4.);
-        body(ui);
-    });
-}
-
-pub(super) fn number<T: egui::emath::Numeric>(
-    ui: &mut Ui,
-    label: &str,
-    value: &mut T,
-    range: std::ops::RangeInclusive<T>,
-    suffix: &str,
-    help: &str,
-) {
-    let l = ui.label(label);
-    if !help.is_empty() {
-        l.on_hover_text(help);
-    }
-    ui.add(egui::DragValue::new(value).range(range).suffix(suffix));
-    ui.end_row();
-}
-
-pub(super) fn explained(ui: &mut Ui, p: Palette, value: &mut bool, label: &str, why: &str) {
-    ui.checkbox(value, label);
-    ui.indent(label, |ui| ui.colored_label(p.dim, why));
-}
+use look::{explained, number, section, tuning};
 
 impl App {
-    /// Save and discard controls shared by the Automation and Settings pages.
-    pub(super) fn footer(&mut self, ui: &mut Ui) {
-        let p = self.p;
-        let dirty = self.draft != self.saved;
-        let invalid = self.draft.validate().err();
-        ui.add_space(6.);
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    dirty && invalid.is_none() && self.online(),
-                    egui::Button::new("Save changes"),
-                )
-                .on_disabled_hover_text("Requires a valid edit and a connected daemon")
-                .clicked()
-            {
-                self.submit(self.draft.clone());
-            }
-            if ui
-                .add_enabled(dirty, egui::Button::new("Discard"))
-                .clicked()
-            {
-                self.draft = self.saved.clone();
-                self.draft_base = self.saved.fingerprint();
-                self.light = self.saved.ui.theme == Theme::Light;
-                self.banner.clear();
-            }
-            match (&invalid, dirty) {
-                (Some(e), _) => ui.colored_label(p.red, e),
-                (None, true) => ui.colored_label(p.yellow, "Unsaved changes"),
-                (None, false) => ui.colored_label(p.dim, "Saved settings"),
-            };
-        });
-    }
-
     pub(super) fn automation(&mut self, ui: &mut Ui) {
         let p = self.p;
-        let online = self.online();
-        let paused = self.saved.automation.paused;
-        section(ui, p, "Protection", "", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(Text::new(self.protection(online)).size(17.).strong());
-                if paused {
-                    if ui
-                        .add_enabled(online, egui::Button::new("Resume automation…"))
-                        .clicked()
-                    {
-                        self.dialog = Some(Dialog::Resume);
-                    }
-                } else if ui
-                    .add_enabled(online, egui::Button::new("Pause automation"))
-                    .clicked()
-                {
-                    self.operate(Operation::Pause {
-                        paused: true,
-                        confirmed: false,
-                    });
-                }
-            });
-            ui.colored_label(
-                p.dim,
-                "Pausing stops automatic and manual recovery immediately. Sampling, warnings and history continue. Existing resource limits stay in place.",
-            );
-        });
+        self.closing_card(ui);
+        self.protected(ui);
+        self.guard(ui);
         let a = &mut self.draft.automation;
         section(
             ui,
             p,
-            "Recovery",
-            "Changes that make recovery more likely ask for confirmation when you save.",
+            "Automatic recovery",
+            "Follows your rules below, step by step, after a warning. Changes that make recovery more likely ask for confirmation when you save.",
             |ui| {
                 explained(
                     ui,
@@ -137,132 +41,51 @@ impl App {
                     "Allow forced termination in an emergency",
                     "Only for rules marked disposable that approve termination, at Emergency pressure with high confidence. Termination loses unsaved work.",
                 );
-                egui::Grid::new("limits").num_columns(2).spacing([16., 6.]).show(ui, |ui| {
-                number(ui, "Per-application cooldown", &mut a.cooldown_seconds, 1..=86400, " s", "Minimum time between actions for the same rule");
-                number(ui, "Grace after warning", &mut a.grace_seconds, 1..=3600, " s", "Time after a delivered warning before any action, so you can react first");
-                number(ui, "Action allowance", &mut a.max_actions, 1..=32, "", "Maximum actions within the window below");
-                number(ui, "Allowance window", &mut a.window_seconds, 1..=86400, " s", "");
-            });
-            },
-        );
-        self.guard(ui);
-        self.killers(ui);
-        let pr = &mut self.draft.pressure;
-        section(
-            ui,
-            p,
-            "Pressure thresholds",
-            "Utilization alone never triggers recovery: the daemon also needs a confident shortage below the critical reserve. Applies after the daemon restarts.",
-            |ui| {
-                egui::Grid::new("pressure")
-                    .num_columns(2)
-                    .spacing([16., 6.])
-                    .show(ui, |ui| {
-                        number(ui, "Elevated", &mut pr.elevated_percent, 1..=100, " %", "");
+                tuning(
+                    ui,
+                    p,
+                    "limits",
+                    "Waiting times and how often it may act",
+                    |ui| {
                         number(
                             ui,
-                            "High",
-                            &mut pr.high_percent,
-                            1..=100,
-                            " %",
-                            "Recovery can begin at High only for approved cooperative steps",
+                            "Per-application cooldown",
+                            &mut a.cooldown_seconds,
+                            1..=86400,
+                            " s",
+                            "Minimum time between actions for the same rule",
                         );
                         number(
                             ui,
-                            "Critical",
-                            &mut pr.critical_percent,
-                            1..=100,
-                            " %",
-                            "Graceful close requires Critical pressure",
+                            "Grace after warning",
+                            &mut a.grace_seconds,
+                            1..=3600,
+                            " s",
+                            "Time after a delivered warning before any action, so you can react first",
                         );
                         number(
                             ui,
-                            "Emergency",
-                            &mut pr.emergency_percent,
-                            1..=100,
-                            " %",
-                            "Termination requires Emergency pressure",
+                            "Action allowance",
+                            &mut a.max_actions,
+                            1..=32,
+                            "",
+                            "Maximum actions within the window below",
                         );
                         number(
                             ui,
-                            "Hysteresis",
-                            &mut pr.hysteresis_percent,
-                            1..=99,
-                            " %",
-                            "How far utilization must fall before the level drops",
-                        );
-                        number(
-                            ui,
-                            "Sustain",
-                            &mut pr.sustain_ms,
-                            100..=60000,
-                            " ms",
-                            "How long a level must persist before it is reported",
-                        );
-                        number(
-                            ui,
-                            "Recovery confirmation",
-                            &mut pr.recovery_seconds,
-                            1..=300,
+                            "Allowance window",
+                            &mut a.window_seconds,
+                            1..=86400,
                             " s",
                             "",
                         );
-                    });
-            },
-        );
-        let n = &mut self.draft.notifications;
-        let g = &mut self.draft.growth;
-        section(
-            ui,
-            p,
-            "Warnings",
-            "Desktop warnings are delivered by the daemon, even when this window is closed. Applies after the daemon restarts.",
-            |ui| {
-                ui.checkbox(
-                    &mut n.enabled,
-                    "Show desktop warnings for pressure and budgets",
+                    },
                 );
-                egui::Grid::new("warn")
-                    .num_columns(2)
-                    .spacing([16., 6.])
-                    .show(ui, |ui| {
-                        number(
-                            ui,
-                            "Warning cooldown",
-                            &mut n.cooldown_seconds,
-                            10..=86400,
-                            " s",
-                            "",
-                        );
-                        number(
-                            ui,
-                            "Suspicious growth minimum",
-                            &mut g.minimum_growth_mib,
-                            1..=1048576,
-                            " MiB",
-                            "Smallest sustained growth reported as suspicious",
-                        );
-                    });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Growth windows");
-                    for m in [1u64, 5, 15, 30, 60] {
-                        let mut on = g.windows_minutes.contains(&m);
-                        if ui.checkbox(&mut on, format!("{m} min")).changed() {
-                            if on {
-                                g.windows_minutes.push(m);
-                                g.windows_minutes.sort_unstable();
-                            } else {
-                                g.windows_minutes.retain(|x| *x != m);
-                            }
-                        }
-                    }
-                });
             },
         );
         self.rules(ui);
-        self.protected(ui);
         self.preview(ui);
-        self.footer(ui);
+        self.killers(ui);
     }
 
     /// The freeze guard's switches and thresholds, with what the daemon
@@ -295,13 +118,55 @@ impl App {
                     "Dry run",
                     "Records what the guard would do and ends nothing.",
                 );
-                egui::Grid::new("guard").num_columns(2).spacing([16., 6.]).show(ui, |ui| {
-                    number(ui, "Close below", &mut g.term_percent, 2..=20, " % available", "Ask the largest application to close when available memory falls below this share of RAM. The result is kept between 128 MiB and 1 GiB.");
-                    number(ui, "Kill below", &mut g.kill_percent, 1..=19, " % available", "Kill it when available memory falls below this share of RAM, kept between 64 and 512 MiB. Must be lower than the close threshold.");
-                    number(ui, "Free swap at or below", &mut g.swap_percent, 1..=100, " %", "Act only when swap is also nearly full. 100 ignores swap.");
-                    number(ui, "Wait before killing", &mut g.term_wait_seconds, 1..=60, " s", "Time an application gets to close before it is killed");
-                    number(ui, "Action allowance", &mut g.max_actions, 1..=32, "", "Most applications the guard ends within the window below");
-                    number(ui, "Allowance window", &mut g.window_seconds, 60..=86400, " s", "");
+                tuning(ui, p, "guard", "When it acts and how often", |ui| {
+                    number(
+                        ui,
+                        "Close below",
+                        &mut g.term_percent,
+                        2..=20,
+                        " % available",
+                        "Ask the largest application to close when available memory falls below this share of RAM. The result is kept between 128 MiB and 1 GiB.",
+                    );
+                    number(
+                        ui,
+                        "Kill below",
+                        &mut g.kill_percent,
+                        1..=19,
+                        " % available",
+                        "Kill it when available memory falls below this share of RAM, kept between 64 and 512 MiB. Must be lower than the close threshold.",
+                    );
+                    number(
+                        ui,
+                        "Free swap at or below",
+                        &mut g.swap_percent,
+                        1..=100,
+                        " %",
+                        "Act only when swap is also nearly full. 100 ignores swap.",
+                    );
+                    number(
+                        ui,
+                        "Wait before killing",
+                        &mut g.term_wait_seconds,
+                        1..=60,
+                        " s",
+                        "Time an application gets to close before it is killed",
+                    );
+                    number(
+                        ui,
+                        "Action allowance",
+                        &mut g.max_actions,
+                        1..=32,
+                        "",
+                        "Most applications the guard ends within the window below",
+                    );
+                    number(
+                        ui,
+                        "Allowance window",
+                        &mut g.window_seconds,
+                        60..=86400,
+                        " s",
+                        "",
+                    );
                 });
                 let total =
                     live.as_ref()
@@ -405,8 +270,8 @@ impl App {
         section(
             ui,
             p,
-            "Budgets and recovery strategies",
-            "Each rule names executables, an optional budget and the recovery steps you approve, tried in order: release, pause, close, terminate. Disposable marks applications that may be paused or terminated.",
+            "Rules for single apps",
+            "A rule names one or more programs. It can have a memory budget, and the recovery steps that you approve, tried in this order: release, pause, close, terminate. Only programs that you mark as disposable may be paused or terminated.",
             |ui| {
                 if self.draft.policy.rules.is_empty() {
                     ui.colored_label(
@@ -419,10 +284,12 @@ impl App {
                     .striped(true)
                     .spacing([14., 6.])
                     .show(ui, |ui| {
-                        for h in ["Rule", "Budget", "Steps", "Flags", ""] {
-                            ui.colored_label(p.dim, h);
+                        if !self.draft.policy.rules.is_empty() {
+                            for h in ["Rule", "Budget", "Steps", "Flags", ""] {
+                                ui.colored_label(p.dim, h);
+                            }
+                            ui.end_row();
                         }
-                        ui.end_row();
                         for (i, r) in self.draft.policy.rules.iter().enumerate() {
                             ui.label(&r.name).on_hover_text(
                                 r.executables
@@ -457,17 +324,13 @@ impl App {
                             ui.label(flags.join(", "));
                             ui.horizontal(|ui| {
                                 if ui
-                                    .small_button(icon::PENCIL_SIMPLE)
+                                    .button(icon::PENCIL_SIMPLE)
                                     .on_hover_text("Edit")
                                     .clicked()
                                 {
                                     edit = Some(i);
                                 }
-                                if ui
-                                    .small_button(icon::TRASH)
-                                    .on_hover_text("Remove")
-                                    .clicked()
-                                {
+                                if ui.button(icon::TRASH).on_hover_text("Remove").clicked() {
                                     remove = Some(i);
                                 }
                             });
@@ -505,12 +368,18 @@ impl App {
             ui,
             p,
             "Protected applications",
-            "Protected executables are never acted on, whatever a rule says. System processes and NeroCore are always protected.",
+            "Protected programs are never acted on, whatever a rule says. System processes and NeroCore are always protected.",
             |ui| {
+                if self.draft.policy.protected.is_empty() {
+                    ui.colored_label(
+                        p.dim,
+                        "You have not protected any app yet. Choose one that must never be closed.",
+                    );
+                }
                 for (i, path) in self.draft.policy.protected.iter().enumerate() {
                     ui.horizontal(|ui| {
                         if ui
-                            .small_button(icon::X)
+                            .button(icon::X)
                             .on_hover_text("Remove protection")
                             .clicked()
                         {
@@ -519,15 +388,19 @@ impl App {
                         ui.label(path.display().to_string());
                     });
                 }
-                ui.horizontal(|ui| {
+                self.choose_protected(ui);
+                ui.horizontal_wrapped(|ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut self.prefs.protect)
-                            .hint_text(if cfg!(windows) {
-                                r"C:\Program Files\App\app.exe"
+                        look::field(
+                            p,
+                            &mut self.prefs.protect,
+                            if cfg!(windows) {
+                                r"or type C:\Program Files\App\app.exe"
                             } else {
-                                "/usr/bin/application"
-                            })
-                            .desired_width(300.),
+                                "or type /usr/bin/application"
+                            },
+                        )
+                        .desired_width(310.),
                     );
                     let path = PathBuf::from(self.prefs.protect.trim());
                     let valid = nerocore_engine::rules::valid_path(&path);
@@ -552,8 +425,8 @@ impl App {
         section(
             ui,
             p,
-            "Dry-run preview",
-            "Ask the daemon what the saved policy would do right now for every running application with a rule. Nothing is executed. The CLI equivalent is `nerocore recover --dry-run`.",
+            "What would happen now?",
+            "Ask NeroCore what your saved rules would do right now for every running application with a rule. This is a dry run: nothing is executed. In a terminal: `nerocore recover --dry-run`.",
             |ui| {
                 ui.horizontal(|ui| {
                     if ui

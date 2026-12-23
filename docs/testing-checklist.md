@@ -23,6 +23,7 @@ Open **NeroCore** from your application menu.
 - The first time, you see **Welcome to NeroCore**.
 - Select **Start monitoring**. After a few seconds it says **Monitoring is running.**
 - Select **Start using NeroCore**. You see the Dashboard, and **Connected** at the bottom left.
+- Read the large sentence below the gauge, for example **Your computer is fine.** Is it true? Is it clear what you have to do?
 
 If you used NeroCore before, you may see the Dashboard at once. That is also OK.
 
@@ -30,15 +31,16 @@ If you used NeroCore before, you may see the Dashboard at once. That is also OK.
 
 Look at **Where did my RAM go?** on the Dashboard.
 
-- **In use** is about the same as the **RAM in use** card at the top.
-- **Available** is about the same as the **Available RAM** card.
-- Click a row. A short explanation opens. Is it easy to understand?
+- **Available** is about the same as the memory that is available below the large sentence.
+- **Apps**, **Other in use** and **Available** together are about as much RAM as your computer has.
+- Select **All parts** and click a row. A short explanation opens. Is it easy to understand?
 
 ## 4. Your apps
 
 Open two or three apps that you know, such as a browser and a text editor. Wait 20 seconds. Then open the **Processes** page.
 
 - Your apps are in the list, one line for each app.
+- Click one. Its size and its processes are shown beside the list, or below it in a small window.
 - The names make sense to you. If a name is strange, tell us which app it is, if you do not mind.
 
 ## 5. Warnings on the desktop
@@ -68,7 +70,7 @@ nerocore recover --dry-run
 nerocore audit
 ```
 
-The first command says **No matching processes in the latest scan.** The second one says **No observations yet.** This means that NeroCore has closed nothing.
+The first command says **No matching processes in the latest scan.** The second one says **No observations yet.** This means that NeroCore has closed nothing. The app says the same: beside the lock at the top, you read **Closes no apps**.
 
 ## 8. Start at login
 

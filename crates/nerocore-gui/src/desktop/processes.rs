@@ -15,7 +15,12 @@ use std::collections::HashSet;
 /// selection only, so memory stays bounded on hosts with many processes.
 pub const TRACKED: usize = 48;
 pub const POINTS: usize = 240;
-const ROW: f32 = 24.;
+const ROW: f32 = look::TARGET;
+const HEADER: f32 = 28.;
+/// The size of the text in the table.
+const CELL: f32 = look::BODY;
+/// The least and the most room for the details beside the table.
+const DETAILS: [f32; 2] = [340., 560.];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Sort {
@@ -38,13 +43,33 @@ pub enum Filter {
     Ruled,
     Protected,
 }
-const FILTERS: [(Filter, &str); 6] = [
-    (Filter::All, "All"),
-    (Filter::Growing, "Growing"),
-    (Filter::Suspicious, "Suspicious growth"),
-    (Filter::OverBudget, "Over budget"),
-    (Filter::Ruled, "With rule"),
-    (Filter::Protected, "Protected"),
+const FILTERS: [(Filter, &str, &str); 6] = [
+    (Filter::All, "Show all", "Everything that runs"),
+    (
+        Filter::Growing,
+        "Growing",
+        "Uses more memory than a moment ago",
+    ),
+    (
+        Filter::Suspicious,
+        "Suspicious growth",
+        "Has grown for minutes without a pause",
+    ),
+    (
+        Filter::OverBudget,
+        "Over budget",
+        "Uses more than its rule on the Automation page",
+    ),
+    (
+        Filter::Ruled,
+        "With rule",
+        "Has a rule on the Automation page",
+    ),
+    (
+        Filter::Protected,
+        "Protected",
+        "NeroCore never acts on these",
+    ),
 ];
 
 /// What a group is in every scan. Its name and its position in the list of
@@ -92,6 +117,8 @@ pub struct View {
     pub ascending: bool,
     pub filter: Filter,
     pub group: bool,
+    /// Every column that fits, not only the most useful ones.
+    pub all_columns: bool,
     pub expanded: HashSet<GroupKey>,
     pub selected: Option<ProcessIdentity>,
     /// The selected group. A selected process comes first.
@@ -476,23 +503,33 @@ fn cache(g: &Group) -> String {
 
 const COLUMNS: [(&str, Option<Sort>, f32); 9] = [
     ("Application", Some(Sort::Name), 0.),
-    ("PID", Some(Sort::Pid), 64.),
-    ("Memory", Some(Sort::Memory), 92.),
-    ("% RAM", None, 60.),
-    ("Swap", Some(Sort::Swap), 92.),
-    ("Growth", Some(Sort::Growth), 100.),
-    ("CPU", Some(Sort::Cpu), 60.),
+    ("PID", Some(Sort::Pid), 68.),
+    ("Memory", Some(Sort::Memory), 100.),
+    ("% RAM", None, 66.),
+    ("Swap", Some(Sort::Swap), 100.),
+    ("Growth", Some(Sort::Growth), 104.),
+    ("CPU", Some(Sort::Cpu), 72.),
     ("Budget", None, 150.),
-    ("Protection", None, 96.),
+    ("Protection", None, 100.),
 ];
+
+/// The columns that answer "which app uses the most". The rest is in the
+/// details of a process, or shown with "All columns".
+const USEFUL: [usize; 4] = [0, 2, 3, 6];
+/// Columns with text, which starts at the left.
+const WORDS: [usize; 3] = [0, 7, 8];
 
 /// The columns that narrow windows drop, first to last.
 const OPTIONAL: [usize; 6] = [4, 7, 8, 6, 5, 3];
 
 /// Column x offsets for the given width. Narrow windows drop columns before
 /// squeezing the application name.
-fn layout(width: f32) -> Vec<(usize, f32, f32)> {
-    let mut shown: Vec<usize> = (0..COLUMNS.len()).collect();
+fn layout(width: f32, all: bool) -> Vec<(usize, f32, f32)> {
+    let mut shown: Vec<usize> = if all {
+        (0..COLUMNS.len()).collect()
+    } else {
+        USEFUL.to_vec()
+    };
     let fixed = |s: &[usize]| s.iter().map(|&i| COLUMNS[i].2).sum::<f32>();
     for column in OPTIONAL {
         if width - fixed(&shown) >= 150. {
@@ -553,68 +590,96 @@ impl App {
     fn controls(&mut self, ui: &mut Ui) {
         let p = self.p;
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.procs.query)
-                    .hint_text(format!(
-                        "{}  Search name, path or PID",
-                        icon::MAGNIFYING_GLASS
-                    ))
-                    .desired_width(230.),
-            );
+            let hint = format!("{}  Name, path or PID", icon::MAGNIFYING_GLASS);
+            let search = look::field(p, &mut self.procs.query, &hint).desired_width(178.);
+            ui.add(search);
+            let of = |f: Filter| {
+                FILTERS
+                    .iter()
+                    .find(|x| x.0 == f)
+                    .map_or("Show all", |x| x.1)
+            };
             egui::ComboBox::from_id_salt("filter")
-                .selected_text(
-                    FILTERS
-                        .iter()
-                        .find(|f| f.0 == self.procs.filter)
-                        .map_or("All", |f| f.1),
-                )
+                .width(120.)
+                .selected_text(of(self.procs.filter))
                 .show_ui(ui, |ui| {
-                    for (f, label) in FILTERS {
-                        ui.selectable_value(&mut self.procs.filter, f, label);
+                    for (f, label, what) in FILTERS {
+                        ui.selectable_value(&mut self.procs.filter, f, label)
+                            .on_hover_text(what);
                     }
                 });
-            ui.checkbox(&mut self.procs.group, "Group by application");
-            if let Some(scan) = &self.scan {
-                let note = format!(
-                    "{} processes · scanned {} ago{}{}",
-                    scan.rows.len(),
-                    scan.age
-                        .map_or_else(|| "—".into(), |a| format!("{}s", a.as_secs())),
-                    if scan.truncated {
-                        " · list truncated"
-                    } else {
-                        ""
-                    },
-                    if self.procs.group {
-                        " · ~ marks estimates"
-                    } else {
-                        ""
-                    }
-                );
-                ui.colored_label(if scan.truncated { p.yellow } else { p.dim }, note);
-            }
+            ui.checkbox(&mut self.procs.group, "Group by application")
+                .on_hover_text("One line for each app instead of one for each process");
+            ui.checkbox(&mut self.procs.all_columns, "All columns")
+                .on_hover_text("Also swap, growth, budget, protection and PID, if there is room");
         });
+        if let Some(scan) = &self.scan {
+            let note = format!(
+                "{} processes · scanned {} ago{}{}",
+                scan.rows.len(),
+                scan.age
+                    .map_or_else(|| "—".into(), |a| format!("{}s", a.as_secs())),
+                if scan.truncated {
+                    " · list truncated"
+                } else {
+                    ""
+                },
+                if self.procs.group {
+                    " · ~ marks estimates"
+                } else {
+                    ""
+                }
+            );
+            let color = if scan.truncated { p.yellow } else { p.dim };
+            ui.label(Text::new(note).small().color(color));
+        }
     }
 
     fn header(&mut self, ui: &mut Ui, cols: &[(usize, f32, f32)]) {
         let p = self.p;
-        let (rect, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), egui::Sense::hover());
+        let size = Vec2::new(ui.available_width(), HEADER);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         for &(i, x, w) in cols {
             let (label, sort, _) = COLUMNS[i];
-            let cell = egui::Rect::from_min_size(rect.min + Vec2::new(x, 0.), Vec2::new(w, ROW));
-            let arrow = match sort {
-                Some(s) if s == self.procs.sort => {
-                    if self.procs.ascending {
-                        icon::CARET_UP
-                    } else {
-                        icon::CARET_DOWN
-                    }
-                }
-                _ => "",
+            let cell = egui::Rect::from_min_size(rect.min + Vec2::new(x, 0.), Vec2::new(w, HEADER));
+            let sorted = sort.is_some_and(|s| s == self.procs.sort);
+            let arrow = match self.procs.ascending {
+                _ if !sorted => "",
+                true => icon::CARET_UP,
+                false => icon::CARET_DOWN,
             };
-            let text = Text::new(format!("{label} {arrow}")).color(p.dim).strong();
-            let resp = ui.put(cell, egui::Button::new(text).frame(false));
+            let sense = if sort.is_some() {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            };
+            let resp = ui.interact(cell, ui.id().with(("column", i)), sense);
+            if sort.is_some() {
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                });
+                look::row_back(ui, p, cell, &resp, false);
+            }
+            // Above the text of the column.
+            let (at, align) = if WORDS.contains(&i) {
+                (
+                    cell.left_center() + Vec2::new(4., 0.),
+                    egui::Align2::LEFT_CENTER,
+                )
+            } else {
+                (
+                    cell.right_center() - Vec2::new(10., 0.),
+                    egui::Align2::RIGHT_CENTER,
+                )
+            };
+            let text = match (sorted, WORDS.contains(&i)) {
+                (false, _) => label.to_owned(),
+                (true, true) => format!("{label} {arrow}"),
+                (true, false) => format!("{arrow} {label}"),
+            };
+            let font = egui::FontId::proportional(look::SMALL);
+            let ink = if sorted { p.text } else { p.dim };
+            ui.painter().text(at, align, text, font, ink);
             let tip = if sort == Some(Sort::Memory) && self.procs.group {
                 "Sort. Apps show app memory without file cache. Processes show resident memory, which includes shared memory and program files."
             } else {
@@ -634,6 +699,7 @@ impl App {
     }
 
     fn row_menu(&mut self, ui: &mut Ui, row: &ProcessMetrics, menu: bool) {
+        let p = self.p;
         let t = target(row);
         if menu {
             if ui.button("Details").clicked() {
@@ -651,6 +717,42 @@ impl App {
         let protected = exe
             .as_ref()
             .is_some_and(|e| self.saved.policy.protected.contains(e));
+        let label = if protected {
+            "Remove protection…"
+        } else {
+            "Protect application"
+        };
+        if ui
+            .add_enabled(exe.is_some(), egui::Button::new(label))
+            .clicked()
+        {
+            if let Some(e) = &exe {
+                if protected {
+                    self.dialog = Some(Dialog::Unprotect(e.clone()));
+                } else {
+                    self.operate(Operation::Protect {
+                        path: e.clone(),
+                        protected: true,
+                        confirmed: false,
+                    });
+                }
+            }
+            ui.close();
+        }
+        let note = |ui: &mut Ui, text: &str| {
+            if !menu {
+                ui.add_space(-4.);
+                ui.label(Text::new(text).small().color(p.dim));
+            }
+        };
+        note(
+            ui,
+            if protected {
+                "NeroCore never acts on it."
+            } else {
+                "NeroCore then never acts on it."
+            },
+        );
         if ui
             .add_enabled(exe.is_some(), egui::Button::new("Create memory rule…"))
             .clicked()
@@ -664,32 +766,25 @@ impl App {
             }
             ui.close();
         }
-        let label = if protected {
-            "Remove protection…"
-        } else {
-            "Protect application"
-        };
-        if ui
-            .add_enabled(exe.is_some(), egui::Button::new(label))
-            .clicked()
-        {
-            if let Some(e) = exe {
-                if protected {
-                    self.dialog = Some(Dialog::Unprotect(e));
-                } else {
-                    self.operate(Operation::Protect {
-                        path: e,
-                        protected: true,
-                        confirmed: false,
-                    });
-                }
-            }
-            ui.close();
-        }
+        note(
+            ui,
+            "To get a warning at a size, or to allow steps when memory is low.",
+        );
+        let protected = self.context().is_some_and(|(_, c)| c.protected(row));
         if menu {
             ui.separator();
+        } else {
+            ui.add_space(8.);
+            ui.label(Text::new("Close it").size(look::TITLE));
+            let text = "The safe way is to save your work and close the app in its own window.";
+            let refusal = match () {
+                () if !cfg!(target_os = "linux") => None,
+                () if protected => Some("It is protected, so NeroCore does not close it."),
+                () => self.refusal_of(row),
+            };
+            let text = refusal.map_or(text.into(), |why| format!("{text} {why}"));
+            ui.label(Text::new(text).small().color(p.dim));
         }
-        let protected = self.context().is_some_and(|(_, c)| c.protected(row));
         for (action, label) in [
             (Action::Close, "Request graceful shutdown…"),
             (Action::Terminate, "Terminate…"),
@@ -725,16 +820,37 @@ impl App {
         }
     }
 
+    /// Why the daemon would refuse to close a process with these settings, so
+    /// that nobody learns it only after the question.
+    fn refusal_of(&self, row: &ProcessMetrics) -> Option<&'static str> {
+        let a = &self.saved.automation;
+        let (_, c) = self.context()?;
+        let allowed = |x| c.approval(row).is_some_and(|r| r.actions.contains(&x));
+        Some(match () {
+            () if a.paused => "NeroCore refuses to close it while automation is paused.",
+            () if !a.enabled => "NeroCore refuses to close it while automatic recovery is off.",
+            () if a.dry_run => "In dry run, NeroCore only writes down what it would do.",
+            () if !allowed(Action::Close) && !allowed(Action::Terminate) => {
+                "NeroCore refuses to close it until a rule allows it."
+            }
+            () => return None,
+        })
+    }
+
     fn table(&mut self, ui: &mut Ui, height: f32, typing: bool) {
         let p = self.p;
         self.refresh_lines();
-        let cols = layout(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.;
+        let cols = layout(ui.available_width(), self.procs.all_columns);
         self.header(ui, &cols);
-        ui.separator();
+        ui.add_space(3.);
         let Some(scan) = self.scan.take() else {
             ui.colored_label(p.dim, "Waiting for a process scan");
             return;
         };
+        if self.procs.lines.is_empty() {
+            self.nothing_found(ui);
+        }
         let total = self
             .status
             .as_ref()
@@ -777,13 +893,26 @@ impl App {
                     egui::Sense::click(),
                 );
                 let painter = ui.painter_at(rect);
-                let font = egui::FontId::proportional(13.5);
+                let font = egui::FontId::proportional(CELL);
                 let cell = |i: usize| {
                     cols.iter()
                         .find(|c| c.0 == i)
                         .map(|c| (rect.left() + c.1, c.2))
                 };
+                let chosen = match line {
+                    Line::Group(g) => self.procs.group_selection() == Some(&g.key),
+                    Line::Row { index, .. } => {
+                        let id = scan.rows[*index].data.identity().ok();
+                        id.is_some() && id == self.procs.selected
+                    }
+                };
+                if chosen {
+                    look::row_chosen(ui, p, rect, &resp);
+                } else {
+                    look::row_back(ui, p, rect, &resp, false);
+                }
                 let text = |i: usize, s: String, color: Color, right: bool| {
+                    let color = if chosen { p.on_accent } else { color };
                     if let Some((x, w)) = cell(i) {
                         let mut job =
                             egui::text::LayoutJob::simple_singleline(s, font.clone(), color);
@@ -802,12 +931,6 @@ impl App {
                 };
                 match line {
                     Line::Group(g) => {
-                        let selected = self.procs.group_selection() == Some(&g.key);
-                        if selected {
-                            painter.rect_filled(rect, 4., p.blue.gamma_multiply(0.22));
-                        } else if resp.hovered() {
-                            painter.rect_filled(rect, 4., p.raised.gamma_multiply(0.6));
-                        }
                         let arrow = if g.open {
                             icon::CARET_DOWN
                         } else {
@@ -847,14 +970,8 @@ impl App {
                     Line::Row { index, nested } => {
                         let row = &scan.rows[*index].data;
                         let id = row.identity().ok();
-                        let selected = id.is_some() && id == self.procs.selected;
-                        if selected {
-                            painter.rect_filled(rect, 4., p.blue.gamma_multiply(0.22));
-                        } else if resp.hovered() {
-                            painter.rect_filled(rect, 4., p.raised.gamma_multiply(0.6));
-                        }
                         let suspicious = c.finding(row).is_some();
-                        let prefix = if *nested { "      " } else { "" };
+                        let prefix = if *nested { "        " } else { "" };
                         let mark = if suspicious {
                             format!("  {}", icon::WARNING)
                         } else {
@@ -876,11 +993,7 @@ impl App {
                         text(
                             5,
                             growth(g),
-                            if g.is_some_and(|g| g > 0) {
-                                p.yellow
-                            } else {
-                                p.dim
-                            },
+                            if suspicious { p.yellow } else { p.dim },
                             true,
                         );
                         text(6, cpu(val(row.cpu_bps).map(u64::from)), p.dim, true);
@@ -925,8 +1038,49 @@ impl App {
         self.scan = Some(scan);
     }
 
+    fn nothing_found(&mut self, ui: &mut Ui) {
+        let v = &mut self.procs;
+        ui.add_space(12.);
+        if v.query.trim().is_empty() && v.filter == Filter::All {
+            ui.colored_label(self.p.dim, "The latest scan found no processes.");
+            return;
+        }
+        ui.colored_label(self.p.dim, "No process matches the search and the filter.");
+        ui.add_space(8.);
+        if ui.button("Show everything").clicked() {
+            v.query.clear();
+            v.filter = Filter::All;
+        }
+    }
+
+    /// Select an app of the last scan on the Processes page.
+    pub(super) fn show_app(&mut self, app: usize) {
+        self.page = 1;
+        let Some(scan) = &self.scan else { return };
+        let mut rows = scan
+            .rows
+            .iter()
+            .filter(|r| val(r.data.app) == Some(app as u32));
+        let v = &mut self.procs;
+        v.query.clear();
+        v.filter = Filter::All;
+        v.group = true;
+        v.jump = true;
+        let Some(first) = rows.next() else { return };
+        let alone = rows.next().is_none() && scan.apps.apps.get(app).is_none_or(|a| a.estimate);
+        // An estimate for a single process has no group of its own.
+        if alone {
+            v.selected = first.data.identity().ok();
+            v.selected_group = None;
+        } else {
+            v.selected = None;
+            v.selected_group = Some(group_key(&first.data, &scan.apps));
+        }
+        self.budget = None;
+    }
+
     /// The figures of a group. Actions are for one exact process only.
-    fn group_details(&self, ui: &mut Ui, key: &GroupKey) {
+    fn group_details(&mut self, ui: &mut Ui, key: &GroupKey) {
         let p = self.p;
         let group = self.procs.lines.iter().find_map(|l| match l {
             Line::Group(g) if g.key == *key => Some(g),
@@ -936,47 +1090,90 @@ impl App {
             ui.colored_label(p.dim, "The selected app is not in the list now.");
             return;
         };
-        ui.label(Text::new(&g.name).size(18.).strong());
+        ui.add(egui::Label::new(look::title(&g.name)).wrap());
+        ui.label(Text::new(app_size(g.memory, g.estimate)).size(look::ANSWER));
+        ui.add_space(6.);
+        ui.label(Text::new("Its processes").size(look::TITLE));
+        ui.add(
+            egui::Label::new(
+                Text::new("To protect, limit or close something, select the process. NeroCore never acts on a whole app from here.")
+                    .small()
+                    .color(p.dim),
+            )
+            .wrap(),
+        );
+        let mut rows: Vec<_> = scan
+            .rows
+            .iter()
+            .filter(|r| r.data.identity().is_ok() && group_key(&r.data, &scan.apps) == *key)
+            .collect();
+        rows.sort_by_key(|r| std::cmp::Reverse(val(r.data.resident_bytes)));
+        const FIRST: usize = 6;
+        let mut chosen = None;
+        for row in rows.iter().take(FIRST) {
+            let row = &row.data;
+            let text = [
+                format!("{}  ·  PID {}", name(row), row.pid),
+                size(val(row.resident_bytes)),
+            ];
+            if pick(ui, p, &text).clicked() {
+                chosen = row.identity().ok();
+            }
+        }
+        if rows.len() > FIRST {
+            let more = rows.len() - FIRST;
+            let text = format!("{more} smaller ones are in the list. Open the app there.");
+            ui.label(Text::new(text).small().color(p.dim));
+        }
+        ui.add_space(6.);
+        ui.add(
+            egui::Label::new(
+                Text::new(about(g.estimate, &scan.apps))
+                    .small()
+                    .color(p.dim),
+            )
+            .wrap(),
+        );
+        figures(
+            ui,
+            p,
+            &[
+                ("App memory", app_size(g.memory, g.estimate)),
+                ("File cache", cache(g)),
+                ("Swap", app_size(g.swap, g.estimate)),
+                ("CPU", cpu(g.cpu)),
+                ("Processes", g.count.to_string()),
+            ],
+        );
         let origin = match key {
             GroupKey::Unit(unit) => unit.clone(),
             GroupKey::Program(path) => path.display().to_string(),
             GroupKey::Name(_) => "Program unavailable".into(),
         };
-        ui.add(egui::Label::new(Text::new(origin).color(p.dim)).wrap());
-        egui::Grid::new("group-details")
-            .num_columns(2)
-            .spacing([16., 5.])
-            .show(ui, |ui| {
-                for (k, v) in [
-                    ("App memory", app_size(g.memory, g.estimate)),
-                    ("File cache", cache(g)),
-                    ("Swap", app_size(g.swap, g.estimate)),
-                    ("CPU", cpu(g.cpu)),
-                    ("Processes", g.count.to_string()),
-                ] {
-                    ui.colored_label(p.dim, k);
-                    ui.label(v);
-                    ui.end_row();
-                }
-            });
-        for text in [
-            about(g.estimate, &scan.apps),
-            "To act on a process, expand this app and select the process.",
-        ] {
-            ui.add(egui::Label::new(Text::new(text).color(p.dim)).wrap());
+        ui.add(egui::Label::new(Text::new(origin).small().color(p.dim)).wrap());
+        if let Some(id) = chosen {
+            self.procs.selected = Some(id);
+            self.procs.selected_group = None;
+            self.procs.expanded.insert(key.clone());
+            self.procs.jump = true;
+            self.budget = None;
         }
     }
 
     fn details(&mut self, ui: &mut Ui) {
         let p = self.p;
         let Some(id) = self.procs.selected else {
-            if let Some(key) = self.procs.group_selection() {
-                return self.group_details(ui, key);
+            if let Some(key) = self.procs.group_selection().cloned() {
+                return self.group_details(ui, &key);
             }
-            ui.colored_label(
-                p.dim,
-                "Select a process to see details and actions. Right-click a row for its menu.",
-            );
+            ui.label(look::title("Select an app"));
+            for text in [
+                "Click an app in the list to see what it uses and which processes it has.",
+                "Select one process to protect it, to give it a memory rule or to close it. A right-click on a process opens a menu with the same.",
+                "The Up and Down keys move through the list. Right opens an app, Left closes it in the list.",
+            ] {
+                ui.colored_label(p.dim, text);
+            }
             return;
         };
         let Some(row) = self
@@ -1003,42 +1200,23 @@ impl App {
             ),
             None => (None, None, "—".into(), "Unknown"),
         };
-        ui.label(Text::new(name(&row)).size(18.).strong());
-        let exe = match &row.executable {
-            Metric::Value(path) => path.display().to_string(),
-            Metric::Missing(r) => format!("Unavailable ({r:?})"),
-        };
-        ui.add(egui::Label::new(Text::new(exe).color(p.dim)).wrap());
-        egui::Grid::new("details")
-            .num_columns(2)
-            .spacing([16., 5.])
-            .show(ui, |ui| {
-                let mut kv = |k: &str, v: String| {
-                    ui.colored_label(p.dim, k);
-                    ui.label(v);
-                    ui.end_row();
-                };
-                kv("PID", row.pid.to_string());
-                kv(
-                    "Parent PID",
-                    val(row.parent_pid).map_or("—".into(), |n| n.to_string()),
-                );
-                kv("Resident", size(val(row.resident_bytes)));
-                kv("Private", size(val(row.private_bytes)));
-                kv("Swap", size(val(row.swap_bytes)));
-                kv("Virtual", size(val(row.virtual_bytes)));
-                kv("Growth", growth(val(row.growth_bytes_per_second)));
-                kv("CPU", cpu(val(row.cpu_bps).map(u64::from)));
-                kv(
-                    "Owner UID",
-                    match &row.owner_id {
-                        Metric::Value(u) => u.clone(),
-                        _ => "—".into(),
-                    },
-                );
-                kv("Protection", prot.into());
-                kv("Budget", budget_label);
-            });
+        if let Some(scan) = &self.scan {
+            let key = group_key(&row, &scan.apps);
+            let mut lines = self.procs.lines.iter();
+            let app = lines.any(|l| matches!(l, Line::Group(g) if g.key == key));
+            if app
+                && ui
+                    .button(format!("{}  Whole app", icon::ARROW_LEFT))
+                    .clicked()
+            {
+                self.procs.selected = None;
+                self.procs.selected_group = Some(key);
+                self.procs.jump = true;
+                return;
+            }
+        }
+        ui.add(egui::Label::new(look::title(name(&row))).wrap());
+        ui.label(Text::new(size(val(row.resident_bytes))).size(look::ANSWER));
         if let Some(f) = finding {
             ui.colored_label(
                 p.yellow,
@@ -1060,10 +1238,27 @@ impl App {
         let span = points
             .first()
             .map_or(300, |f| wall().saturating_sub(f.0).clamp(60, 3600));
-        ui.label(Text::new("Resident memory").strong());
-        dashboard::plot(ui, p, &points, span, 120., " MiB", max);
         if points.len() < 2 {
-            ui.colored_label(p.dim, "The graph fills as new scans arrive.");
+            ui.label(
+                Text::new("The graph fills as new scans arrive.")
+                    .small()
+                    .color(p.dim),
+            );
+        } else {
+            dashboard::plot(ui, p, &points, span, 100., " MiB", max);
+        }
+        // The same actions as the row menu, reachable by keyboard.
+        self.row_menu(ui, &row, false);
+        if approval.is_some()
+            && let Some(t) = target(&row)
+            && ui
+                .button("Check limit")
+                .on_hover_text(
+                    "Ask the daemon whether this rule's limit is advisory, eligible or enforced",
+                )
+                .clicked()
+        {
+            self.operate(Operation::Budget { target: t });
         }
         if let Some((rid, report)) = &self.budget
             && *rid == id
@@ -1080,60 +1275,119 @@ impl App {
                 ui.colored_label(p.dim, format!("memory.high {h} · memory.max {m}"));
             }
         }
-        ui.horizontal_wrapped(|ui| {
-            if approval.is_some()
-                && let Some(t) = target(&row)
-                && ui.button("Check limit").on_hover_text("Ask the daemon whether this rule's limit is advisory, eligible or enforced").clicked()
-            {
-                self.operate(Operation::Budget { target: t });
-            }
-            // The same actions as the row menu, reachable by keyboard.
-            self.row_menu(ui, &row, false);
-        });
+        ui.add_space(6.);
+        let exe = match &row.executable {
+            Metric::Value(path) => path.display().to_string(),
+            Metric::Missing(r) => format!("Unavailable ({r:?})"),
+        };
+        ui.add(egui::Label::new(Text::new(exe).small().color(p.dim)).wrap());
+        figures(
+            ui,
+            p,
+            &[
+                ("Protection", prot.into()),
+                ("Budget", budget_label),
+                ("PID", row.pid.to_string()),
+                (
+                    "Parent PID",
+                    val(row.parent_pid).map_or("—".into(), |n| n.to_string()),
+                ),
+                ("Resident", size(val(row.resident_bytes))),
+                ("Private", size(val(row.private_bytes))),
+                ("Swap", size(val(row.swap_bytes))),
+                ("Virtual", size(val(row.virtual_bytes))),
+                ("Growth", growth(val(row.growth_bytes_per_second))),
+                ("CPU", cpu(val(row.cpu_bps).map(u64::from))),
+                (
+                    "Owner UID",
+                    match &row.owner_id {
+                        Metric::Value(u) => u.clone(),
+                        _ => "—".into(),
+                    },
+                ),
+            ],
+        );
+    }
+
+    /// The selected app or process beside the list. Always in the same place, so
+    /// that nothing moves after a click.
+    pub(super) fn details_panel(&mut self, ctx: &egui::Context) {
+        self.refresh_lines();
+        let [least, most] = DETAILS;
+        let width = (ctx.content_rect().width() * 0.33).clamp(least, most);
+        look::panel(ctx, self.p, false, "details", width, |ui| self.details(ui));
     }
 
     pub(super) fn processes(&mut self, ui: &mut Ui, typing: bool) {
         self.controls(ui);
-        ui.add_space(4.);
-        let wide = ui.available_width() > 1000.;
+        ui.add_space(6.);
         let height = ui.available_height();
-        if wide {
-            ui.horizontal_top(|ui| {
-                let w = ui.available_width() - 330.;
-                ui.allocate_ui_with_layout(
-                    Vec2::new(w, height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| self.table(ui, height - ROW - 20., typing),
-                );
-                ui.separator();
-                ui.vertical(|ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("details")
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            self.details(ui);
-                        });
+        let below = look::compact(ui.ctx())
+            && (self.procs.selected.is_some() || self.procs.group_selection().is_some());
+        let split = if below { height * 0.45 } else { height };
+        ui.scope(|ui| self.table(ui, split - HEADER - 3., typing));
+        if below {
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .id_salt("details")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width() - 6.);
+                    self.details(ui);
                 });
-            });
-        } else {
-            let details = self.procs.selected.is_some() || self.procs.group_selection().is_some();
-            let split = if details {
-                height * 0.55
-            } else {
-                height - ROW - 20.
-            };
-            self.table(ui, split, typing);
-            if details {
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt("details")
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        self.details(ui);
-                    });
-            }
         }
     }
+}
+
+/// Names and values below each other.
+fn figures(ui: &mut Ui, p: Palette, all: &[(&str, String)]) {
+    egui::Grid::new("figures")
+        .num_columns(2)
+        .spacing([16., 2.])
+        .min_row_height(22.)
+        .show(ui, |ui| {
+            for (name, value) in all {
+                ui.colored_label(p.dim, *name);
+                ui.label(value);
+                ui.end_row();
+            }
+        });
+}
+
+/// A line with a name and a size that leads to a process.
+fn pick(ui: &mut Ui, p: Palette, [name, size]: &[String; 2]) -> egui::Response {
+    let wide = Vec2::new(ui.available_width(), look::TARGET);
+    let (rect, response) = ui.allocate_exact_size(wide, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    let line = egui::Stroke::new(1_f32, p.border);
+    ui.painter().hline(rect.x_range(), rect.bottom(), line);
+    look::row_back(ui, p, rect, &response, false);
+    let font = egui::FontId::proportional(CELL);
+    let painter = ui.painter();
+    let right = rect.right_center() - Vec2::new(4., 0.);
+    let text = format!("{size}  {}", icon::CARET_RIGHT);
+    let used = painter.text(
+        right,
+        egui::Align2::RIGHT_CENTER,
+        text,
+        font.clone(),
+        p.text,
+    );
+    let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), font, p.text);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(used.left() - rect.left() - 14.);
+    let galley = painter.layout_job(job);
+    let y = rect.center().y - galley.size().y / 2.;
+    painter.galley(egui::pos2(rect.left() + 4., y), galley, p.text);
+    response
+}
+
+/// The beginning of a name that is too long for a button.
+pub fn shorten(name: &str, most: usize) -> String {
+    if name.chars().count() <= most {
+        return name.into();
+    }
+    let start: String = name.chars().take(most - 1).collect();
+    format!("{}…", start.trim_end())
 }
 
 #[cfg(test)]
@@ -1505,7 +1759,7 @@ pub(super) mod tests {
                 (4, app_size(Some((1 << 30) - 1), true)),
                 (6, cpu(Some(32_000))),
             ] {
-                let font = egui::FontId::proportional(13.5);
+                let font = egui::FontId::proportional(CELL);
                 let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text, font, Color::WHITE));
                 let room = COLUMNS[column].2 - 10.;
                 assert!(galley.size().x <= room, "{} of {room}", galley.size().x);
@@ -1515,15 +1769,17 @@ pub(super) mod tests {
 
     #[test]
     fn narrow_tables_drop_columns() {
-        let shown = |width| -> Vec<usize> { layout(width).iter().map(|c| c.0).collect() };
+        let shown = |width| -> Vec<usize> { layout(width, true).iter().map(|c| c.0).collect() };
         assert_eq!(shown(1200.), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
-        // The table in a window of the default size.
-        assert_eq!(shown(878.), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(shown(910.), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        // The table in a window of the default size answers "what uses the most".
+        let simple: Vec<_> = layout(544., false).iter().map(|c| COLUMNS[c.0].0).collect();
+        assert_eq!(simple, ["Application", "Memory", "% RAM", "CPU"]);
         assert_eq!(COLUMNS[4].0, "Swap");
         assert_eq!(shown(850.), [0, 1, 2, 3, 5, 6, 7, 8], "swap goes first");
         assert_eq!(shown(700.), [0, 1, 2, 3, 5, 6, 8], "then the budget");
         assert_eq!(shown(300.), [0, 1, 2]);
-        let narrow = layout(500.);
+        let narrow = layout(500., true);
         assert!(narrow.iter().all(|c| c.1 + c.2 <= 500.));
     }
 }
