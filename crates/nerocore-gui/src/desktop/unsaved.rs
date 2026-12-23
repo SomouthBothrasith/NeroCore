@@ -15,7 +15,7 @@ impl App {
         } else if self.draft_base != self.saved.fingerprint() {
             Some("The settings were changed elsewhere. Discard your changes to load them.".into())
         } else if !self.online() {
-            Some("Monitoring must run to save them.".into())
+            Some("Start monitoring to save them.".into())
         } else {
             None
         }
@@ -29,13 +29,11 @@ impl App {
         }
         let p = self.p;
         let problem = self.unsavable();
-        let frame = egui::Frame::new()
-            .fill(p.raised)
-            .inner_margin(12)
-            .stroke((1., p.yellow));
+        let frame = egui::Frame::new().fill(p.card).inner_margin(12);
         let panel = egui::TopBottomPanel::bottom("unsaved").show_separator_line(false);
-        panel.frame(frame).show(ctx, |ui| {
-            ui.set_width(ui.available_width());
+        let shown = panel.frame(frame).show(ctx, |ui| {
+            // The height of a button, so that the text is level with them.
+            ui.spacing_mut().interact_size.y = 28.;
             ui.horizontal_wrapped(|ui| {
                 let text = format!("{}  Your changes are not saved yet.", icon::WARNING);
                 ui.label(Text::new(text).size(15.).strong().color(p.yellow));
@@ -54,6 +52,12 @@ impl App {
                 ui.colored_label(p.red, problem);
             }
         });
+        let edge = shown.response.rect;
+        ctx.layer_painter(egui::LayerId::background()).hline(
+            edge.x_range(),
+            edge.top() + 1.,
+            (2., p.yellow),
+        );
     }
 
     fn discard(&mut self) {
@@ -160,7 +164,7 @@ mod tests {
         app.draft.history.retention_days = 9;
         tx.send(Message::Offline("Daemon unavailable.".into()))
             .unwrap();
-        assert!(text(&mut app).contains("Monitoring must run"));
+        assert!(text(&mut app).contains("Start monitoring to save"));
         app.draft_base ^= 1;
         assert!(text(&mut app).contains("changed elsewhere"));
     }
