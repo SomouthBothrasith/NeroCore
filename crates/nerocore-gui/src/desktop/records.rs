@@ -559,7 +559,7 @@ impl App {
             // Saving would mix it with the other edits.
             self.draft.incidents.enabled = true;
             self.notify(
-                "Turned on in the draft with your other unsaved changes. Save in Settings to apply.",
+                "Added to your other unsaved changes. Save them to turn on recording.",
                 false,
             );
         }

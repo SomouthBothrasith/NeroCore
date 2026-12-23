@@ -37,6 +37,7 @@ Settings, rules, protected apps and history are kept. Run `nerocore-gui --quit; 
 - The daemon no longer prints lines of a damaged settings file, which could put the paths of your programs into the system journal.
 - Fixed the tray icon missing after login when the panel starts later than NeroCore, for example Waybar or the icon extension of GNOME. The icon also comes back when the panel restarts.
 - Fixed app names that were cut after 15 letters, such as `gnome-calculato`, in lists, messages and incident records.
+- Unsaved settings can no longer be missed. A bar with **Save changes** and **Discard** stays in sight on every page while there are any, and closing the window asks first.
 
 ## 0.2.0 — 2026-12-22
 

@@ -23,6 +23,7 @@ mod records;
 mod seal;
 mod settings;
 mod tray;
+mod unsaved;
 mod update;
 mod welcome;
 use client::{Client, Job, Message};
@@ -610,6 +611,8 @@ struct App {
     /// Set while the daemon that runs has another version.
     update: Option<update::Step>,
     dialog: Option<dialogs::Dialog>,
+    /// The user chose to close the window without saving.
+    leaving: bool,
     decisions: Vec<Decision>,
     budget: Option<(ProcessIdentity, nerocore_engine::budget::Report)>,
     procs: processes::View,
@@ -651,6 +654,7 @@ impl App {
             offline: CONNECTING.into(),
             update: None,
             dialog: None,
+            leaving: false,
             decisions: Vec::new(),
             budget: None,
             procs: processes::View::new(),
@@ -945,6 +949,7 @@ impl App {
             std::sync::atomic::Ordering::Relaxed,
         );
         self.show_report();
+        self.ask_before_closing(ctx);
         if self.welcome.is_some() {
             self.welcome_screen(ctx);
             return self.dialogs(ctx);
@@ -1024,16 +1029,14 @@ impl App {
                         self.light = !self.light;
                         if self.draft != self.saved {
                             self.draft.ui.theme = c.ui.theme;
-                            self.notify(
-                                "Theme changed in the draft. Save in Settings to keep it.",
-                                false,
-                            );
+                            self.notify("Save your changes to keep the new theme.", false);
                         } else if online {
                             self.save(c, self.saved.fingerprint(), false);
                         }
                     }
                 });
             });
+        self.unsaved_bar(ctx);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()

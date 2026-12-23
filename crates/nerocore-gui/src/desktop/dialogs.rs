@@ -22,6 +22,9 @@ pub enum Dialog {
     Resume,
     Stop,
     Reset,
+    /// Closing the window would lose unsaved changes. Holds the dialog that was
+    /// open before.
+    Leave(Option<Box<Dialog>>),
     /// The diagnostics text, shown before it can be copied.
     Report(String),
 }
@@ -491,6 +494,24 @@ impl App {
                     );
                     buttons(ui, "Stop monitoring", true)
                 }
+                Dialog::Leave(_) => {
+                    ui.label(Text::new("Close without saving?").size(19.).strong());
+                    ui.label("You changed settings and did not save them. If you close the window now, these changes are lost.");
+                    let mut out = None;
+                    ui.horizontal(|ui| {
+                        if ui.button("Go back").clicked() {
+                            out = Some(false);
+                        }
+                        if ui.button("Close without saving").clicked() {
+                            out = Some(true);
+                        }
+                    });
+                    if out == Some(true) {
+                        self.leaving = true;
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    out
+                }
                 Dialog::Report(text) => {
                     ui.label(Text::new("Diagnostics for a bug report").size(19.).strong());
                     ui.label("This is the whole text. Read it before you copy it. Nothing is sent anywhere.");
@@ -531,9 +552,13 @@ impl App {
         let close = modal.should_close();
         match modal.inner {
             Some(true) => self.confirm(dialog),
-            Some(false) => {}
-            None if close => {}
-            None => self.dialog = Some(dialog),
+            None if !close => self.dialog = Some(dialog),
+            // Go back to what was open before.
+            _ => {
+                if let Dialog::Leave(Some(under)) = dialog {
+                    self.dialog = Some(*under);
+                }
+            }
         }
     }
 
@@ -561,7 +586,7 @@ impl App {
                 self.draft = Config::default();
                 self.notify("Defaults loaded into the editor. Save to apply.", false);
             }
-            Dialog::Rule(_) | Dialog::Report(_) => {}
+            Dialog::Rule(_) | Dialog::Report(_) | Dialog::Leave(_) => {}
         }
     }
 }

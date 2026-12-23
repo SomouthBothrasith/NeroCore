@@ -582,7 +582,7 @@ fn dashboard_shows_the_snapshot_values() {
 }
 
 /// Where the first text that contains `label` was painted.
-fn place(out: &egui::FullOutput, label: &str) -> egui::Rect {
+pub fn place(out: &egui::FullOutput, label: &str) -> egui::Rect {
     out.shapes
         .iter()
         .find_map(|s| match &s.shape {
