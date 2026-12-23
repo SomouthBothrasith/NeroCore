@@ -49,6 +49,21 @@ pub struct GuardCandidate {
     pub scope: Option<String>,
 }
 
+/// The memory of one process, whoever runs it. Without allocations, because
+/// it is read during a shortage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuardUsage {
+    pub pid: u32,
+    pub uid: u32,
+    /// The kernel's short name, filled up with zeros. Untrusted, never stored.
+    pub name: [u8; 16],
+    /// Memory of its own in RAM and swap. Mapped files do not count, because
+    /// programs read them back whenever memory returns.
+    pub private_bytes: u64,
+    /// Shared memory it uses. Several processes can report the same memory.
+    pub shared_bytes: u64,
+}
+
 /// A process between a candidate and the program that started everything.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GuardAncestor {
@@ -70,6 +85,10 @@ pub trait GuardSystem: Send {
     /// application scopes. NeroCore, session services and system processes
     /// are never listed.
     fn candidates(&mut self, out: &mut Vec<GuardCandidate>) -> Result<(), String>;
+    /// Replace `out` with the memory of every process, until the time `until`
+    /// on the clock of [`GuardSystem::now`]. `false` if some are missing.
+    /// Processes that ended meanwhile and kernel threads do not count.
+    fn usage(&mut self, out: &mut Vec<GuardUsage>, until: Duration) -> bool;
     /// One of the user's processes, whether or not it is a candidate. `None`
     /// where the user's own programs end: at another user's process, the
     /// systemd user manager or the first process. An error means unknown.

@@ -169,6 +169,10 @@ const STOPPED: &Reasons = &[
         "found no application it may end",
         "it found no app that it may end",
     ),
+    (
+        "NeroCore may not end it",
+        "a program that it may not end took the freed memory",
+    ),
     ("is still running", "the last app did not end"),
     (
         "did not rise enough",
