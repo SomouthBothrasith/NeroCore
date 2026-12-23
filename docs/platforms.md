@@ -76,7 +76,7 @@ The Linux column describes the tested implementation. The Windows and macOS colu
 | Recovery | Cooperative release and eligible opt-in Linux actions | Cooperative release only | Cooperative release only |
 | Warnings | Session D-Bus | Windows toast | UserNotifications with an authorized application bundle. Unbundled daemon skips delivery |
 | Restart after a crash | systemd user service for an installed copy | Unavailable | Unavailable |
-| Freeze guard | Applications in their own systemd user scopes | Unavailable | Unavailable |
+| Freeze guard | Applications in their own systemd user scopes, or app services like those of KDE Plasma 6 | Unavailable | Unavailable |
 
 ## Cooperative release
 

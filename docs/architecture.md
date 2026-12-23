@@ -38,7 +38,7 @@ Windows, macOS and development builds always start the binary directly.
 | Control group | `app.slice/nerocore.service` | That of the program that started it |
 | Startup check in the CLI | The unit's main PID must answer | The child's PID must answer |
 
-A start by the user first clears the start limit, which is only meant for crashes. The unit is not enabled and has no `[Install]` section. **Launch at login** starts it through the login entry. The unit leaves the memory lock limit at the user manager's default, which the freeze guard needs. The guard acts only on `.scope` units, so it never targets the service.
+A start by the user first clears the start limit, which is only meant for crashes. The unit is not enabled and has no `[Install]` section. **Launch at login** starts it through the login entry. The unit leaves the memory lock limit at the user manager's default, which the freeze guard needs. The guard acts only on `.scope` units and on [services with the name of an opened app](recovery.md#app-services-of-kde-plasma), so it never targets this one.
 
 ## Daemon threads
 
