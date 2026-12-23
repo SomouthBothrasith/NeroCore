@@ -788,6 +788,11 @@ impl Controller {
 }
 
 pub fn spawn(control: Handle, shared: Shared) -> io::Result<thread::JoinHandle<()>> {
+    // Before the first sample, so that no status says that the guard is off
+    // while it is on.
+    if let Ok(mut controller) = control.lock() {
+        controller.refresh_guard(&shared);
+    }
     thread::Builder::new()
         .name("recovery".into())
         .spawn(move || {
@@ -1478,6 +1483,19 @@ mod tests {
         };
         assert!(d[0].dry_run);
         assert_eq!(calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn the_guard_is_reported_before_the_first_check() {
+        let (_tmp, mut c, shared, _) = setup("none");
+        c.config.guard.enabled = true;
+        // The worker ends at once, so that only the start can report it.
+        shared.stop.store(true, Ordering::Release);
+        spawn(Arc::new(Mutex::new(c)), shared.clone())
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(shared.guard.lock().unwrap().enabled);
     }
 
     #[test]
